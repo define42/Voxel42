@@ -2,15 +2,17 @@
 
 *Infinite worlds. Infinite possibilities.*
 
-Voxel42 is an open-source 3D voxel sandbox for modern browsers, built with Rust, WebAssembly, and WebGPU. Explore and build solo or join friends on a self-hosted server. The game runs directly in the browser without extensions or a launcher.
+Voxel42 is an open-source 3D voxel sandbox built with Rust, WebAssembly and WebGPU, with a WebGL 2 fallback. Play solo or join friends on a self-hosted server. The game runs in your browser without extensions or a launcher.
+
+[Quick start](#quick-start-on-ubuntu) · [Controls](#controls) · [Monsters](#fighting-monsters) · [Respawning](#respawning) · [Hosting](docs/hosting.md) · [Roadmap](#development-roadmap)
 
 ## Play Sunfall Rift
 
-Two players start on opposite banks of a river. Swim across or build a bridge together. Beyond the river, explore [ten biomes](#exploring-biomes) from desert dunes to snow-covered mountain ridges. The same seed and generator version recreate the same terrain.
+You start with **10 hearts** on the bank of a river. In a two-player world, your friend starts on the opposite bank. Swim across, build a cedar bridge together or take on the [monsters near the crossing](#fighting-monsters).
 
-![A second player stands on the opposite bank of a cedar bridge built in a multiplayer world](docs/sunfall-rift.jpg)
+![A Mireling beside the cedar bridge, a second explorer across the river and ten full hearts in the upper left](docs/sunfall-rift.jpg)
 
-The prototype supports first-person movement, persistent worlds, six building materials, five types of plants and [water springs](#water-and-swimming). Build with cubes, 45° or 26.6° ramps, and matching inner and outer corners. Grow a garden or harvest wild plants while exploring. Hunt [three kinds of monsters](#fighting-monsters) alone or with friends. The textures, environments, explorers and monsters are original to Voxel42.
+Beyond the crossing, explore [ten biomes](#exploring-biomes) from desert dunes to snowy ridges. Choose from six building materials and shape them into cubes, ramps and matching corners. Grow [five kinds of plants](#growing-and-harvesting-plants) or use [water springs](#water-and-swimming) to feed a garden pool. Your builds persist between visits. Voxel42 has its own original textures, environments, explorers and monsters.
 
 ### Quick start on Ubuntu
 
@@ -32,7 +34,7 @@ Open [localhost:8080](http://localhost:8080/) and click the world to look around
 
 For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42-v7.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
 
-The multiplayer server defaults to **1,024 simultaneous players**. To change the limit, start it with `VOXEL42_MAX_PLAYERS=64 make multiplayer`. The online counter shows the whole world. Each browser only receives nearby players and terrain changes. Use the [load test](docs/testing.md#multiplayer-load-test) to check capacity on your hardware.
+The multiplayer server defaults to a **1,024-player limit**. To change it, start the server with `VOXEL42_MAX_PLAYERS=64 make multiplayer`. The online counter shows the whole world. Each browser receives updates for nearby players, monsters and terrain changes. Use the [load test](docs/testing.md#multiplayer-load-test) to check capacity on your hardware.
 
 The first build downloads the Rust WebAssembly target and dependencies. If the matching `wasm-bindgen` CLI is missing, Make installs it under `target/wasm-tools` in this checkout. Later runs reuse the build tools and compiled dependencies.
 
@@ -60,7 +62,7 @@ Start a new multiplayer demo using the [deployment template](.do/deploy.template
 
 ### Fighting monsters
 
-You start with **10 hearts** on the riverbank. Look to the right for the green Mireling. Aim at its body and move closer until the crosshair turns gold. Click or press **Q** to strike once. Hold **X** to keep swinging without digging when your target moves. On a touch screen, tap **Attack**.
+For your first fight in single-player, look down and to the right for the green **Mireling**. Aim at its body to see its health. When the crosshair turns gold, you're within striking distance. Left-click or press **Q** to strike once. Hold **X** to keep swinging without digging if your target moves away. On a touch screen, tap **Attack**.
 
 ![Mireling, Cinderhorn and Riftwing in the Voxel42 renderer](docs/monsters.jpg)
 
@@ -70,9 +72,23 @@ You start with **10 hearts** on the riverbank. Look to the right for the green M
 | Cinderhorn | 5 | 2 | When it lowers its horns, sidestep the charge. |
 | Riftwing | 4 | 1 | This purple flier can cross the river. Aim between the wings. |
 
-Each swing hits one monster within 3.5 blocks. Solid walls block attacks in both directions. The player who lands the final blow gets a point beside the crossed swords. Friends can help defeat the same monster and cannot hurt each other. Defeated monsters can return after 24 seconds.
+Each swing can hit one monster within **3.5 blocks**. Solid walls block attacks in both directions. In [multiplayer](docs/hosting.md#multiplayer-combat), friends fight the same monsters and can't hurt each other. The player who lands the final blow gets credit. The crossed swords beside your hearts show your kill count.
 
-On losing your last heart, you **automatically return to your spawn with 10 hearts** and four seconds of protection. Monsters leave players near spawn alone unless provoked. Pressing **R** returns you to spawn without healing. Health and kills last for the current session. Respawning keeps your tally and leaves your builds intact.
+| Trading hits with a Mireling | A Riftwing over the river |
+| --- | --- |
+| ![A gold crosshair on the Mireling, two of its three health segments left and nine player hearts](docs/mireling-fight.jpg) | ![A Riftwing swoops into reach as the player faces it with six hearts and one kill](docs/riftwing-fight.jpg) |
+
+### Respawning
+
+**Players return immediately.** Lose your last heart and you reappear on your bank with **10 hearts** and **four seconds of protection**. If someone built over your starting spot, the game looks for a clear spot nearby. Your kill count survives death. Pressing **R** returns you to spawn without healing.
+
+**Monsters can return after 24 seconds.** Each defeated monster has its own timer. When the timer ends, the monster returns at full health if a player is in the area and there’s room to spawn. In multiplayer, everyone shares the same timer for that monster. Monsters leave you alone near spawn unless you attack them.
+
+| The player respawns with ten hearts | The Mireling respawns at full health |
+| --- | --- |
+| ![The respawn message, ten full hearts and the player's first kill still on the counter](docs/player-respawn.jpg) | ![The Mireling back on the riverbank with all three health segments restored](docs/monster-respawn.jpg) |
+
+Your health and kills reset when you reload or reconnect. Your builds stay in the world save.
 
 ### Worlds and view distance
 
@@ -292,12 +308,12 @@ For offline play, run `python3 tools/standalone.py` after building. Open the res
 | Break, remove or harvest | Left click or Q |
 | Place a block or plant | Right click or E |
 | Visit a biome in single-player | M → Worlds |
-| Return to spawn | R |
+| Return to spawn without healing | R |
 | Release the mouse | Esc |
 | Controls, game menu, fullscreen | H, M, F |
 | Show biome, climate, time, graphics settings, block details and frame timings | F3 |
 
-On touch screens, use the left stick to walk and swipe the world to look around. Tap the shape above the toolbar to select a ramp or corner. Tap **45°** to cycle through lower and upper pieces, the direction to turn, or **Flip** to shape an underside. The game menu has the same options. Aim the crosshair at a nearby block, then tap **Break** or **Place**.
+On touch screens, use the left stick to walk and swipe the world to look around. Tap the shape above the toolbar to select a ramp or corner. Tap **45°** to cycle through lower and upper pieces, the direction to turn, or **Flip** to shape an underside. The game menu has the same options. Aim the crosshair at a nearby block, then tap **Break** or **Place**. When you aim at a monster, **Break** changes to **Attack**.
 
 For single-player, a local file and a hosted copy can have separate saves. If browser storage is unavailable, the game runs in session-only mode. In multiplayer, nearby players see changes after the server saves them to SQLite. Players arriving later receive the latest edits for the area.
 
@@ -308,7 +324,7 @@ For single-player, a local file and a hosted copy can have separate saves. If br
 - `crates/server` serves the client, checks proposed edits against the current world, and sends binary WebSocket updates to players watching the affected area.
 - `web` contains the browser controls, interface, audio, and local storage. The build generates `web/pkg`.
 
-Run `make test` for the simulation, meshing, texture, shader, and server tests. See [browser tests and frame timings](docs/testing.md) for the automated bridge test and benchmark. After Rust or shader changes, run `make build` and refresh the browser.
+Run `make test` for the simulation, meshing, texture, shader, and server tests. See [monster combat and respawn](docs/testing.md#monster-combat-and-respawn) for the solo, multiplayer and offline browser checks, or [browser tests and frame timings](docs/testing.md) for the bridge test and benchmark. After Rust or shader changes, run `make build` and refresh the browser.
 
 ### Multiplayer scaling
 
