@@ -86,7 +86,7 @@ impl World {
                 }
             }
         }
-        terrain.decorate(origin, |p, block| {
+        terrain.decorate(origin, |p, block, root| {
             if (origin.x..origin.x + SIDE).contains(&p.x)
                 && (origin.y..origin.y + SIDE).contains(&p.z)
             {
@@ -97,6 +97,9 @@ impl World {
                     || (old.shape() != Shape::Cube && matches!(block, Block::WOOD | Block::STONE))
                 {
                     self.set(p, block);
+                    if block == Block::WOOD {
+                        self.branch(p, root);
+                    }
                 }
             }
         });
@@ -196,7 +199,7 @@ impl Terrain {
         h.max(FLOOR + 2)
     }
 
-    fn decorate(&self, origin: I64Vec2, mut put: impl FnMut(I64Vec3, Block)) {
+    fn decorate(&self, origin: I64Vec2, mut put: impl FnMut(I64Vec3, Block, I64Vec3)) {
         // Include roots beyond every edge. Branches that cross a column
         // boundary are generated identically on both sides, then clipped.
         const CELL: i64 = 9;
@@ -210,6 +213,7 @@ impl Terrain {
                     put(
                         i64vec3(x, 4 - layer, if bank == 1 { 2 } else { 6 }),
                         Block::MOSS,
+                        I64Vec3::ZERO,
                     );
                 }
             }
@@ -219,6 +223,7 @@ impl Terrain {
                 return;
             }
             let root = i64vec3(p.x, self.height(p) + 1, p.y);
+            let mut put = |cell, block| put(cell, block, root);
             if h == 0 {
                 outcrop(root, &mut put);
             } else {

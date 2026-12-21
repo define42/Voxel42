@@ -124,7 +124,7 @@ mod tests {
         for quad in vertices.as_chunks::<4>().0 {
             let bounds = Bounds::from_vertices(quad);
             let down = quad.iter().all(|v| v.position[1] == 0.);
-            assert_eq!(down, quad[0].material[2] == 0);
+            assert_eq!(down, quad[0].face() == 0);
             assert_eq!(above.visible(bounds, origin).is_none(), down);
             assert!(below.visible(bounds, origin).is_some());
         }

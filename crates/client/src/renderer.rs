@@ -171,7 +171,7 @@ impl Renderer {
                     VertexBufferLayout {
                         array_stride: size_of::<Vertex>() as u64,
                         step_mode: VertexStepMode::Vertex,
-                        attributes: &vertex_attr_array![0=>Float32x3,1=>Sint8x4,2=>Unorm8x4],
+                        attributes: &vertex_attr_array![0=>Float32x3,1=>Sint8x4,2=>Unorm8x4,4=>Sint16x2],
                     },
                     VertexBufferLayout {
                         array_stride: OFFSET_STRIDE,
@@ -203,7 +203,7 @@ impl Renderer {
         }
         let camera = device.create_buffer(&BufferDescriptor {
             label: Some("camera"),
-            size: 9 * 16,
+            size: 10 * 16,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -397,6 +397,11 @@ impl Renderer {
             (right * scale * aspect).extend(0.),
             (up * scale).extend(0.),
             target.extend(self.radius),
+            // Preserve the low bits before converting the 64-bit eye to f32.
+            eye.block
+                .rem_euclid(I64Vec3::splat(256))
+                .as_vec3()
+                .extend(0.),
         ];
         self.queue.write_buffer(
             &self.camera,

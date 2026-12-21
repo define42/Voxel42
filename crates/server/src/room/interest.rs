@@ -46,6 +46,7 @@ impl View {
                     &Edit {
                         cell,
                         value: block.raw(),
+                        grain: world.grain(cell),
                     },
                 );
             }
@@ -231,15 +232,16 @@ impl Interest {
         }
     }
 
-    pub fn edit(&mut self, peers: &HashMap<u32, Peer>, sender: u32, edit: Edit) {
+    pub fn edit(&mut self, peers: &HashMap<u32, Peer>, sender: Option<u32>, edit: Edit) {
         let key = column(edit.cell);
         for id in self.grid.nearby(key, i64::from(wire::MAX_RADIUS) + 1) {
             if peers[&id].view.watches(key) {
-                wire::edit(
-                    &mut self.observers.get_mut(&id).unwrap().pending,
-                    sender,
-                    &edit,
-                );
+                let out = &mut self.observers.get_mut(&id).unwrap().pending;
+                if let Some(sender) = sender {
+                    wire::edit(out, sender, &edit);
+                } else {
+                    wire::snapshot(out, &edit);
+                }
             }
         }
     }

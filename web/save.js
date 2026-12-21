@@ -14,17 +14,20 @@ export async function openSave(seed) {
     req.onsuccess = () => resolve(BigInt64Array.from(req.result.flat(), BigInt));
     req.onerror = () => reject(req.error);
   });
-  return {
-    edits,
-    put([x, y, z, value]) {
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(store, "readwrite");
+  // A placement can join two trunks. Commit their offsets together, so a
+  // reload can never see a partially updated grain pattern.
+  function putBatch(records) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(store, "readwrite");
+      const changes = tx.objectStore(store);
+      for (let i = 0; i < records.length; i += 4) {
         // IndexedDB keys cannot be BigInt. Decimal strings preserve all 64 bits.
-        const point = [x, y, z].map(String);
-        tx.objectStore(store).put([...point, value], [world, ...point]);
-        tx.oncomplete = resolve;
-        tx.onabort = () => reject(tx.error);
-      });
-    }
-  };
+        const point = [records[i], records[i+1], records[i+2]].map(String);
+        changes.put([...point, records[i+3]], [world, ...point]);
+      }
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+  }
+  return { edits, put: putBatch, putBatch };
 }

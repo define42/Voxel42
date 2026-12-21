@@ -128,9 +128,9 @@ async function boot() {
     const [x, y, z, value] = point;
     const cell = [x, y, z, Number(value)];
     if (room) return room.edit(cell, distance.valueAsNumber);
-    game.apply(...cell);
+    const batch = game.apply(...cell);
     edited(cell[3]);
-    save?.put(cell).catch(noSave);
+    save?.putBatch(batch).catch(noSave);
   }
 
   const performancePanel = monitor(game, distance);

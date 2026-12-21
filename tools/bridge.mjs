@@ -40,7 +40,7 @@ async function join(browser, url, side) {
   assert.equal(welcome.side, side);
   assert.ok(sent.every(Buffer.isBuffer));
   const radius = Number(new URL(url).searchParams.get("distance") || 4);
-  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 6, radius]);
+  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 7, radius]);
   const records = type => frames.flatMap(frame => frame.records.filter(r => r.type === type));
   const lastMove = () => sent.findLast(b => b[0] === 2);
   let dy = 0;

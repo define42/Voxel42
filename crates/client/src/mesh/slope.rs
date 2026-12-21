@@ -383,7 +383,7 @@ mod tests {
         let vertices = build(&world, chunk_of(p));
         let side: Vec<_> = vertices
             .iter()
-            .filter(|v| v.position[0] == SIDE as f32 && v.material[2] == 1 && v.light[3] >> 4 != 0)
+            .filter(|v| v.position[0] == SIDE as f32 && v.face() == 1 && v.light[3] >> 4 != 0)
             .collect();
         let split: Vec<_> = side
             .into_iter()
@@ -406,13 +406,7 @@ mod tests {
         }
         world.set(I64Vec3::ZERO, Block::STONE.with_shape(Shape::Ramp).unwrap());
         let floor = build(&world, I64Vec3::NEG_Y);
-        assert!(
-            floor
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .all(|q| q[0].material[2] != 0)
-        );
+        assert!(floor.as_chunks::<4>().0.iter().all(|q| q[0].face() != 0));
         let top = build(&world, I64Vec3::ZERO);
         assert!(
             top.as_chunks::<4>()
@@ -424,7 +418,7 @@ mod tests {
             top.as_chunks::<4>()
                 .0
                 .iter()
-                .any(|q| q[0].material[2] == 0 && q.iter().any(|v| v.position[1] == 0.))
+                .any(|q| q[0].face() == 0 && q.iter().any(|v| v.position[1] == 0.))
         );
     }
 }

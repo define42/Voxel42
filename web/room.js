@@ -1,14 +1,15 @@
 import { decodeFrame, encodeEdit, encodeHello, encodeMove } from "./wire.js";
 
-// The WASM boundary uses [x, y, z, value] tuples of signed 64-bit integers.
+// The fourth i64 holds the packed block and the optional grain in separate
+// 32-bit words. BigInt64Array preserves the bits even for negative offsets.
 function pack(cells) {
   const values = new BigInt64Array(cells.length * 4);
   let p = 0;
-  for (const [x, y, z, value] of cells) {
+  for (const { cell: [x, y, z, value], grain } of cells) {
     values[p++] = x;
     values[p++] = y;
     values[p++] = z;
-    values[p++] = BigInt(value);
+    values[p++] = BigInt(value) | (BigInt(grain) << 32n);
   }
   return values;
 }
@@ -45,7 +46,7 @@ export function joinRoom(radius, coords) {
         joined = true;
         resolve({
           seed, side,
-          edits: pack(records.map(r => r.cell)),
+          edits: pack(records),
           attach(game, callbacks) {
             onDisconnect = callbacks.disconnected;
             if (socket.readyState !== WebSocket.OPEN) {
@@ -164,7 +165,7 @@ function play(socket, game, id, population, callbacks) {
             break;
           case "snapshot":
           case "edit":
-            cells.push(message.cell);
+            cells.push(message);
             if (message.id === id) callbacks.edited(message.cell[3]);
             break;
           case "error":

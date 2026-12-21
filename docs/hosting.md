@@ -44,9 +44,11 @@ The browser generates base terrain. On join it receives saved edits in its view 
 
 ## Upgrading a shared world
 
-The [new tree generator](../README.md#building-and-walking-on-slopes) starts a fresh world. SQLite format 4 stores each packed block in `edits.value`. The native server defaults to `voxel42-v4.sqlite3` and containers use `/data/world-v4.sqlite3`. Reusing a named volume leaves the previous file in place. If you set `VOXEL42_DB` yourself, point it at a new filename. The server refuses to open incompatible worlds and does not migrate them.
+**Protocol 7 works with format 4 saves.** Deploy the server and browser files together and reload open tabs. Earlier WebSocket clients cannot join this version. The native server uses `voxel42-v4.sqlite3`, containers use `/data/world-v4.sqlite3`, and browsers use `voxel42-blocks-v4` in IndexedDB. The server rejects worlds older than format 4.
 
-**Protocol 6 keeps existing format 4 saves.** Deploy the server and browser assets together and reload open tabs. Earlier WebSocket clients cannot join this version. Single-player saves continue using `voxel42-blocks-v4` in IndexedDB.
+On first open, the server adds `edits.grain` to an existing format 4 database. The default of zero gives each old cedar block its own centre. The 32-bit block stays in `edits.value`. Back up the database before upgrading. Keep the updated server with the updated database, since earlier versions cannot maintain grain offsets.
+
+The server assigns [cedar grain](../README.md#building-with-connected-cedar) when it accepts a placement. It saves all affected offsets in one transaction. Clients watching a changed cell receive the new value, including any grain corrections to existing pieces. Nonzero offsets add four bytes to that cell's snapshot or edit record. Removing a block clears its offset. Generated branches need no database records.
 
 Each WebSocket message is a little-endian binary frame. The client starts with the protocol version, view distance and optional visit coordinates. Each server batch contains the world population and a sequence of typed records. Absolute positions and cell addresses use signed 64-bit integers. Following the first sighting, avatars use signed one-byte block offsets relative to the last position sent to that viewer when all three offsets fit. Packed blocks remain unsigned 32-bit values. The [server codec](../crates/server/src/room/wire.rs) and [browser codec](../web/wire.js) define the layout.
 

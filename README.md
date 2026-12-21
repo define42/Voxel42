@@ -67,7 +67,21 @@ Start a new multiplayer demo using the [deployment template](.do/deploy.template
 - Block and chunk addresses use signed 64-bit integers. You can travel to ±9,223,372,036,854,774,783 on X and Z. The engine reserves a small margin at the integer limits for nearby terrain. Player motion and rendering use local offsets to preserve precision.
 - Add `x` and `z` to a seeded world URL to start on its surface. Try [a location beyond 2⁵³](http://localhost:8080/?seed=42&x=9007199254740993&z=-9007199254740995&stats) or use `/?multiplayer&x=9007199254740993&z=-9007199254740995` on your server. **R** returns to the original spawn.
 
-**Save format change** — The new tree generator starts fresh worlds with save format 4. The browser uses a new IndexedDB database and the server uses a new SQLite filename. Earlier saves stay untouched and are not imported. For multiplayer, update the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload any open tabs.
+**Upgrading a world** — Connected cedar works with existing format 4 saves. Update the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload any open tabs. Earlier cedar placements keep separate centres.
+
+### Building with connected cedar
+
+Select **3** and place one upright cedar block where you want the centre of the trunk. Add a block against each of its four sides, then fill the four corners. Leave the orientation unchanged. The resulting 3×3 square has one set of growth rings. Mine the centre to expose the inside. The rings stay in place, even after saving and reloading.
+
+[See the nine blocks together](docs/connected-cedar.png) and [after removing the centre](docs/mined-cedar.png).
+
+| Material mapping | Blocks | Effect |
+| --- | --- | --- |
+| Connected | Cedar | Face neighbours with matching orientation share grain across cubes, slopes and chunk boundaries. Turn or roll the next piece to start a separate beam. |
+| Continuous | Grass, slate, soil and sand | Colour patches, soil detail and rock veins follow the terrain through neighbouring blocks and sloping faces. |
+| Individual | Clay brick, sun crystal, amber and red leaves, moss | Each piece carries its own 16×16 tile. |
+
+Extending a trunk keeps its original centre. When a new piece joins two separate builds, the smaller group takes the larger group's grain. A directly adjoining generated tree keeps its own grain. To bound work during a merge, groups larger than 4,096 pieces keep their existing centres. This limit only affects joining separate groups. You can keep extending a single trunk.
 
 ### Building and walking on slopes
 
@@ -106,7 +120,7 @@ Air always has value 0. Start with a material ID from 1 to 10 and add the offset
 | Inner corner | +20 | +50 | +80 |
 | Outer corner | +30 | +60 | +90 |
 
-Shape changes leave all five state bits available. The game stores the [block ID](crates/world/src/block.rs) independently of the material's slot in the toolbar. A 16×16×16 chunk uses 16 KiB for its block values in memory. Saves store the latest edit at each changed coordinate, so unmodified terrain takes no space in the edits table.
+Shape changes leave all five state bits available. The game stores the [block ID](crates/world/src/block.rs) independently of the material's slot in the toolbar. A 16×16×16 chunk uses 16 KiB for its block values in memory. Saves store the latest edit at each changed coordinate, so unmodified terrain takes no space in the edits table. Connected cedar keeps two signed 16-bit offsets from the trunk axis as separate [material data](crates/world/src/material.rs). This leaves all 32 block bits unchanged. A cross-section can extend from −32,768 to +32,767 cells on each local axis. Beyond that a new centre starts.
 
 ### Build without Make
 

@@ -5,6 +5,7 @@ struct Camera {
     right: vec4f,
     up: vec4f,
     selected: vec4f,
+    phase: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -14,29 +15,69 @@ struct Camera {
 struct VertexOut {
     @builtin(position) clip: vec4f,
     @location(0) uv: vec2f,
-    @location(1) @interpolate(flat) tile: vec2f,
+    @location(1) @interpolate(flat) tile: vec3f,
     @location(2) light: vec3f,
     @location(3) ray: vec3f,
     @location(4) edge: vec3f,
+    @location(5) pattern: vec3f,
+}
+
+// Inverse of Block::rotate. Each of the 24 poses has its own local Y axis
+// and orientation of the cross-section, including faces clipped by slopes.
+fn to_wood(d: vec3f, orientation: i32) -> vec3f {
+    var p = d;
+    switch orientation / 4 {
+        case 1: { p = vec3f(d.z, d.y, -d.x); }
+        case 2: { p = vec3f(-d.x, d.y, -d.z); }
+        case 3: { p = vec3f(-d.z, d.y, d.x); }
+        case 4: { p = vec3f(d.x, d.z, -d.y); }
+        case 5: { p = vec3f(d.x, -d.z, d.y); }
+        default: {}
+    }
+    switch orientation % 4 {
+        case 1: { return vec3f(p.y, -p.x, p.z); }
+        case 2: { return vec3f(-p.x, -p.y, p.z); }
+        case 3: { return vec3f(-p.y, p.x, p.z); }
+        default: { return p; }
+    }
 }
 
 @vertex
 fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) light: vec4f,
-          @location(3) origin: vec3f) -> VertexOut {
+          @location(3) origin: vec3f, @location(4) grain: vec2i) -> VertexOut {
     let uv = vec2f(material.xy) / 12.;
-    let tile = vec2f(material.zw);
+    // Only solid blocks encode their mapping in the high bits of the face.
+    let mapping = select(0, material.z / 4, material.w > 0);
+    let tile = vec2f(f32(material.z - mapping * 4), f32(material.w));
     var p = pos;
     var out: VertexOut;
     out.uv = uv;
-    out.tile = tile;
+    out.tile = vec3f(tile, f32(mapping));
     out.light = light.xyz * 1.275;
     out.edge = vec3f(-1.);
+    out.pattern = vec3f(0.);
     if tile.y > 0. {
         // Identify the owning cell, even where an exposed neighbor shares
         // part of its boundary. All vertices of a face agree on this ID.
         let flags = u32(round(light.w * 255.));
         let high = vec3f(vec3u(flags, flags >> 1u, flags >> 2u) & vec3u(1u));
-        let center = origin + floor(pos) - high + 0.5;
+        let cell = floor(pos) - high;
+        let center = origin + cell + 0.5;
+        let delta = pos - cell;
+        if mapping > 0 {
+            // Wrap the owning cell before adding the fractional corner. This
+            // keeps interpolation local even at a 255 -> 0 world seam.
+            let phase = fract((origin + cell + camera.phase.xyz) / 256.) * 256.;
+            out.pattern = phase + delta;
+            if mapping >= 2 {
+                let d = to_wood(delta - 0.5, mapping - 2);
+                let local = to_wood(phase + 0.5, mapping - 2);
+                // Vary grain between trees, using their shared axis as the seed.
+                let axis = floor(local.xz) - vec2f(grain);
+                let offset = fract(dot(axis, vec2f(23., 67.)) / 256.) * 256.;
+                out.pattern = d + vec3f(f32(grain.x), local.y + offset, f32(grain.y));
+            }
+        }
         if all(center == camera.selected.xyz) {
             // A clipped side can comprise two quads. Mark only its outer
             // boundaries so the shared cut never appears in the outline.
@@ -118,6 +159,82 @@ fn plant(uv: vec2f, kind: f32) -> vec3f {
     return mix(vec3f(0.065,0.32,0.24), vec3f(0.66,0.86,0.33), blade*0.4+height*0.054);
 }
 
+// Wrap the four lattice corners before hashing so the noise interpolates
+// across the same 256-block boundary as the position supplied by the mesh.
+fn ground_noise(p: vec2f, period: f32) -> f32 {
+    let f = smoothstep(vec2f(0.), vec2f(1.), fract(p));
+    let cell = floor(p);
+    let k = fract(vec4f(cell, cell + 1.) / period) * period;
+    return mix(mix(hash(k.xy), hash(k.zy), f.x),
+               mix(hash(k.xw), hash(k.zw), f.x), f.y);
+}
+
+fn ground(p: vec3f, tile: vec2f, uv: vec2f) -> vec3f {
+    // Sample one 3D field on a 1/16-block grid, including sloping cuts.
+    // Two oblique projections keep vertical faces from stretching into stripes.
+    let q = fract(floor(p * 16. + 0.004) / 4096.) * 256.;
+    let broad = ground_noise((2. * q.xz + vec2f(-q.z, q.x) + q.y * vec2f(1., -1.)) / 8. + 7., 32.);
+    let fine = ground_noise(3. * q.zx + vec2f(-q.x, q.z) + q.y * vec2f(-2., -3.) + 31., 256.);
+    let grit = hash(q.xz * 16. + q.y * vec2f(11., 23.));
+    let shade = floor(8. * (0.44 * broad + 0.34 * fine + 0.22 * grit) + 0.5) / 8.;
+
+    if tile.y == 2. {
+        // Inclined strata and thin mineral veins continue through exposed rock.
+        let layer = dot(q, vec3f(0.1875, 0.8125, -0.125)) + 0.66 * broad + 0.125 * fine;
+        let vein = abs(fract(layer) - 0.46);
+        let rock = mix(vec3f(0.30, 0.34, 0.45), vec3f(0.74, 0.76, 0.83), shade);
+        if vein < 0.025 {
+            return mix(vec3f(0.27, 0.57, 0.61), vec3f(0.72, 0.91, 0.88), shade);
+        }
+        return rock * select(1., 0.77, vein < 0.069);
+    }
+    if tile.y == 10. {
+        return mix(vec3f(0.76, 0.45, 0.28), vec3f(1., 0.89, 0.59), shade);
+    }
+    if tile.y == 1. && tile.x < 2. {
+        // Side UVs measure the distance below the actual sloping turf edge.
+        let depth = select(floor(16. * uv.y), 0., tile.x == 0.);
+        let fringe = floor(2. + 3. * broad + 2. * fine + grit);
+        if depth < fringe {
+            var grass = mix(vec3f(0.12, 0.53, 0.41), vec3f(0.53, 0.90, 0.62), shade);
+            grass += vec3f(0.23, 0.04, -0.12) * smoothstep(0.57, 0.9, shade);
+            if grit > 0.993 && broad > 0.55 { grass = vec3f(1., 0.87, 0.52); }
+            return grass * (1. - 0.052 * depth);
+        }
+        if depth == fringe { return vec3f(0.20, 0.46, 0.38); }
+        if depth == fringe + 1. { return vec3f(0.44, 0.24, 0.25); }
+    }
+    // Exposed soil and the earth beneath grass use the very same field.
+    return mix(vec3f(0.39, 0.21, 0.27), vec3f(0.88, 0.55, 0.31), shade);
+}
+
+// Slice a single irregular cylinder through the entire connected structure.
+// The two radial coordinates are signed distances from the original axis.
+// Only the longitudinal variation repeats, every 256 blocks.
+fn cedar(p: vec3f, side: bool) -> vec3f {
+    let v = floor(p * 48. + 0.004) / 48.;
+    let angle = v.y * (6.2831853 / 256.);
+    let drift = vec2f(sin(angle * 17.), cos(angle * 11.));
+    let d = v.xz + drift * 0.042;
+    let warp = noise(d * 2.4 + 0.31 * drift) - 0.5;
+    let fibre = noise(d * 18. + drift) - 0.5;
+    let radius = length(d * vec2f(0.985, 1.034));
+    let growth = 6.5 * (radius + 0.133 * warp + 0.018 * fibre);
+    let age = fract(growth + 0.12 * sin(growth * 0.83));
+    let band = smoothstep(0.04, 0.26, age) * (1. - smoothstep(0.80, 0.99, age));
+    let groove = 1. - smoothstep(0.03, 0.16, min(age, 1. - age));
+    let speck = hash(v.xz * 48. + floor(fract(v.y / 256.) * 1024.)) - 0.5;
+    var c = mix(vec3f(0.53, 0.21, 0.085), vec3f(0.965, 0.62, 0.31),
+                0.32 + 0.52 * band + 0.18 * warp + 0.10 * sin(growth * 1.37));
+    c -= groove * vec3f(0.10, 0.075, 0.043);
+    c += vec3f(0.17, 0.12, 0.085) * (fibre + 0.52 * speck);
+    c = mix(vec3f(0.49, 0.19, 0.075), c, smoothstep(0.02, 0.08, radius));
+    if side {
+        c = c * (0.87 + 0.43 * fibre) - vec3f(0.035, 0.054, 0.035);
+    }
+    return c;
+}
+
 @fragment
 fn fragment(in: VertexOut) -> @location(0) vec4f {
     let ray = normalize(in.ray);
@@ -134,9 +251,15 @@ fn fragment(in: VertexOut) -> @location(0) vec4f {
         } else if in.tile.y == -2. {
             color = plant(in.uv,in.tile.x) * in.light;
         } else {
-            let at = (in.tile + clamp(in.uv,vec2f(0.002),vec2f(0.998))) * 16.;
-            let uv = at / vec2f(textureDimensions(atlas));
-            color = textureSampleLevel(atlas,pixels,uv,0.).rgb * in.light;
+            if in.tile.z >= 2. {
+                color = cedar(in.pattern, in.tile.x == 1.) * in.light;
+            } else if in.tile.z == 1. {
+                color = ground(in.pattern, in.tile.xy, in.uv) * in.light;
+            } else {
+                let at = (in.tile.xy + clamp(in.uv,vec2f(0.002),vec2f(0.998))) * 16.;
+                let uv = at / vec2f(textureDimensions(atlas));
+                color = textureSampleLevel(atlas,pixels,uv,0.).rgb * in.light;
+            }
             if in.tile.y == 5. { color *= 1.0+0.1*sin(camera.eye_time.w*2.); }
             if in.edge.x > -0.5 {
                 let outline = any(abs(in.edge - 0.5) > vec3f(0.478));

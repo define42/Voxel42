@@ -156,10 +156,9 @@ impl World {
         let top = root + I64Vec3::Y * height;
         for (dx, dy, dz) in [(-2, -1, 0), (2, 0, 1), (0, 0, -2), (0, 2, 0)] {
             for t in 0..=2 {
-                self.set(
-                    top + i64vec3(dx * t / 2, dy * t / 2 - 1, dz * t / 2),
-                    Block::WOOD,
-                );
+                let p = top + i64vec3(dx * t / 2, dy * t / 2 - 1, dz * t / 2);
+                self.set(p, Block::WOOD);
+                self.branch(p, root);
             }
         }
         let color = if red { Block::RED } else { Block::AMBER };

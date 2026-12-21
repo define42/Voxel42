@@ -56,6 +56,7 @@ struct Peer {
 struct Edit {
     cell: I64Vec3,
     value: u32,
+    grain: u32,
 }
 
 pub struct Session {
@@ -75,14 +76,31 @@ pub struct Room {
 }
 
 fn snapshot(db: &Connection) -> rusqlite::Result<Vec<Edit>> {
-    db.prepare("SELECT x, y, z, value FROM edits")?
+    db.prepare("SELECT x, y, z, value, grain FROM edits")?
         .query_map([], |row| {
             Ok(Edit {
                 cell: I64Vec3::new(row.get(0)?, row.get(1)?, row.get(2)?),
                 value: row.get(3)?,
+                grain: row.get(4)?,
             })
         })?
         .collect()
+}
+
+// Connecting two existing timbers can change several grain offsets. Commit
+// the placement and all corrections together before publishing any of them.
+fn save(db: &mut Connection, changes: &[(I64Vec3, Block, u32)]) -> rusqlite::Result<()> {
+    let tx = db.transaction()?;
+    {
+        let mut upsert = tx.prepare(
+            "INSERT INTO edits(x,y,z,value,grain) VALUES (?1,?2,?3,?4,?5)
+             ON CONFLICT(x,y,z) DO UPDATE SET value=excluded.value, grain=excluded.grain",
+        )?;
+        for &(cell, block, grain) in changes {
+            upsert.execute((cell.x, cell.y, cell.z, block.raw(), grain))?;
+        }
+    }
+    tx.commit()
 }
 
 impl Room {
@@ -104,6 +122,7 @@ impl Room {
                  );
                  CREATE TABLE edits (
                     x INTEGER, y INTEGER, z INTEGER, value INTEGER NOT NULL,
+                    grain INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY(x,y,z)
                  ) WITHOUT ROWID;",
             )?;
@@ -120,16 +139,26 @@ impl Room {
             )
             .into());
         }
+        // Earlier v4 saves have the same packed block values. The default
+        // gives old wood its own centre without rewriting the existing rows.
+        if !tx.column_exists(None, c"edits", c"grain")? {
+            tx.execute_batch("ALTER TABLE edits ADD COLUMN grain INTEGER NOT NULL DEFAULT 0")?;
+        }
         let mut world = World::seeded(seed);
         let edits = snapshot(&tx).map_err(|error| format!("{INCOMPATIBLE_WORLD} {error}"))?;
-        for Edit { cell, value } in edits {
+        for Edit { cell, value, grain } in edits {
             if !in_bounds(cell) {
                 return Err(format!("{INCOMPATIBLE_WORLD} Invalid coordinates in save.").into());
             }
             let block = Block::from_raw(value)
                 .filter(|b| b.is_known())
                 .ok_or_else(|| format!("{INCOMPATIBLE_WORLD} Invalid block in save."))?;
-            world.set_edit(cell, block);
+            if grain != 0 && block.material() != Block::WOOD {
+                return Err(
+                    format!("{INCOMPATIBLE_WORLD} Unexpected grain on non-wood block.").into(),
+                );
+            }
+            world.set_saved_edit(cell, block, grain);
         }
         tx.commit()?;
         Ok(Self {
@@ -283,26 +312,24 @@ impl Room {
             return Err("A player is in the way");
         }
 
-        // SQLite commits the individual upsert before we mutate the cache or notify anyone.
-        self.db
-            .execute(
-                "INSERT INTO edits(x,y,z,value) VALUES (?1,?2,?3,?4)
-             ON CONFLICT(x,y,z) DO UPDATE SET value=excluded.value",
-                (target.x, target.y, target.z, value),
-            )
-            .map_err(|error| {
-                eprintln!("Cannot save block: {error}");
-                "Server could not save the edit"
-            })?;
-        self.world.set_edit(target, block);
-        self.interest.edit(
-            &self.peers,
-            id,
-            Edit {
-                cell: target,
-                value,
-            },
-        );
+        let changes = self.world.plan_edit(target, block);
+        save(&mut self.db, &changes).map_err(|error| {
+            eprintln!("Cannot save block: {error}");
+            "Server could not save the edit"
+        })?;
+        for (cell, block, grain) in changes {
+            self.world.set_saved_edit(cell, block, grain);
+            // Only the requested edit gets an acknowledgement and sound.
+            self.interest.edit(
+                &self.peers,
+                (cell == target).then_some(id),
+                Edit {
+                    cell,
+                    value: block.raw(),
+                    grain,
+                },
+            );
+        }
         Ok(())
     }
 }

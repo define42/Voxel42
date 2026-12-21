@@ -4,7 +4,7 @@ use super::{Action, Edit, Kind};
 use glam::{I64Vec2, I64Vec3};
 use voxel42_world::{in_bounds, player::Position};
 
-const VERSION: u8 = 6;
+const VERSION: u8 = 7;
 const MIN_RADIUS: u8 = 2;
 pub const MAX_RADIUS: u8 = 8;
 
@@ -128,17 +128,25 @@ pub fn leave(out: &mut Vec<u8>, id: u32) {
     out.extend(id.to_le_bytes());
 }
 
-pub(super) fn snapshot(out: &mut Vec<u8>, edit: &Edit) {
-    out.push(4);
+// Only offset grain needs the extended record. The original 32-bit block
+// and all client-to-server edit proposals stay unchanged.
+fn write_edit(out: &mut Vec<u8>, edit: &Edit) {
     write_cell(out, edit.cell);
     out.extend(edit.value.to_le_bytes());
+    if edit.grain != 0 {
+        out.extend(edit.grain.to_le_bytes());
+    }
+}
+
+pub(super) fn snapshot(out: &mut Vec<u8>, edit: &Edit) {
+    out.push(if edit.grain == 0 { 4 } else { 7 });
+    write_edit(out, edit);
 }
 
 pub(super) fn edit(out: &mut Vec<u8>, id: u32, edit: &Edit) {
-    out.push(5);
+    out.push(if edit.grain == 0 { 5 } else { 8 });
     out.extend(id.to_le_bytes());
-    write_cell(out, edit.cell);
-    out.extend(edit.value.to_le_bytes());
+    write_edit(out, edit);
 }
 
 pub fn error(out: &mut Vec<u8>, message: &str) {
@@ -158,13 +166,13 @@ mod tests {
 
     #[test]
     fn handshake_requires_version_radius_and_complete_optional_visit() {
-        let short = hello(&[1, 6, 2]).unwrap();
+        let short = hello(&[1, 7, 2]).unwrap();
         assert_eq!(short.radius, 2);
         assert_eq!(short.visit, None);
-        for invalid in [[1, 5, 4], [2, 6, 4], [1, 6, 1], [1, 6, 9]] {
+        for invalid in [[1, 6, 4], [2, 7, 4], [1, 7, 1], [1, 7, 9]] {
             assert!(hello(&invalid).is_none());
         }
-        let mut bytes = vec![1, 6, 8];
+        let mut bytes = vec![1, 7, 8];
         bytes.extend(FAR.to_le_bytes());
         bytes.extend((-HORIZONTAL_LIMIT).to_le_bytes());
         for n in 0..bytes.len() {
@@ -261,9 +269,10 @@ mod tests {
         let change = Edit {
             cell: I64Vec3::new(-FAR, 1, FAR),
             value: 0x02ff_0003,
+            grain: 0,
         };
         let mut start = welcome(42, u32::MAX, true, 256);
-        assert_eq!(start, [17, 6, 42, 0, 0, 0, 255, 255, 255, 255, 1, 0, 1]);
+        assert_eq!(start, [17, 7, 42, 0, 0, 0, 255, 255, 255, 255, 1, 0, 1]);
         snapshot(&mut start, &change);
         assert_eq!(start.len(), 42);
         assert_eq!(start[13], 4);
@@ -278,5 +287,18 @@ mod tests {
         assert_eq!(updates[..8], [18, 255, 0, 5, 42, 0, 0, 0]);
         assert_eq!(updates[8..36], start[14..]);
         assert_eq!(updates[36..], [3, 7, 0, 0, 0, 6, 2, 0, 0xc3, 0xa9]);
+
+        let timber = Edit {
+            grain: 0xffff_0001,
+            ..change
+        };
+        let mut wood = Vec::new();
+        snapshot(&mut wood, &timber);
+        edit(&mut wood, 42, &timber);
+        assert_eq!(wood[0], 7);
+        assert_eq!(wood[1..29], start[14..]);
+        assert_eq!(wood[29..33], [1, 0, 255, 255]);
+        assert_eq!(wood[33..38], [8, 42, 0, 0, 0]);
+        assert_eq!(wood[38..], wood[1..33]);
     }
 }

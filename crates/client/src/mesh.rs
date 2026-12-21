@@ -1,7 +1,7 @@
 use crate::texture;
 use bytemuck::{Pod, Zeroable};
 use glam::{I64Vec3, IVec3, Vec3, i64vec3, ivec3, vec3};
-use voxel42_world::{Block, SIDE, Shape, World, noise};
+use voxel42_world::{Block, Mapping, SIDE, Shape, World, noise};
 
 pub mod explorer;
 mod slope;
@@ -17,15 +17,22 @@ const MAX_QUADS: u32 = 2 + 1 + 4 * 2;
 #[repr(C)]
 pub struct Vertex {
     position: [f32; 3],
-    // UV in twelfths of a tile and atlas column/row. Negative rows are sky (-1),
-    // plants (-2), and explorer fabric (-3).
+    // UV in twelfths, face + 4 * mapping, atlas row. Negative rows
+    // are sky (-1), plants (-2), and explorer fabric (-3).
     material: [i8; 4],
     // RGB lighting. Last byte holds XYZ high corner bits (0..2), downward
     // face (bit 3), and clipped side edges (bits 4..7).
     light: [u8; 4],
+    // Cedar only. Signed cell displacement in the rotated cross-section.
+    grain: [i16; 2],
 }
 
 impl Vertex {
+    #[cfg(test)]
+    fn face(self) -> i8 {
+        self.material[2] & 3
+    }
+
     fn new(position: Vec3, material: [i8; 4], light: Vec3) -> Self {
         let [r, g, b] = (light * 200.).round().to_array();
         Self {
@@ -38,6 +45,7 @@ impl Vertex {
             ],
             // The shader rescales this to support values up to 1.275.
             light: [r as u8, g as u8, b as u8, 0],
+            grain: [0; 2],
         }
     }
 }
@@ -125,7 +133,20 @@ pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
     let neighbors = Neighbors::new(world, key);
     for (p, block) in world.blocks(key) {
         let n = noise(p);
-        let tint = 0.96 + (n % 11) as f32 * 0.008;
+        // Preserve the per-cell tint only on individual tiles. Procedural
+        // materials get their variation from the shared field instead.
+        let (mapping, grain, tint) = match block.mapping() {
+            Mapping::Individual => (0, [0; 2], 0.96 + (n % 11) as f32 * 0.008),
+            Mapping::Continuous => (1, [0; 2], 1.),
+            Mapping::Connected => {
+                let g = world.grain(p);
+                (
+                    2 + block.orientation() as i8,
+                    [g as i16, (g >> 16) as i16],
+                    1.,
+                )
+            }
+        };
         let local = (p - key * SIDE).as_ivec3();
         let material = block.material();
         let row = texture::atlas_row(material);
@@ -198,11 +219,12 @@ pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
                     [
                         (corner.dot(tex_u) > 0) as i8,
                         (corner.dot(tex_v) < 0) as i8,
-                        col,
+                        col + mapping * 4,
                         row,
                     ],
                     light * ao,
                 );
+                vertex.grain = grain;
                 vertex.light[3] = (offset.x + offset.y * 2 + offset.z * 4) as u8
                     | (u8::from(normal == IVec3::NEG_Y) << 3);
                 vertex
@@ -259,7 +281,8 @@ mod tests {
             let wood = Block::new(Block::WOOD.id(), 0, rotation).unwrap();
             let rotated = single(wood);
             assert_eq!(rotated.len(), 24);
-            mappings.insert(rotated.iter().map(|v| v.material).collect::<Vec<_>>());
+            let tile = |v: &Vertex| [v.material[0], v.material[1], v.face(), v.material[3]];
+            mappings.insert(rotated.iter().map(tile).collect::<Vec<_>>());
             for (face, quad) in NORMALS.into_iter().zip(base.as_chunks::<4>().0) {
                 let world_face = wood.rotate(face);
                 let index = NORMALS.iter().position(|&n| n == world_face).unwrap();
@@ -273,8 +296,9 @@ mod tests {
                         .iter()
                         .find(|v| v.position == target.to_array())
                         .unwrap();
-                    assert_eq!(actual.material, vertex.material);
-                    assert_eq!(actual.material[2], (1 - face.y) as i8);
+                    assert_eq!(tile(actual), tile(vertex));
+                    assert_eq!(actual.material[2] / 4, 2 + rotation as i8);
+                    assert_eq!(actual.face(), (1 - face.y) as i8);
                 }
             }
         }
@@ -387,7 +411,7 @@ mod tests {
 
     #[test]
     fn one_quad_has_four_packed_vertices_and_two_triangles() {
-        assert_eq!(size_of::<Vertex>(), 20);
+        assert_eq!(size_of::<Vertex>(), 24);
         let indices = quad_indices();
         assert_eq!(indices[..12], [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
         assert_eq!(indices.len(), MAX_QUADS as usize * SIDE.pow(3) as usize * 6);

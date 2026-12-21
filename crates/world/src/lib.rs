@@ -1,6 +1,7 @@
 //! Browser-independent voxel storage, generation, and player simulation.
 mod block;
 mod islands;
+mod material;
 pub mod player;
 mod terrain;
 
@@ -9,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 pub use terrain::spawn;
 
 pub use block::{Block, Shape};
+pub use material::Mapping;
 
 pub const SIDE: i64 = 16;
 pub const MIN_Y: i64 = -32_768;
@@ -36,6 +38,10 @@ pub struct World {
     columns: HashMap<I64Vec2, Vec<I64Vec3>>,
     seed: Option<u32>,
     edits: HashMap<I64Vec2, HashMap<I64Vec3, Block>>,
+    // Only off-axis wood needs extra coordinates. Player offsets survive
+    // eviction. Generated branches belong to their resident terrain column.
+    grains: HashMap<I64Vec3, u32>,
+    branches: HashMap<I64Vec2, HashMap<I64Vec3, u32>>,
     // Implicit stone chunks across seams from holes need meshes too. Like
     // edits, this small index survives eviction and supports either load order.
     exposed: HashMap<I64Vec2, HashSet<I64Vec3>>,
@@ -65,7 +71,11 @@ impl World {
         if !(MIN_Y..=MAX_Y).contains(&p.y) {
             return;
         }
-        self.chunk_mut(chunk_of(p))[index(p)] = block;
+        let key = chunk_of(p);
+        if let Some(branches) = self.branches.get_mut(&key.xz()) {
+            branches.remove(&p);
+        }
+        self.chunk_mut(key)[index(p)] = block;
     }
 
     fn chunk_mut(&mut self, key: I64Vec3) -> &mut Chunk {
@@ -136,13 +146,26 @@ impl World {
 
     /// Unlike set(), remember player changes even when the terrain is evicted.
     pub fn set_edit(&mut self, p: I64Vec3, block: Block) {
+        for (cell, value, grain) in self.plan_edit(p, block) {
+            self.set_saved_edit(cell, value, grain);
+        }
+    }
+
+    /// Replay authoritative placements, including partial or unordered snapshots.
+    /// Never infer an axis from neighbors that may not have arrived yet.
+    pub fn set_saved_edit(&mut self, p: I64Vec3, block: Block, grain: u32) {
         if !in_bounds(p) {
             return;
         }
         let key = chunk_of(p);
         let column = key.xz();
+        if grain != 0 && block.mapping() == Mapping::Connected {
+            self.grains.insert(p, grain);
+        } else {
+            self.grains.remove(&p);
+        }
+        self.edits.entry(column).or_default().insert(p, block);
         if self.seed.is_some() {
-            self.edits.entry(column).or_default().insert(p, block);
             if p.y <= FLOOR && (block.is_air() || block.shape() != Shape::Cube) {
                 for axis in I64Vec3::AXES {
                     for neighbor in [chunk_of(p - axis), chunk_of(p + axis)] {
@@ -163,6 +186,7 @@ impl World {
     }
 
     pub fn unload_column(&mut self, column: I64Vec2) {
+        self.branches.remove(&column);
         if let Some(keys) = self.columns.remove(&column) {
             for key in keys {
                 self.chunks.remove(&key);

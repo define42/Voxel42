@@ -5,7 +5,7 @@ use crate::{
 };
 use glam::{I64Vec2, I64Vec3, Vec3, i64vec3, vec3};
 use voxel42_world::{
-    Block, SIDE, Shape, World, chunk_of, in_bounds,
+    Block, Mapping, SIDE, Shape, World, chunk_of, in_bounds,
     player::{Hit, Player, Position, raycast},
     spawn,
 };
@@ -31,11 +31,15 @@ pub fn atlas() -> Vec<u8> {
     texture::atlas()
 }
 
-fn decode_edit(p: I64Vec3, value: i64) -> Option<Block> {
+// A save/replication tuple uses the spare high word of its i64 lane for
+// grain. The actual voxel (and every placement request) remains a u32.
+fn decode_edit(p: I64Vec3, value: i64) -> Option<(Block, u32)> {
     if !in_bounds(p) {
         return None;
     }
-    Block::from_raw(u32::try_from(value).ok()?).filter(|b| b.is_known())
+    let block = Block::from_raw(value as u32).filter(|b| b.is_known())?;
+    let grain = (value >> 32) as u32;
+    (grain == 0 || block.mapping() == Mapping::Connected).then_some((block, grain))
 }
 
 #[wasm_bindgen]
@@ -55,8 +59,8 @@ pub async fn start(
     let mut world = seed.map_or_else(World::islands, World::seeded);
     for &[x, y, z, value] in edits.as_chunks::<4>().0 {
         let p = i64vec3(x, y, z);
-        if let Some(b) = decode_edit(p, value) {
-            world.set_edit(p, b);
+        if let Some((b, grain)) = decode_edit(p, value) {
+            world.set_saved_edit(p, b, grain);
         }
     }
     if seed.is_none() {
@@ -248,9 +252,24 @@ impl Game {
         in_bounds(p).then(|| vec![p.x, p.y, p.z, i64::from(block.raw())])
     }
 
-    /// Online edits only become visible once the server accepts and commits them.
-    pub fn apply(&mut self, x: i64, y: i64, z: i64, value: u32) {
-        self.apply_batch(&[x, y, z, i64::from(value)]);
+    /// Local placement. Return the complete batch to persist in one transaction.
+    /// Online clients instead receive the server's batch after it commits.
+    pub fn apply(&mut self, x: i64, y: i64, z: i64, value: u32) -> Vec<i64> {
+        let p = i64vec3(x, y, z);
+        let Some((block, _)) = decode_edit(p, i64::from(value)) else {
+            return Vec::new();
+        };
+        let edits: Vec<_> = self
+            .world
+            .plan_edit(p, block)
+            .into_iter()
+            .flat_map(|(cell, b, grain)| {
+                let record = i64::from(b.raw()) | (i64::from(grain) << 32);
+                [cell.x, cell.y, cell.z, record]
+            })
+            .collect();
+        self.apply_batch(&edits);
+        edits
     }
 
     /// Apply a subscription snapshot or live changes in order. Only the final
@@ -259,13 +278,13 @@ impl Game {
         let mut changed = Vec::new();
         for &[x, y, z, value] in edits.as_chunks::<4>().0 {
             let p = i64vec3(x, y, z);
-            let Some(b) = decode_edit(p, value) else {
+            let Some((b, grain)) = decode_edit(p, value) else {
                 continue;
             };
-            let old = self.world.get(p);
-            self.world.set_edit(p, b);
+            let different = self.world.get(p) != b || self.world.grain(p) != grain;
+            self.world.set_saved_edit(p, b, grain);
             let key = chunk_of(p);
-            if old != b && self.world.is_loaded(I64Vec2::new(key.x, key.z)) {
+            if different && self.world.is_loaded(I64Vec2::new(key.x, key.z)) {
                 changed.push(p);
             }
         }

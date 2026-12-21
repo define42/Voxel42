@@ -58,6 +58,17 @@ node tools/coordinates.mjs http://localhost:8080
 
 In a disposable Chromium profile the test checks that seeds and Ember Isles have separate saves and that editing the same cell replaces its value. It reads a cedar block with state 31 and orientation 23 from IndexedDB at Y = 32,767, verifies the values through F3, removes the block, reloads the world and checks its neighbor. It then generates a shaft in memory and targets the block at Y = −32,768. Finally it uses the toolbar to place an east-facing grass ramp, reloads the page, inspects the saved orientation and mines it. It then places a flipped upper amber leaf ramp and checks its ID, orientation and shape after another reload. The Rust suite also writes all 65,536 heights in a column and checks each cell after unloading and regenerating the column.
 
+## Connected materials
+
+With the browser test dependencies above and `make run` active, run these checks from a second terminal.
+
+```sh
+node tools/materials.mjs http://localhost:8080
+node tools/materials.mjs http://localhost:8080 --webgpu
+```
+
+The test builds a 3×3 cedar square across a chunk boundary, joins an isolated corner, removes the centre and reloads the IndexedDB save. It compares pixels on a surviving block and checks that deliberately clearing the offsets changes those pixels. It also checks that a rotated piece starts fresh. Both WebGL 2 and WebGPU use Chromium's software renderer. Screenshots go to `dist/materials/`.
+
 ## Rendering benchmark
 
 Run `make run`, then use a second terminal.
@@ -66,7 +77,7 @@ Run `make run`, then use a second terminal.
 node tools/benchmark.mjs http://localhost:8080
 ```
 
-The benchmark uses a stationary camera at the seed 42 spawn. For each radius it waits until the mesh queue is empty, skips six warmup frames and samples 40 animation frame intervals. The table shows a reference run on headless Chromium 161 with WebGL 2 and ANGLE SwiftShader at 800×450 and device pixel ratio 1. This measures browser frame intervals on a software renderer. Results on physical GPUs will differ.
+The benchmark uses a stationary camera at the seed 42 spawn. For each radius it waits until the mesh queue is empty, skips six warmup frames and samples 40 animation frame intervals. The table shows a reference run before the introduction of connected materials, on headless Chromium 161 with WebGL 2 and ANGLE SwiftShader at 800×450 and device pixel ratio 1. This measures browser frame intervals on a software renderer. Results on physical GPUs will differ.
 
 | Radius in chunks | Median frame | 95th percentile | Visible / resident meshes | Submitted triangles |
 | --- | ---: | ---: | ---: | ---: |

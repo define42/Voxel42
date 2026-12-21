@@ -17,21 +17,22 @@ fn batch(session: &mut Session) -> Vec<u8> {
 }
 
 fn welcome_cells(session: &Session) -> Vec<Edit> {
-    let records = &session.welcome[13..];
-    assert!(records.len().is_multiple_of(29));
-    records
-        .as_chunks::<29>()
-        .0
-        .iter()
-        .map(|r| {
-            assert_eq!(r[0], 4);
-            let coord = |offset| i64::from_le_bytes(r[offset..offset + 8].try_into().unwrap());
-            Edit {
-                cell: i64vec3(coord(1), coord(9), coord(17)),
-                value: u32::from_le_bytes(r[25..29].try_into().unwrap()),
-            }
-        })
-        .collect()
+    let mut records = &session.welcome[13..];
+    let mut cells = Vec::new();
+    while !records.is_empty() {
+        let coord = |offset| i64::from_le_bytes(records[offset..offset + 8].try_into().unwrap());
+        cells.push(Edit {
+            cell: i64vec3(coord(1), coord(9), coord(17)),
+            value: u32::from_le_bytes(records[25..29].try_into().unwrap()),
+            grain: match records[0] {
+                4 => 0,
+                7 => u32::from_le_bytes(records[29..33].try_into().unwrap()),
+                tag => panic!("unexpected snapshot record {tag}"),
+            },
+        });
+        records = &records[if records[0] == 4 { 29 } else { 33 }..];
+    }
+    cells
 }
 
 fn place(cell: [i64; 3], block: Block) -> Action {
@@ -73,6 +74,7 @@ fn joins_edits_and_departures_are_ordered() {
             &Edit {
                 cell,
                 value: block.raw(),
+                grain: 0,
             },
         );
     }
@@ -97,7 +99,8 @@ fn joins_edits_and_departures_are_ordered() {
         welcome_cells(&later),
         [Edit {
             cell,
-            value: Block::WOOD.raw()
+            value: Block::WOOD.raw(),
+            grain: 0,
         }]
     );
     assert!(!room.peers[&later.id].side);
@@ -151,7 +154,8 @@ fn rejects_stale_out_of_range_occupied_and_invalid_edits() {
         snapshot(&room.db).unwrap(),
         [Edit {
             cell: p.into(),
-            value: Block::AIR.raw()
+            value: Block::AIR.raw(),
+            grain: 0,
         }]
     );
 }
@@ -222,7 +226,7 @@ fn incompatible_saves_are_rejected_without_writing() {
     for version in [3, 5] {
         let room = Room::open(&path, 123).unwrap();
         room.db
-            .execute("INSERT INTO edits VALUES (0, 6, 8, 1)", [])
+            .execute("INSERT INTO edits(x,y,z,value) VALUES (0, 6, 8, 1)", [])
             .unwrap();
         room.db
             .execute("UPDATE world SET version=?1", [version])
@@ -244,13 +248,46 @@ fn invalid_packed_blocks_in_saves_are_rejected() {
     for bad in [u16::MAX as u32, (24 << 21) | 1, (1 << 26) | 1] {
         let room = Room::open(&path, 123).unwrap();
         room.db
-            .execute("INSERT INTO edits VALUES (0, 6, 8, ?1)", [bad])
+            .execute("INSERT INTO edits(x,y,z,value) VALUES (0, 6, 8, ?1)", [bad])
             .unwrap();
         drop(room);
         let error = Room::open(&path, 42).err().unwrap().to_string();
         assert!(error.contains("Invalid block in save"));
         std::fs::remove_file(&path).unwrap();
     }
+}
+
+#[test]
+fn v4_world_keeps_old_edits_and_rejects_grain_on_non_wood() {
+    let path =
+        std::env::temp_dir().join(format!("voxel42-grain-v4-{}.sqlite3", std::process::id()));
+    {
+        let room = Room::open(&path, 123).unwrap();
+        room.db
+            .execute_batch(
+                "ALTER TABLE edits DROP COLUMN grain;
+                 INSERT INTO edits VALUES (0, 6, 8, 3);",
+            )
+            .unwrap();
+    }
+    {
+        let mut room = Room::open(&path, 42).unwrap();
+        assert_eq!(room.seed, 123);
+        assert_eq!(
+            welcome_cells(&room.join(wire::Hello::default())),
+            [Edit {
+                cell: i64vec3(0, 6, 8),
+                value: Block::WOOD.raw(),
+                grain: 0,
+            }]
+        );
+        room.db
+            .execute("UPDATE edits SET value=1, grain=1", [])
+            .unwrap();
+    }
+    let error = Room::open(&path, 42).err().unwrap().to_string();
+    assert!(error.contains("Unexpected grain"));
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -263,6 +300,121 @@ fn failed_write_never_publishes_or_mutates_a_cell() {
     assert!(a.events.is_empty());
     assert!(!room.world.solid(i64vec3(0, 6, 8)));
     assert!(snapshot(&room.db).unwrap().is_empty());
+}
+
+#[test]
+fn joined_wood_commits_all_offsets_before_publishing_one_edit() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    let mut builder = room.join(wire::Hello::default());
+    let cell = i64vec3(0, 6, 8);
+    for x in [-1, 1] {
+        let mut action = place([x, 6, 8], Block::WOOD);
+        action.block.x = x;
+        room.apply(builder.id, action).unwrap();
+    }
+    room.flush();
+    batch(&mut builder);
+
+    // Fail on the correction to an existing cell after the new cell was inserted.
+    room.db
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_merge BEFORE UPDATE OF grain ON edits
+         BEGIN SELECT RAISE(ABORT, 'grain write failed'); END;",
+        )
+        .unwrap();
+    assert!(
+        room.apply(builder.id, place(cell.to_array(), Block::WOOD))
+            .is_err()
+    );
+    room.flush();
+    assert!(builder.events.is_empty());
+    assert_eq!(snapshot(&room.db).unwrap().len(), 2);
+    assert!(room.world.get(cell).is_air());
+    room.db.execute_batch("DROP TRIGGER fail_merge").unwrap();
+
+    room.apply(builder.id, place(cell.to_array(), Block::WOOD))
+        .unwrap();
+    room.flush();
+    let rows = snapshot(&room.db).unwrap();
+    let bridge = rows.iter().find(|edit| edit.cell == cell).unwrap();
+    assert_ne!(bridge.grain, 0);
+    let changed = rows
+        .iter()
+        .find(|edit| edit.cell != cell && edit.grain != 0)
+        .unwrap();
+    assert_eq!(room.world.grain(changed.cell), changed.grain);
+    let mut expected = wire::batch(1);
+    wire::edit(&mut expected, builder.id, bridge);
+    wire::snapshot(&mut expected, changed);
+    assert_eq!(batch(&mut builder), expected);
+}
+
+#[test]
+fn connected_grain_survives_removal_eviction_and_restart() {
+    let path = std::env::temp_dir().join(format!("voxel42-grain-{}.sqlite3", std::process::id()));
+    let root = i64vec3(-1, 6, 8);
+    let cell = root + I64Vec3::X;
+    let extension;
+    {
+        let mut room = Room::open(&path, 42).unwrap();
+        let mut builder = room.join(wire::Hello::default());
+        let mut viewer = room.join(wire::Hello::default());
+        let mut place_root = place(root.to_array(), Block::WOOD);
+        place_root.block.x = root.x;
+        room.apply(builder.id, place_root).unwrap();
+        room.flush();
+        batch(&mut builder);
+        batch(&mut viewer);
+
+        room.apply(builder.id, place(cell.to_array(), Block::WOOD))
+            .unwrap();
+        room.flush();
+        extension = Edit {
+            cell,
+            value: Block::WOOD.raw(),
+            grain: room.world.grain(cell),
+        };
+        assert_ne!(extension.grain, 0);
+        let mut expected = wire::batch(2);
+        wire::edit(&mut expected, builder.id, &extension);
+        assert_eq!(batch(&mut builder), expected);
+        assert!(batch(&mut viewer).starts_with(&expected));
+
+        let mut remove = place(root.to_array(), Block::AIR);
+        remove.block.x = root.x;
+        room.apply(builder.id, remove).unwrap();
+        assert_eq!(room.world.grain(cell), extension.grain);
+        assert!(snapshot(&room.db).unwrap().contains(&extension));
+        room.world.unload_column(I64Vec2::ZERO);
+        let mut pending = Vec::new();
+        room.peers[&viewer.id]
+            .view
+            .snapshot(&room.world, None, &mut pending);
+        let mut expected = Vec::new();
+        wire::snapshot(&mut expected, &extension);
+        assert!(
+            pending
+                .windows(expected.len())
+                .any(|bytes| bytes == expected)
+        );
+    }
+
+    let mut room = Room::open(&path, 888).unwrap();
+    let joined = room.join(wire::Hello::default());
+    assert!(welcome_cells(&joined).contains(&extension));
+    assert_eq!(room.world.grain(cell), extension.grain);
+    assert!(room.world.get(root).is_air());
+    room.apply(joined.id, place(cell.to_array(), Block::AIR))
+        .unwrap();
+    assert_eq!(room.world.grain(cell), 0);
+    assert!(
+        snapshot(&room.db)
+            .unwrap()
+            .iter()
+            .all(|edit| edit.grain == 0)
+    );
+    drop(room);
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -362,7 +514,7 @@ fn state_and_orientation_beyond_js_safe_coordinates_survive_restart() {
         for (col, _) in materials {
             room.db
                 .execute(
-                    "INSERT INTO edits VALUES (?1, ?2, ?3, ?4)",
+                    "INSERT INTO edits(x,y,z,value) VALUES (?1, ?2, ?3, ?4)",
                     (col, MAX_Y, z - 1, Block::GRASS.raw()),
                 )
                 .unwrap();
@@ -397,7 +549,15 @@ fn state_and_orientation_beyond_js_safe_coordinates_survive_restart() {
                 },
             )
             .unwrap();
-            wire::edit(&mut expected, a.id, &Edit { cell, value });
+            wire::edit(
+                &mut expected,
+                a.id,
+                &Edit {
+                    cell,
+                    value,
+                    grain: 0,
+                },
+            );
         }
         room.flush();
         assert_eq!(batch(&mut far), expected);
@@ -419,7 +579,8 @@ fn state_and_orientation_beyond_js_safe_coordinates_survive_restart() {
         assert_eq!(room.world.get(cell), material);
         assert!(welcome_cells(&joined).contains(&Edit {
             cell,
-            value: material.raw()
+            value: material.raw(),
+            grain: 0,
         }));
     }
     drop(room);
@@ -455,7 +616,8 @@ fn digging_the_bottom_block_respects_both_height_limits() {
         snapshot(&room.db).unwrap(),
         [Edit {
             cell: floor,
-            value: Block::AIR.raw()
+            value: Block::AIR.raw(),
+            grain: 0,
         }]
     );
 }
@@ -502,6 +664,7 @@ fn view_changes_replay_only_new_columns_and_keep_live_edits_ordered() {
     let mut edit = Edit {
         cell: target.into(),
         value: Block::WOOD.raw(),
+        grain: 0,
     };
     room.apply(b.id, travel(i64vec3(-65, 6, 8), 2)).unwrap();
     room.apply(a.id, place(target, Block::WOOD)).unwrap();
@@ -612,7 +775,8 @@ fn a_stalled_subscriber_cannot_block_other_players_or_silently_skip_edits() {
         welcome_cells(&back),
         [Edit {
             cell: i64vec3(0, 6, 8),
-            value: Block::WOOD.raw()
+            value: Block::WOOD.raw(),
+            grain: 0,
         }]
     );
 }
