@@ -71,9 +71,7 @@ Start a new multiplayer demo using the [deployment template](.do/deploy.template
 
 Voxel42 supports only the current save format, terrain generator and multiplayer protocol during development. Breaking changes can require a fresh world. We keep version checks and skip automatic migrations.
 
-**This release starts fresh worlds.** Save format 5 uses terrain generator 4 and multiplayer protocol 10. The generator now mixes all 64 bits of each coordinate, so even a familiar seed can produce different terrain. The default save names have changed. Earlier saves stay separate and their edits do not carry over.
-
-Deploy the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. If you set `VOXEL42_DB` yourself, point it to a new file for this release.
+**The shared clock uses multiplayer protocol 11.** Deploy the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. The game still uses save format 5 and terrain generator 4. You can keep your existing version 5 SQLite and IndexedDB saves.
 
 ### Lighting a shelter
 
@@ -83,7 +81,7 @@ Build a roof and walls around a space, then select **5** and place a **sun cryst
 
 The [lighting test](docs/testing.md#dynamic-lighting) builds this hall. Direct skylight reaches the bottom of an open shaft at full strength. Indirect skylight and crystal light lose one level per block. Plants let light through. For propagation, each solid piece, including a ramp or corner, blocks its whole cell. Directional shadows follow the slope geometry.
 
-The client calculates light from the blocks in view and their neighbors. It stores four 4-bit channels separately from the 32-bit block. World saves and multiplayer messages still contain just the usual edits.
+The client calculates light from the blocks in view and their neighbors. It stores four 4-bit channels separately from the 32-bit block. The server sends the time of day. Clients derive the light levels from the blocks, so a change in sunlight needs no extra save data or per-block messages.
 
 ### Material finishes
 
@@ -93,11 +91,11 @@ Lay a path of slate beside grass and cedar. Look along the path toward the low s
 
 The [material registry](crates/client/src/pbr.rs) defines the finish of each solid and plant species. A ramp or corner inherits the finish of its base material. Roughness ranges from 0% for a perfectly smooth surface to 100% for a very rough surface. Sun crystals start at 8%, slate at 65%, cedar at 75% and grass at 95%. All current materials are nonmetallic.
 
-Both WebGPU and WebGL 2 use the same [physically based shading](docs/testing.md#material-rendering). Surface normals follow the geometry and fine details such as brick mortar, wood grain and mineral veins. The reflected color comes from the sun and a simplified sky. Reflections of nearby objects are planned for 7.6.
+Both WebGPU and WebGL 2 use the same [physically based shading](docs/testing.md#material-rendering). Surface normals follow the geometry and fine details such as brick mortar, wood grain and mineral veins. Slate and sun crystals also reflect [nearby blocks](#reflections-and-ambient-occlusion).
 
 ### Sunlight and shadows
 
-Open **M → Lighting** to adjust the scene. Place a pillar beside a path, switch between **Morning** and **Evening**, and watch its shadow cross the path. Mine the pillar to see the sunlight return. Choose **Moving** to resume the local 20-minute daylight loop. The sun starts low in the north, rises toward the south and circles back above the horizon. Each player controls their own light until the shared day and night cycle in 7.5.
+Open **M → Lighting** in single-player. Place a pillar beside a path, switch between **Morning** and **Evening**, and watch its shadow cross the path. Mine the pillar to see sunlight return. Choose **Midnight** to see how the path looks in moonlight. Select **Day and night** to resume the cycle.
 
 ![The sun framed by a ring of slate, brick and sun crystals above a garden path](docs/sun-garden.png)
 
@@ -105,7 +103,21 @@ Open **M → Lighting** to adjust the scene. Place a pillar beside a path, switc
 - **Bloom** adds a soft glow around the brightest highlights. Try toggling it beside a crystal in a dark shelter.
 - **Cascaded shadows** give nearby terrain finer shadow detail than distant terrain. Blocks and other players cast shadows. Small plants receive shadows and keep their soft contact shading at the roots.
 
-The browser remembers exposure, bloom and shadow settings when local storage is available. The sun position resets to **Moving** on reload. Press **F3** to see the HDR format, shadow status and sun elevation. On slower devices, try disabling shadows or bloom and lowering view distance. The [sun garden tests](docs/testing.md#sunlight-and-shadows) cover WebGPU, WebGL 2 and a fallback for devices without floating-point render targets.
+The browser remembers exposure, bloom, shadows and block reflections when local storage is available. Press **F3** to see the HDR format, shadow and reflection settings, current time, and sun or moon elevation. On slower devices, try disabling reflections, shadows or bloom and lowering view distance.
+
+### Day and night
+
+A full day takes **20 real minutes**. The sun rises in the east at 06:00 and sets in the west at 18:00. At dusk the stars appear, the moon takes over the shadows, and sun crystals keep lighting the ground around them.
+
+In a shared world, the server controls time. Players share the same time of day, including after a late join or server restart. In single-player, the day starts shortly after sunrise each time you open the world. You can freeze the light for building or screenshots. These previews leave your save unchanged.
+
+![The moon rises above a cedar garden while crystal lamps reflect in the slate path](docs/moon-garden.png)
+
+### Reflections and ambient occlusion
+
+Build a slate floor with **2**, then place a pillar topped with a sun crystal using **5**. Look down at the floor and toggle **M → Lighting → Block reflections**. Even when the lamp is outside your view, its reflection moves as you walk. Mining it removes both its reflection and its glow.
+
+Slate and sun crystals trace reflections of nearby solid blocks up to 10 blocks along a reflected ray. The effect fades with distance. Plants and explorers are outside this first version of the reflection pass. Ambient occlusion darkens surfaces where blocks meet. Sloped and upside-down pieces now leave more light in open corners than a full cube. See the [rendering tests](docs/testing.md#day-night-and-reflections) for examples.
 
 ### Growing and harvesting plants
 
@@ -205,6 +217,7 @@ For offline play, run `python3 tools/standalone.py` after building. Open the res
 | Return to spawn | R |
 | Release the mouse | Esc |
 | Controls, game menu, fullscreen | H, M, F |
+| Show time, graphics settings, block details and frame timings | F3 |
 
 On touch screens, use the left stick to walk and swipe the world to look around. Tap the shape above the toolbar to select a ramp or corner. Tap **45°** to cycle through lower and upper pieces, the direction to turn, or **Flip** to shape an underside. The game menu has the same options. Aim the crosshair at a nearby block, then tap **Break** or **Place**.
 
@@ -284,16 +297,20 @@ The Phase 6 browser test covers the following sequence. It restarts the server i
 
 The prototype implements the goals for Phases 1–6. See [the hosting guide](docs/hosting.md) for multiplayer limits and [the tests](docs/testing.md) for what has been verified.
 
-**Phase 7 is in progress.** Vegetation, [7.1 dynamic lighting](#lighting-a-shelter), [7.2 physically based materials and surface normals](#material-finishes), [7.3 HDR, tone mapping and bloom](#sunlight-and-shadows) and [7.4 moving sunlight and cascaded shadows](#sunlight-and-shadows) are playable.
+**Phase 7 is in progress.** [Vegetation](#growing-and-harvesting-plants) and milestones 7.1 through 7.6 are playable.
 
-| Milestone | Planned work |
-| --- | --- |
-| 7.5 | Day and night synchronized across players |
-| 7.6 | Reflections of the surrounding world and improved ambient occlusion |
-| 7.7 | Atmosphere and volumetric light |
-| 7.8 | Water |
-| 7.9 | Biomes and weather |
-| 7.10 | Underground environments |
+| Milestone | Feature | Status |
+| --- | --- | --- |
+| 7.1 | [Dynamic lighting](#lighting-a-shelter) | Playable |
+| 7.2 | [Physically based materials and surface normals](#material-finishes) | Playable |
+| 7.3 | [HDR, tone mapping and bloom](#sunlight-and-shadows) | Playable |
+| 7.4 | [Moving sunlight and cascaded shadows](#sunlight-and-shadows) | Playable |
+| 7.5 | [Synchronized day and night](#day-and-night) | Playable |
+| 7.6 | [Block reflections and ambient occlusion](#reflections-and-ambient-occlusion) | Playable |
+| 7.7 | Atmosphere and volumetric light | Next |
+| 7.8 | Water | Planned |
+| 7.9 | Biomes and weather | Planned |
+| 7.10 | Underground environments | Planned |
 
 | Phase | Focus | Completion goal |
 | --- | --- | --- |

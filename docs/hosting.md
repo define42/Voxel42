@@ -44,11 +44,11 @@ The browser generates base terrain. On join it receives saved edits in its view 
 
 ## Upgrading a shared world
 
-**This build starts a fresh world with save format 5, generator 4 and protocol 10.** Follow the [pre-production compatibility policy](../README.md#pre-production-compatibility-policy). The server rejects incompatible databases and clients. Deploy the server and browser files together and reload open tabs.
+**Protocol 11 adds shared time and keeps save format 5 and generator 4.** Follow the [pre-production compatibility policy](../README.md#pre-production-compatibility-policy). The server rejects incompatible databases and clients. Deploy the server and browser files together and reload open tabs.
 
 - The native server opens `voxel42-v5.sqlite3`. Containers use `/data/world-v5.sqlite3`. If you already use a persistent volume, keep it mounted. Earlier files stay separate.
 - For a custom `VOXEL42_DB`, choose a new path when changing formats. Renaming a previous database does not convert it. Keep the same path for subsequent restarts of this build.
-- Single-player saves use the new IndexedDB database `voxel42-blocks-v5`. The browser does not import previous edits.
+- Single-player saves use the IndexedDB database `voxel42-blocks-v5`. The browser does not import previous edits.
 - To revisit a previous world, keep its database and matching release together. Back up persistent data with the server stopped.
 
 After a deployment, press **F5** or select **Rejoin world** in the existing tab. The Rust server sends a fresh page on each visit. At startup it computes a version from the contents of the web directory. The page uses that version in the URLs for JavaScript, WebAssembly, CSS and images, so the browser can reuse files from the same build.
@@ -58,6 +58,8 @@ If you manage `VOXEL42_WEB` yourself, stop the server before replacing the files
 The server validates [planting and harvesting](../README.md#growing-and-harvesting-plants) and advances unfinished plants every 15 seconds, including in unloaded columns. The plant ID and stage fit in `edits.value`. Wild plants need no database rows until someone changes them. Cutting one clump of long grass saves air in the plant cell so it stays clear. The client generates the 3D geometry and wind animation locally. Growth and removals reach nearby players through ordinary edits and snapshots. Only the player who harvests a mature plant receives the harvest confirmation. Session counts stay in the browser. After a restart, growth resumes from the last stage committed to SQLite.
 
 The server assigns [cedar grain](../README.md#building-with-connected-cedar) when it accepts a placement. It saves all affected offsets in `edits.grain` in one transaction. Clients watching a changed cell receive the new value, including any grain corrections to existing pieces. Nonzero offsets add four bytes to that cell's snapshot or edit record. Removing a block clears its offset. Generated branches need no database records.
+
+The server sets [world time](../README.md#day-and-night) from its Unix clock modulo 1,200 seconds, with phase zero at sunrise. The welcome frame includes a four-byte millisecond count. Every 15 seconds, even an idle client gets a five-byte clock record (eight bytes including an otherwise empty batch header). The browser counts elapsed time since receipt, including time spent loading the game. A restart picks up the cycle without a database write. Network delay and changes to the host clock can cause small differences until the next sample. No external time service is required.
 
 Each WebSocket message is a little-endian binary frame. The client starts with the protocol version, view distance and optional visit coordinates. Each server batch contains the world population and a sequence of typed records. Absolute positions and cell addresses use signed 64-bit integers. Following the first sighting, avatars use signed one-byte block offsets relative to the last position sent to that viewer when all three offsets fit. Packed blocks remain unsigned 32-bit values. The [server codec](../crates/server/src/room/wire.rs) and [browser codec](../web/wire.js) define the layout.
 

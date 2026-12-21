@@ -23,6 +23,7 @@ pub struct Game {
     side: bool,
     renderer: Renderer,
     clock: Performance,
+    cycle: sun::Clock,
     yaw: f32,
     pitch: f32,
     time: f32,
@@ -75,6 +76,7 @@ pub async fn start(
         world,
         renderer,
         clock,
+        cycle: sun::Clock::default(),
         stream: seed.map(|_| Stream::default()),
         radius: 0,
         player: Player::new(Vec3::ZERO),
@@ -151,11 +153,26 @@ impl Game {
     /// Freeze the local light for the graphics menu and reproducible captures.
     pub fn set_sun(&mut self, azimuth: f32, elevation: f32) {
         if azimuth.is_finite() && elevation.is_finite() {
-            self.renderer.fixed_sun = Some(sun::direction(azimuth, elevation));
+            self.cycle
+                .preview(Some(sun::Sky::fixed(azimuth, elevation)));
         }
     }
     pub fn follow_sun(&mut self) {
-        self.renderer.fixed_sun = None;
+        self.cycle.preview(None);
+    }
+    pub fn set_time_of_day(&mut self, phase: f64) {
+        if phase.is_finite() {
+            self.cycle.preview(Some(sun::Sky::at(phase)));
+        }
+    }
+    pub fn sync_clock(&mut self, seconds: f64) {
+        self.cycle.sync(seconds, self.clock.now());
+    }
+    pub fn time_of_day(&self) -> f64 {
+        self.cycle.sky(self.clock.now()).phase
+    }
+    pub fn set_reflections(&mut self, enabled: bool) {
+        self.renderer.reflections = enabled;
     }
     pub fn set_effects(&mut self, bloom: bool, shadows: bool, exposure: f32) {
         self.renderer.bloom = bloom;
@@ -165,7 +182,8 @@ impl Game {
         }
     }
     pub fn lighting_info(&self) -> String {
-        self.renderer.lighting_info(self.time)
+        self.renderer
+            .lighting_info(self.cycle.sky(self.clock.now()))
     }
     pub fn look(&mut self, dx: f32, dy: f32) {
         self.yaw = (self.yaw + dx).rem_euclid(std::f32::consts::TAU);
@@ -362,6 +380,7 @@ impl Game {
         let (s, c) = self.yaw.sin_cos();
         let motion = vec3(s, 0., -c) * forward + vec3(c, 0., s) * sideways;
         self.time += dt;
+        self.cycle.advance(seconds);
         self.player.step(&self.world, motion, jump, sprint, dt);
         let feet = self.player.feet;
         // Keep quick recovery from a fall off the hand-built floating islands.
@@ -384,6 +403,7 @@ impl Game {
             self.player.eye(),
             self.direction(),
             self.time,
+            self.cycle.sky(self.clock.now()),
             selected,
         )?;
         Ok(self.player.grounded)

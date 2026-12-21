@@ -2,12 +2,12 @@ mod post;
 mod shadows;
 
 use crate::{
-    lighting::{Light, LightMap, Lighting},
+    lighting::{Light, LightMap, Lighting, night_shade},
     mesh::{
         self, Vertex, foliage,
         view::{Bounds, View},
     },
-    pbr, sun, texture,
+    pbr, reflections, sun, texture,
 };
 use glam::{I64Vec2, I64Vec3, Mat4, Vec3, i64vec3};
 use std::collections::{HashMap, HashSet};
@@ -28,7 +28,7 @@ impl rwh::HasDisplayHandle for WebDisplay {
 }
 
 // Camera in voxel.wgsl, including the sun and three cascade transforms.
-const CAMERA_ROWS: usize = 11 + 13;
+const CAMERA_ROWS: usize = 13 + 13;
 const DEPTH: TextureFormat = TextureFormat::Depth24Plus;
 // Terrain colors are baked into its existing vertices. Shared plant and
 // explorer meshes carry light in the same instance upload as their position.
@@ -40,10 +40,11 @@ struct Origin {
 }
 
 impl Origin {
-    fn new(position: Vec3, light: Light) -> Self {
+    fn new(position: Vec3, light: Light, daylight: f32) -> Self {
+        let night = night_shade(f32::from(light.sky()) / 15., light.rgb());
         Self {
             position: position.to_array(),
-            light: (light.color() * 200.)
+            light: (night.lerp(light.color(), daylight) * 200.)
                 .round()
                 .extend(f32::from(light.sky()) * 17.)
                 .to_array()
@@ -155,7 +156,9 @@ pub struct Renderer {
     pub bloom: bool,
     pub exposure: f32,
     pub cast_shadows: bool,
-    pub fixed_sun: Option<Vec3>,
+    pub reflections: bool,
+    field: reflections::Field,
+    field_texture: Texture,
     sky: Buffer,
     indices: Buffer,
     offsets: Buffer,
@@ -260,7 +263,7 @@ impl Renderer {
                     VertexBufferLayout {
                         array_stride: size_of::<Vertex>() as u64,
                         step_mode: VertexStepMode::Vertex,
-                        attributes: &vertex_attr_array![0=>Float32x3,1=>Sint8x4,2=>Unorm8x4,4=>Sint16x2],
+                        attributes: &vertex_attr_array![0=>Float32x3,1=>Sint8x4,2=>Unorm8x4,4=>Sint16x2,6=>Unorm8x4],
                     },
                     VertexBufferLayout {
                         array_stride: OFFSET_STRIDE,
@@ -329,6 +332,14 @@ impl Renderer {
         );
         let atlas = atlas.create_view(&Default::default());
         let detail = detail.create_view(&Default::default());
+        let n = reflections::EDGE;
+        let field_texture = device.create_texture(&image(
+            n,
+            n * n,
+            TextureFormat::Rgba8Unorm,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        ));
+        let field_view = field_texture.create_view(&Default::default());
         let pixels = device.create_sampler(&Default::default());
         let bind = |pipeline: RenderPipeline| {
             let group = device.create_bind_group(&BindGroupDescriptor {
@@ -363,6 +374,10 @@ impl Renderer {
                         binding: 6,
                         resource: BindingResource::Sampler(&shadows.sampler),
                     },
+                    BindGroupEntry {
+                        binding: 7,
+                        resource: BindingResource::TextureView(&field_view),
+                    },
                 ],
             });
             DrawPipeline { pipeline, group }
@@ -392,7 +407,9 @@ impl Renderer {
             bloom: true,
             cast_shadows: true,
             exposure: 1.,
-            fixed_sun: None,
+            reflections: true,
+            field: reflections::Field::default(),
+            field_texture,
             plants: foliage::models()
                 .map(|vertices| PlantBatch {
                     mesh: Batch::upload(&device, &vertices),
@@ -419,17 +436,19 @@ impl Renderer {
         })
     }
 
-    pub fn lighting_info(&self, time: f32) -> String {
+    pub fn lighting_info(&self, sky: sun::Sky) -> String {
         let format = if self.hdr { "HDR16F" } else { "HDR RGBM" };
         let shadows = if self.cast_shadows {
             "3 cascades"
         } else {
             "Shadows off"
         };
-        let sun = self.fixed_sun.unwrap_or_else(|| sun::daylight(time));
+        let body = if sky.sun.y >= 0. { "Sun" } else { "Moon" };
         format!(
-            "{format} · {shadows} · Sun {:.0}°",
-            sun.y.asin().to_degrees()
+            "{format} · {shadows} · {body} {:.0}°\nTime {} · Reflections {}",
+            sky.light().y.asin().to_degrees(),
+            sky.display(),
+            if self.reflections { "on" } else { "off" }
         )
     }
 
@@ -456,12 +475,14 @@ impl Renderer {
 
     pub fn remove_column(&mut self, column: I64Vec2) {
         self.revision = self.revision.wrapping_add(1);
+        self.field.column_changed(column);
         self.columns.remove(&column);
         self.lighting.remove(column);
     }
 
     pub fn update_column(&mut self, world: &World, column: I64Vec2) {
         self.revision = self.revision.wrapping_add(1);
+        self.field.column_changed(column);
         let meshes = self.columns.entry(column).or_default();
         meshes.clear();
         self.lighting.load(world, column);
@@ -485,6 +506,7 @@ impl Renderer {
         // The mesh only needs a one-cell margin for AO and adjacency.
         // Changes to distant shadows only invalidate the depth atlas.
         self.revision = self.revision.wrapping_add(1);
+        self.field.invalidate();
         let mut dirty = HashSet::new();
         for &p in edits {
             // Ember Isles can expand into empty space without a streaming
@@ -575,6 +597,7 @@ impl Renderer {
         eye: Position,
         front: Vec3,
         time: f32,
+        sky: sun::Sky,
         selected: Option<I64Vec3>,
     ) -> Result<(), String> {
         let aspect = self.config.width as f32 / self.config.height as f32;
@@ -589,7 +612,24 @@ impl Renderer {
             p.saturating_sub(eye.block).as_vec3() + 0.5
         });
         self.eye_light = self.lighting.sample(world, eye.block);
-        let sun = self.fixed_sun.unwrap_or_else(|| sun::daylight(time));
+        let sun = sky.light();
+        let daylight = sky.daylight();
+        let mut field = Vec3::ZERO;
+        if self.reflections {
+            let (origin, data) = self.field.update(world, &self.lighting, eye.block);
+            field = origin;
+            if let Some(data) = data {
+                self.queue.write_texture(
+                    self.field_texture.as_image_copy(),
+                    data,
+                    TexelCopyBufferLayout {
+                        bytes_per_row: Some(reflections::EDGE * 4),
+                        ..Default::default()
+                    },
+                    self.field_texture.size(),
+                );
+            }
+        }
         let camera = [
             vp.x_axis,
             vp.y_axis,
@@ -606,6 +646,8 @@ impl Renderer {
                 .as_vec3()
                 .extend(self.eye_light.sky() as f32 / 15.),
             sun.extend(self.cast_shadows as u8 as f32),
+            sky.sun.extend(daylight),
+            field.extend(f32::from(self.reflections)),
         ];
         use CurrentSurfaceTexture::*;
         let frame = match self.surface.get_current_texture() {
@@ -685,7 +727,7 @@ impl Renderer {
                     if let Some(batch) = &chunk.terrain
                         && let Some((distance, offset)) = frustum.visible(batch.bounds, origin)
                     {
-                        visible.push((distance, batch, Origin::new(offset, Light::SKY)));
+                        visible.push((distance, batch, Origin::new(offset, Light::SKY, daylight)));
                         drawn = true;
                     }
                     // A clump can be above the highest solid cell, including
@@ -701,7 +743,7 @@ impl Renderer {
                                 let light = lights.get(plant.offset().as_ivec3());
                                 self.plants[plant.model(d)]
                                     .origins
-                                    .push(Origin::new(cell, light));
+                                    .push(Origin::new(cell, light, daylight));
                                 drawn = true;
                             }
                         }
@@ -716,7 +758,11 @@ impl Renderer {
                     let light = self
                         .lighting
                         .sample(world, explorer.feet.block + I64Vec3::Y);
-                    visible.push((distance, &explorer.batch, Origin::new(offset, light)));
+                    visible.push((
+                        distance,
+                        &explorer.batch,
+                        Origin::new(offset, light, daylight),
+                    ));
                 }
             }
             visible.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));

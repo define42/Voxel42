@@ -8,6 +8,8 @@ mod lighting;
 mod mesh;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod pbr;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod reflections;
 #[cfg(target_arch = "wasm32")]
 mod renderer;
 #[cfg(any(test, target_arch = "wasm32"))]

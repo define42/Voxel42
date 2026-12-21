@@ -1,6 +1,7 @@
-// Voxel42 protocol 10. Integer coordinates stay BigInt through the WASM
+// Voxel42 protocol 11. Integer coordinates stay BigInt through the WASM
 // boundary. Only offsets within a block and view angles are floating point.
-const VERSION = 10;
+const VERSION = 11;
+export const DAY_SECONDS = 20 * 60;
 
 export function encodeHello(radius, coords = null) {
   const view = new DataView(new ArrayBuffer(coords ? 19 : 3));
@@ -52,10 +53,15 @@ export function decodeFrame(bytes) {
   const i64 = () => { const n = view.getBigInt64(p, true); p += 8; return n; };
   const f32 = () => { const n = view.getFloat32(p, true); p += 4; return n; };
   const cell = () => [i64(), i64(), i64(), u32()];
+  const clock = () => {
+    const seconds = u32() / 1000;
+    if (seconds >= DAY_SECONDS) throw new RangeError("Invalid server clock");
+    return seconds;
+  };
   const tag = u8();
   let frame;
   if (tag === 0x11 && u8() === VERSION) {
-    frame = { type: "welcome", id: u32(), seed: u32(), side: Boolean(u8()), count: u16() };
+    frame = { type: "welcome", id: u32(), seed: u32(), side: Boolean(u8()), count: u16(), clock: clock() };
   } else if (tag === 0x12) {
     frame = { type: "batch", count: u16() };
   } else {
@@ -87,6 +93,7 @@ export function decodeFrame(bytes) {
         break;
       }
       case 9: records.push({ type: "harvest", id: u16() }); break;
+      case 10: records.push({ type: "clock", clock: clock() }); break;
       default: throw new Error("Unknown server record");
     }
   }

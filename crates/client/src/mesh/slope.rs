@@ -1,6 +1,6 @@
 //! Mesh the actual exposed intervals of a cell's four sides. Both the cap
 //! and the collision code use the same corner heights from the world crate.
-use super::{UV_SCALE, Vertex};
+use super::{UV_SCALE, Vertex, occlusion::emit_planar};
 use glam::{IVec3, Vec3};
 use voxel42_world::{Block, Shape};
 
@@ -94,7 +94,7 @@ impl Side {
     pub(super) fn emit(self, vertices: &mut Vec<Vertex>, quad: [Vertex; 4], grass: bool) {
         let Self::Clipped(left, right, mid) = self else {
             if matches!(self, Self::Full) {
-                vertices.extend(quad);
+                emit_planar(vertices, quad);
             }
             return;
         };
@@ -124,6 +124,7 @@ impl Side {
             v.set_visibility([0, 1].map(|i| interpolate(visibility.map(|levels| levels[i]))));
             for i in 0..3 {
                 v.light[i] = interpolate(quad.map(|corner| corner.light[i]));
+                v.night[i] = interpolate(quad.map(|corner| corner.night[i]));
             }
             // Owner bits are the corners shared by both horizontal endpoints,
             // plus the axis at its high end for an original left/right vertex.
@@ -140,12 +141,15 @@ impl Side {
         };
         let mut emit = |l: Span, r: Span| {
             if l.top > l.bottom || r.top > r.bottom {
-                vertices.extend([
-                    vertex(l, l.bottom),
-                    vertex(r, r.bottom),
-                    vertex(r, r.top),
-                    vertex(l, l.top),
-                ]);
+                emit_planar(
+                    vertices,
+                    [
+                        vertex(l, l.bottom),
+                        vertex(r, r.bottom),
+                        vertex(r, r.top),
+                        vertex(l, l.top),
+                    ],
+                );
             }
         };
         if let Some(m) = mid {
@@ -157,18 +161,26 @@ impl Side {
     }
 }
 
-/// Fold corner pieces along the diagonal with unequal heights. A repeated
-/// vertex makes the second indexed triangle of each folded half degenerate.
-pub(super) fn cap(vertices: &mut Vec<Vertex>, block: Block, mut quad: [Vertex; 4]) {
+pub(super) fn cap_heights(block: Block) -> [f32; 4] {
     let [bottom, top] = block.bounds_at_corners();
     // Top windings start SW, SE, NE, NW. Downward normals reverse X.
-    let heights = if block.inverted() {
+    if block.inverted() {
         let [nw, ne, se, sw] = bottom;
         [se, sw, nw, ne]
     } else {
         let [nw, ne, se, sw] = top;
         [sw, se, ne, nw]
-    };
+    }
+}
+
+/// Fold corner pieces along the diagonal with unequal heights. A repeated
+/// vertex makes the second indexed triangle of each folded half degenerate.
+pub(super) fn cap(
+    vertices: &mut Vec<Vertex>,
+    block: Block,
+    mut quad: [Vertex; 4],
+    heights: [f32; 4],
+) {
     let cell_y = quad[0].position[1] - if block.inverted() { 0. } else { 1. };
     for (v, h) in quad.iter_mut().zip(heights) {
         v.position[1] = cell_y + h;
@@ -176,7 +188,7 @@ pub(super) fn cap(vertices: &mut Vec<Vertex>, block: Block, mut quad: [Vertex; 4
         v.light[3] = (v.light[3] & !10) | (u8::from(h == 1.) << 1);
     }
     if block.shape().profile() == Shape::Ramp {
-        vertices.extend(quad);
+        emit_planar(vertices, quad);
     } else {
         if heights[0] == heights[2] {
             quad.rotate_left(1);
@@ -362,6 +374,7 @@ mod tests {
             let p = Vec3::new(f32::from(x), f32::from(y), 0.);
             let mut v = Vertex::new(p, [x, 1 - y, 1, 0], Vec3::ONE);
             v.set_visibility([15 * x as u8, 15 * y as u8]);
+            v.night = [60 * x as u8, 120 * y as u8, 30, 0];
             v
         });
         for grass in [false, true] {
@@ -371,6 +384,10 @@ mod tests {
             for v in vertices {
                 let [x, y, _] = v.position;
                 assert_eq!(v.visibility(), [x, y].map(|n| (n * 15.).round() as u8));
+                assert_eq!(
+                    v.night,
+                    [(60. * x).round() as u8, (120. * y).round() as u8, 30, 0]
+                );
                 assert_eq!(v.uv()[0], (x * 12.).round() as i8);
                 let top = if grass {
                     upright.surface_height(1., 1. - x)

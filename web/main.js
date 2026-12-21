@@ -140,7 +140,12 @@ async function boot() {
 
   const performancePanel = monitor(game, distance);
   const bloom = el("bloom"), shadows = el("shadows"), exposure = el("exposure");
-  const sunAngles = { low: [4.94, 9.2], morning: [90, 28], midday: [180, 63], evening: [270, 14] };
+  const reflections = el("reflections"), sunPosition = el("sun-position");
+  const phases = { morning: 105, midday: 300, evening: 548, night: 900 };
+  if (room) {
+    sunPosition.disabled = true;
+    sunPosition.options[0].textContent = "Server time";
+  }
   // Graphics preferences belong to the device. A fixed sun is a temporary
   // local preview and never changes the world or other players' settings.
   const graphicsKey = "voxel42-lighting";
@@ -148,23 +153,28 @@ async function boot() {
     const saved = JSON.parse(localStorage.getItem(graphicsKey));
     if (typeof saved?.bloom === "boolean") bloom.checked = saved.bloom;
     if (typeof saved?.shadows === "boolean") shadows.checked = saved.shadows;
+    if (typeof saved?.reflections === "boolean") reflections.checked = saved.reflections;
     if (Number.isFinite(saved?.exposure)) exposure.value = saved.exposure;
   } catch { /* Storage is optional, including in the offline edition. */ }
   function applyLighting() {
     el("exposure-value").value = exposure.valueAsNumber.toFixed(1) + "×";
+    game.set_reflections(reflections.checked);
     game.set_effects(bloom.checked, shadows.checked, exposure.valueAsNumber);
   }
   applyLighting();
   el("lighting").oninput = event => {
-    if (event.target.id === "sun-position") {
-      const angles = sunAngles[event.target.value];
-      if (angles) game.set_sun(...angles);
+    if (event.target === sunPosition) {
+      if (room) return;
+      const preset = sunPosition.value;
+      if (preset === "low") game.set_sun(4.94, 9.2);
+      else if (Object.hasOwn(phases, preset)) game.set_time_of_day(phases[preset]);
       else game.follow_sun();
     } else {
       applyLighting();
       try {
         localStorage.setItem(graphicsKey, JSON.stringify({
-          bloom: bloom.checked, shadows: shadows.checked, exposure: exposure.valueAsNumber,
+          bloom: bloom.checked, shadows: shadows.checked, reflections: reflections.checked,
+          exposure: exposure.valueAsNumber,
         }));
       } catch { /* Keep using the session settings. */ }
     }
@@ -341,7 +351,8 @@ async function boot() {
   const axis = (plus, minus) => Number(keys.has(plus)) - Number(keys.has(minus));
   function frame(now) {
     if (disconnected) return;
-    const dt = Math.min((now - last) / 1000, 0.1);
+    const elapsed = Math.max(0, (now - last) / 1000);
+    const dt = Math.min(elapsed, 0.1);
     last = now;
     room?.move(now, distance.valueAsNumber);
     if (!room && now - growthClock >= 1000) {
@@ -356,7 +367,7 @@ async function boot() {
       const sprint = keys.has("ShiftLeft") || keys.has("ShiftRight");
       game.look(axis("ArrowRight","ArrowLeft") * dt * 2.2, axis("ArrowDown","ArrowUp") * dt * 1.8);
       if (jump && grounded) sound.play("jump");
-      grounded = game.frame(dt, forward, strafe, jump, sprint);
+      grounded = game.frame(elapsed, forward, strafe, jump, sprint);
       jump = false;
       if (grounded && (forward || strafe) && now - lastStep > (sprint ? 230 : 350)) {
         sound.play("step");

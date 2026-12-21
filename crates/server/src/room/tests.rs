@@ -17,7 +17,7 @@ fn batch(session: &mut Session) -> Vec<u8> {
 }
 
 fn welcome_cells(session: &Session) -> Vec<Edit> {
-    let mut records = &session.welcome[13..];
+    let mut records = &session.welcome[17..];
     let mut cells = Vec::new();
     while !records.is_empty() {
         let coord = |offset| i64::from_le_bytes(records[offset..offset + 8].try_into().unwrap());
@@ -51,12 +51,43 @@ fn place(cell: [i64; 3], block: Block) -> Action {
 }
 
 #[test]
+fn idle_players_receive_one_shared_clock_even_outside_each_others_view() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    let mut a = room.join(wire::Hello::default());
+    let mut b = room.join(wire::Hello {
+        visit: Some(I64Vec2::splat(5000)),
+        ..Default::default()
+    });
+    room.flush();
+    assert_eq!(batch(&mut a), wire::batch(2));
+    assert!(b.events.is_empty());
+
+    room.last_sync -= CLOCK_INTERVAL;
+    room.flush();
+    let update = batch(&mut a);
+    assert_eq!(batch(&mut b), update);
+    assert_eq!(update[..4], [0x12, 2, 0, 10]);
+    let ms = u32::from_le_bytes(update[4..].try_into().unwrap());
+    assert!(ms < DAY_MS);
+    // The correction is a server-only record, never a valid client action.
+    assert!(wire::action(&update[3..]).is_none());
+    room.flush();
+    assert!(a.events.is_empty() && b.events.is_empty());
+}
+
+#[test]
 fn joins_edits_and_departures_are_ordered() {
     let mut room = Room::open(":memory:", 42).unwrap();
     let mut a = room.join(wire::Hello::default());
     let mut b = room.join(wire::Hello::default());
-    assert_eq!(a.welcome, wire::welcome(a.id, 42, false, 1));
-    assert_eq!(b.welcome, wire::welcome(b.id, 42, true, 2));
+    for (client, side, count) in [(&a, false, 1), (&b, true, 2)] {
+        let ms = u32::from_le_bytes(client.welcome[13..17].try_into().unwrap());
+        assert!(ms < DAY_MS);
+        assert_eq!(
+            client.welcome,
+            wire::welcome(client.id, 42, side, count, ms)
+        );
+    }
     room.flush();
     for (client, other) in [(&mut a, 2), (&mut b, 1)] {
         let peer = &room.peers[&other];

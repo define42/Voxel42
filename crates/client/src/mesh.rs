@@ -1,5 +1,5 @@
 use crate::{
-    lighting::{LightMap, shade},
+    lighting::{LightMap, night_shade, shade},
     texture,
 };
 use bytemuck::{Pod, Zeroable};
@@ -8,6 +8,7 @@ use voxel42_world::{Block, Mapping, SIDE, Shape, World, noise};
 
 pub mod explorer;
 pub mod foliage;
+mod occlusion;
 mod plant;
 mod slope;
 pub mod view;
@@ -33,6 +34,8 @@ pub struct Vertex {
     // Cedar axis offset, plant motion parameters, or ground shadow radius.
     // These are mutually exclusive by material mapping.
     grain: [i16; 2],
+    // Nighttime terrain lighting. Plants and explorers use instance light.
+    night: [u8; 4],
 }
 
 impl Vertex {
@@ -56,8 +59,13 @@ impl Vertex {
         }
     }
 
-    fn new(position: Vec3, material: [i8; 4], light: Vec3) -> Self {
+    fn pack_light(light: Vec3) -> [u8; 4] {
+        // The shader rescales this to support values up to 1.275.
         let [r, g, b] = (light * 200.).round().to_array();
+        [r as u8, g as u8, b as u8, 0]
+    }
+
+    fn new(position: Vec3, material: [i8; 4], light: Vec3) -> Self {
         Self {
             position: position.to_array(),
             material: [
@@ -66,9 +74,9 @@ impl Vertex {
                 material[2],
                 material[3],
             ],
-            // The shader rescales this to support values up to 1.275.
-            light: [r as u8, g as u8, b as u8, 0],
+            light: Self::pack_light(light),
             grain: [0; 2],
+            night: [0; 4],
         }
     }
 }
@@ -128,17 +136,6 @@ impl<'a> Neighbors<'a> {
         self.cells[slot as usize].map_or(Block::AIR, |c| c[index as usize])
     }
 
-    // Only the occupied end of a slope darkens an adjacent corner.
-    fn occludes(block: Block, cell: IVec3, corner: IVec3) -> u8 {
-        if block.shape() == Shape::Cube {
-            return u8::from(block.is_solid());
-        }
-        let p = (corner - cell).as_vec3();
-        let bottom = block.bottom_height(p.x, p.z);
-        let top = block.surface_height(p.x, p.z);
-        u8::from(top > bottom && (bottom..=top).contains(&p.y))
-    }
-
     // The four samples lie just outside the rendered face. Never borrow
     // light from a diagonal behind two solid edges (e.g. a sealed room).
     fn corner_light(
@@ -148,12 +145,11 @@ impl<'a> Neighbors<'a> {
         du: IVec3,
         dv: IVec3,
         point: IVec3,
+        recess: f32,
     ) -> CornerLight {
         let cells = [outer, outer + du, outer + dv, outer + du + dv];
         let blocks = cells.map(|p| self.get(p));
-        let [a, b, c] = [1, 2, 3].map(|i| Self::occludes(blocks[i], cells[i], point));
-        let occlusion = if a + b == 2 { 3 } else { a + b + c };
-        let ao = 1.0 - 0.135 * occlusion as f32;
+        let ao = self.accessibility(cells, blocks, point, recess);
         let closed = blocks[1].is_solid() && blocks[2].is_solid();
         // Sum integer levels so neighboring chunks give exactly the same
         // result even when they visit the four cells in a different order.
@@ -266,23 +262,26 @@ pub fn build_chunk(
                 };
                 ((1 - local_y) as i8, tex_v.cross(normal), tex_v)
             };
-            let quad = CORNERS.map(|(i, j)| {
+            let cap = bent.then(|| slope::cap_heights(block));
+            let quad = std::array::from_fn(|index| {
+                let (i, j) = CORNERS[index];
                 let (du, dv) = (u * i, v * j);
                 let corner = du + dv;
                 let offset = (IVec3::ONE + normal + corner) / 2;
                 let point = local + offset;
+                let recess = cap.map_or(0., |h| if top { 1. - h[index] } else { h[index] });
                 let CornerLight {
                     sky,
                     direct,
                     rgb,
                     ao,
-                } = neighbors.corner_light(lights, outer, du, dv, point);
+                } = neighbors.corner_light(lights, outer, du, dv, point, recess);
                 // Only diffuse sky and crystal light are cached here. The GPU
                 // resolves sunlight and shadows on the actual triangle plane.
-                let light = if crate::pbr::get(material).emission != [0; 3] {
-                    Vec3::splat(1.12)
+                let [light, night] = if crate::pbr::get(material).emission != [0; 3] {
+                    [Vec3::splat(1.12 * tint); 2]
                 } else {
-                    shade(sky, rgb) * ao
+                    [shade(sky, rgb), night_shade(sky, rgb)].map(|color| color * (ao * tint))
                 };
                 let mut vertex = Vertex::new(
                     point.as_vec3(),
@@ -292,8 +291,9 @@ pub fn build_chunk(
                         col + mapping * 4,
                         row,
                     ],
-                    light * tint,
+                    light,
                 );
+                vertex.night = Vertex::pack_light(night);
                 vertex.set_visibility([sky * ao, direct * ao].map(|v| (v * 15.).round() as u8));
                 vertex.grain = if top && occupant.is_plant() && block.supports_plant() {
                     [(occupant.plant_radius() * 1000.) as i16, 0]
@@ -304,8 +304,8 @@ pub fn build_chunk(
                     | (u8::from(normal == IVec3::NEG_Y) << 3);
                 vertex
             });
-            if bent {
-                slope::cap(&mut vertices, block, quad);
+            if let Some(heights) = cap {
+                slope::cap(&mut vertices, block, quad, heights);
                 continue;
             }
             side.emit(&mut vertices, quad, slope && material == Block::GRASS);
@@ -332,12 +332,17 @@ mod tests {
     fn lit_turf(world: &World, key: I64Vec3) -> [Vertex; 4] {
         let lights = LightMap::build(world, key);
         let (vertices, _) = build_chunk(world, key, &lights);
-        *vertices
+        let mut quad = *vertices
             .as_chunks::<4>()
             .0
             .iter()
             .find(|q| q[0].material[3] == texture::atlas_row(Block::GRASS) && q[0].face() == 0)
-            .unwrap()
+            .unwrap();
+        // The chosen diagonal may rotate the quad. Restore the
+        // SW, SE, NE, NW test order using the owning-cell high bits.
+        let sw = quad.iter().position(|v| v.light[3] & 5 == 4).unwrap();
+        quad.rotate_left(sw);
+        quad
     }
 
     #[test]
@@ -372,6 +377,9 @@ mod tests {
         let ceiling = center + I64Vec3::Y;
         let floor = |w: &World| lit_turf(w, I64Vec3::ZERO).map(|v| v.light);
         let dark = floor(&world);
+        for v in lit_turf(&world, I64Vec3::ZERO) {
+            assert_eq!(v.light[..3], v.night[..3]);
+        }
         for [r, g, b, _] in dark {
             assert!(r < g && g < b && b < 20);
         }
@@ -382,6 +390,9 @@ mod tests {
         );
         for [r, g, b, _] in floor(&world) {
             assert!(g > 90 && g > b && b > r);
+        }
+        for v in lit_turf(&world, I64Vec3::ZERO) {
+            assert_eq!(v.light[..3], v.night[..3]);
         }
         world.set(ceiling, Block::STONE);
         assert_eq!(floor(&world), dark);
@@ -405,6 +416,7 @@ mod tests {
             assert!(bright.iter().any(|v| v.visibility() == [15, 15]));
             for v in vertices.iter().chain(&bright) {
                 assert_eq!(&v.light[..3], glow);
+                assert_eq!(&v.night[..3], glow);
             }
         }
     }
@@ -616,7 +628,7 @@ mod tests {
 
     #[test]
     fn one_quad_has_four_packed_vertices_and_two_triangles() {
-        assert_eq!(size_of::<Vertex>(), 24);
+        assert_eq!(size_of::<Vertex>(), 28);
         let indices = quad_indices();
         assert_eq!(indices[..12], [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
         assert_eq!(indices.len(), MAX_QUADS as usize * SIDE.pow(3) as usize * 6);

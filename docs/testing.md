@@ -16,7 +16,7 @@ make load-test PLAYERS=256 DURATION=15
 
 CPU measures the server process only, with 100% equal to one logical CPU. Memory is the server's resident size at the end of each run. Outbound Mbps counts binary application payload, excluding transport headers. Edit p95 is the time by which 95% of edit acknowledgements reached the sender. The test uses loopback WebSockets, a fresh world and repeated edits at the same sites. It excludes browser rendering, TLS, internet latency, and large save histories. A passing run establishes correct delivery under that workload. Check latency, CPU and bandwidth before increasing a public server's limit.
 
-### Local results for protocol 10
+### Historical measurements on protocol 10
 
 Each row covers 15 seconds of steady movement. The Linux release server built with `make server` ran on one logical CPU of an Intel Core i5-1340P. The simulated clients ran on other cores with Node.js 22.22.1. The world used seed 42, SQLite on ext4 and a four-column view distance. The server acknowledged all 1,680 edits across the six runs with no unexpected disconnects.
 
@@ -45,6 +45,8 @@ node tools/bridge.mjs
 The test starts a temporary server on a free loopback port with its own database. It opens two independent Chromium sessions, walks each player to a bank, and uses mouse and keyboard input to place five cedar blocks across the ravine with the front facing east and a 90° roll. It removes and replaces one block, checking that both players receive the same changes in the same order. Before completing the bridge, one player places a sun crystal at its midpoint. Both browsers must report more green light at eye height and return to their previous readings when the crystal is removed.
 
 A third browser places and removes a 45° ramp, both 45° corners, and lower and upper amber leaf ramps. It leaves a flipped upper outer corner in place. All three browsers verify each edit. The players disconnect and the test restarts the server with a different default seed and the same database. Fresh clients verify the stored seed, reload the bridge and flipped corner, then walk across in opposite directions. A player visits the hill at X = 5, Z = −1 and walks from Y = 6 to Y = 9 without jumping. Two further visits mine neighboring columns at X = 2⁵³ and X = 2⁵³ + 1. The players at spawn must receive neither distant avatars nor their edits. A returning visitor must load both distant changes, then recover the bridge and nearby players on return to spawn. Changing view distance while standing still also updates the subscription. A visitor at X = 5, Z = 16 cuts two neighboring clumps of wild long grass. Both other players must see the same individual removals, and only the cutter receives harvest credit. The test cleans up its own database. It simulates the return visit with a restart, without waiting overnight.
+
+The test checks the time in **F3** on two clients after a server restart. One simulates a 60-second delay while loading WebAssembly. Both browsers must account for the delay and then agree on the next server sample while idle. The time selector stays locked in multiplayer.
 
 The local test also keeps a multiplayer tab open across two deployments on the same address. It changes only the contents of `wire.js`, keeping its size and timestamp identical. With Chromium's cache enabled, a normal reload must load the changed module, fetch all client code from the same build and rejoin the world.
 
@@ -93,7 +95,7 @@ node tools/lighting.mjs http://localhost:8080 --webgpu
 
 The test builds a [cedar hall](crystal-hall.png) spanning two sides of X = 0. It compares pixels on the same slate floor and flower bed in darkness, under crystal light and through skylights. The crystal sits in a different chunk from the sampled floor. Streaming the hall out and back must restore the light. Removing the crystal and closing the skylights must restore darkness. Screenshots go to `dist/lighting/`. A separate check extends an island into an empty column in Ember Isles.
 
-The [client lighting code](../crates/client/src/lighting.rs) computes a skyline from occupied chunks, then propagates skylight and RGB through adjacent open cells. The maximum reach of 14 cells plus a one-cell margin for smooth vertex shading fits inside the existing terrain border. Nearby edits share a bounded calculation. The client keeps 18×18×18 two-byte samples per cached chunk including its margin, and evicts them with the column. Terrain uses the existing 24-byte vertices. Plants and explorers receive their tint in the instance buffer.
+The [client lighting code](../crates/client/src/lighting.rs) computes a skyline from occupied chunks, then propagates skylight and RGB through adjacent open cells. The maximum reach of 14 cells plus a one-cell margin for smooth vertex shading fits inside the existing terrain border. Nearby edits share a bounded calculation. The client keeps 18×18×18 two-byte samples per cached chunk including its margin, and evicts them with the column. Terrain vertices use 28 bytes, including four bytes for the nighttime light. Plants and explorers receive their tint in the instance buffer.
 
 The Rust tests check channel arithmetic, blocked diagonals, opposite sides of chunk seams, distant roofs, light removal, overlapping sources, and the full height range.
 
@@ -108,9 +110,9 @@ node tools/pbr.mjs http://localhost:8080 --webgpu
 
 The test builds a [sunlit terrace](pbr.png) and observes the same tile from two directions at equal distance and elevation. One camera looks into the sun's reflection. The other looks across the path. Switching between slate, grass and sun crystal isolates the material response from the warm horizon haze. The test requires slate to brighten more than grass and the crystal to retain a highlight. Captures go to `dist/pbr-art/`.
 
-With HDR and moving sunlight, the mean of the three color channels on the slate patch increased by 43 on a 0–255 scale on both backends. Grass increased by 18. The earlier 7.2 reference results were 50 and 15 respectively.
+With HDR and the low northern sun preset, the mean of the three color channels on the slate patch increased by 43 on a 0–255 scale on both backends. Grass increased by 18. The earlier 7.2 reference results were 50 and 15 respectively.
 
-The [shader](../crates/client/src/voxel.wgsl) reconstructs each triangle's normal from camera-relative position derivatives. Gradients in the same coordinates as the pigment perturb that normal and fade as the projected detail gets smaller. This keeps rotated grain and clipped faces aligned. The shader combines the existing diffuse light with GGX highlights, Smith visibility, Schlick Fresnel and a sky approximation in linear color space. Sky and direct sun visibility occupy the upper four bits of the two existing UV bytes. No additional terrain passes or vertex bytes are required.
+The [shader](../crates/client/src/voxel.wgsl) reconstructs each triangle's normal from camera-relative position derivatives. Gradients in the same coordinates as the pigment perturb that normal and fade as the projected detail gets smaller. This keeps rotated grain and clipped faces aligned. The shader combines the existing diffuse light with GGX highlights, Smith visibility, Schlick Fresnel and a sky approximation in linear color space. Sky and direct sun visibility occupy the upper four bits of the two existing UV bytes. The vertex shader blends day and night colors without a second terrain pass.
 
 The [registry](../crates/client/src/pbr.rs) uploads two four-component vectors per atlas row (992 bytes total). An additional 48×176 RGBA8 texture stores height gradients and roughness offsets for tiled materials (33 KiB). Both are generated locally. Rust tests check the shader's table layout, block and plant lookups, clipped UVs, visibility, emission and texture data.
 
@@ -132,7 +134,26 @@ The [post-processing passes](../crates/client/src/renderer/post.wgsl) extract hi
 
 The [shadow pass](../crates/client/src/renderer/shadows.rs) draws terrain and remote explorers into three 512×512 regions in a depth atlas. At four chunks the cascades extend to 10, 32 and 64 blocks. The far limit is 96 blocks at larger distances. Four filtered depth comparisons soften edges. The outer 14% of each range blends into the next map or the skylight estimate. Small plants receive shadows and retain local contact shading.
 
-The renderer reuses the atlas until the sun direction, integer eye position, draw distance or caster revision changes. The [projection tests](../crates/client/src/cascade.rs) cover off-screen casters, depth ordering and shadow grid alignment during camera movement beyond 2⁵³. The [daylight tests](../crates/client/src/sun.rs) verify the full local loop. Moving light does not remesh terrain or change saves and network messages.
+The renderer reuses the atlas until the sun direction, integer eye position, draw distance or caster revision changes. The [projection tests](../crates/client/src/cascade.rs) cover off-screen casters, depth ordering and shadow grid alignment during camera movement beyond 2⁵³. The [clock tests](../crates/client/src/sun.rs) cover the complete cycle, including sunrise, midnight, tab suspension and resynchronization. Moving light does not remesh terrain or write to saves.
+
+## Day, night and reflections
+
+Run these checks against `make run` with the same Playwright installation.
+
+```sh
+node tools/daylight.mjs http://localhost:8080
+node tools/daylight.mjs http://localhost:8080 --webgpu
+node tools/reflections.mjs http://localhost:8080
+node tools/reflections.mjs http://localhost:8080 --webgpu
+```
+
+The [daylight test](../tools/daylight.mjs) samples a crystal-lined deck at sunrise, noon, sunset and midnight. In Chromium with SwiftShader on both backends, the mean sky brightness fell from 177 at noon to 36 at midnight on a 0–255 scale. The floor fell from 174 to 74 while the lamp stayed bright at 195 and 193. Mining the lamp at midnight reduced a nearby patch from 68 to 48.
+
+The [reflection test](../tools/reflections.mjs) aims the camera down so the lamp is outside the frame. It compares the same patch with block reflections on and off, holding emitted light constant. Moving the lamp must move its reflection, leaving and revisiting must restore it and removing the lamp must clear it. On both backends the mean of green and blue increased by 18 on the left and 19 on the right, with zero difference after removal. Screenshots go to `dist/daylight/` and `dist/reflections/`.
+
+The [reflection field](../crates/client/src/reflections.rs) packs a 32³ neighborhood into a 32×1,024 RGBA8 texture (128 KiB). It follows the camera in four-block steps. Edits and nearby column changes invalidate it. The world shader walks cell boundaries for one bounce, tests the folded heights of partially filled cells, and shades hits from the texture atlas and local light levels. The effect fades as the reflective surface moves from 9 to 12 blocks away or the traced ray travels from 7 to 10 blocks. This approximation omits plant and avatar geometry and fine procedural detail on reflected surfaces.
+
+The [ambient occlusion tests](../crates/client/src/mesh/occlusion.rs) compare contact shading from cubes, slopes and inverted pieces. They check shared vertices across a chunk boundary at 2⁶⁰ and ensure that one dark corner does not streak across a flat face. The mesh still samples a one-cell margin.
 
 ## Rendering benchmark
 
@@ -140,18 +161,18 @@ Run `make run`, then use a second terminal.
 
 ```sh
 node tools/benchmark.mjs http://localhost:8080
-node tools/benchmark.mjs http://localhost:8080 --distance=4 --no-bloom --no-shadows
+node tools/benchmark.mjs http://localhost:8080 --distance=4 --no-bloom --no-shadows --no-reflections
 ```
 
-The benchmark uses a stationary camera at the seed 42 spawn with terrain generator 4. For each radius it waits until the mesh queue is empty, skips six warmup frames and samples 40 animation frame intervals. The table shows a run with HDR16F, bloom, moving sunlight and cascaded shadows on headless Chromium 161 with WebGL 2 and ANGLE SwiftShader at 800×450 and device pixel ratio 1. This measures browser frame intervals on a software renderer. Results on physical GPUs will differ.
+The benchmark uses a stationary camera at the seed 42 spawn with terrain generator 4. For each radius it waits until the mesh queue is empty, skips six warmup frames and samples 40 animation frame intervals. The table shows a run with HDR16F, bloom, the day and night cycle, block reflections and cascaded shadows on headless Chromium 161 with WebGL 2 and ANGLE SwiftShader at 800×450 and device pixel ratio 1. This measures browser frame intervals on a software renderer. Results on physical GPUs will differ.
 
 | Radius in chunks | Median frame | 95th percentile | Visible / resident meshes | Submitted triangles |
 | --- | ---: | ---: | ---: | ---: |
-| 2 | 116.7 ms | 133.4 ms | 12 / 40 | 20,912 |
-| 4 | 183.3 ms | 183.4 ms | 42 / 136 | 51,184 |
-| 8 | 299.9 ms | 566.6 ms | 140 / 510 | 159,800 |
+| 2 | 183.3 ms | 200.0 ms | 12 / 40 | 20,912 |
+| 4 | 250.0 ms | 266.7 ms | 42 / 136 | 51,184 |
+| 8 | 416.6 ms | 633.3 ms | 140 / 510 | 159,800 |
 
-At radius 4, the 7.2 reference run measured 83.4 ms median. With the new lighting enabled, the median was 183.3 ms. Turning off bloom and cascaded shadows reduced it to 166.7 ms while keeping HDR and tone mapping. Triangle counts cover the main world pass and exclude the shadow atlas and full-screen passes.
+At radius 4, the 7.4 reference run measured 183.3 ms median, compared with 250.0 ms for 7.6. This comparison includes the new sun direction and terrain shading as well as reflections. A separate 7.6 run with bloom, block reflections and cascaded shadows disabled measured 233.3 ms median and 233.4 ms at the 95th percentile. Triangle counts cover the main world pass and exclude the shadow atlas and full-screen passes.
 
 The rasterizer skips back faces on solid terrain and explorers. Both sides of plant leaves and cutouts remain visible.
 

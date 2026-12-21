@@ -4,7 +4,7 @@ use super::{Action, Edit, Kind};
 use glam::{I64Vec2, I64Vec3};
 use voxel42_world::{in_bounds, player::Position};
 
-const VERSION: u8 = 10;
+const VERSION: u8 = 11;
 const MIN_RADIUS: u8 = 2;
 pub const MAX_RADIUS: u8 = 8;
 
@@ -83,12 +83,13 @@ pub fn action(mut bytes: &[u8]) -> Option<Action> {
     })
 }
 
-pub fn welcome(id: u32, seed: u32, side: bool, count: usize) -> Vec<u8> {
+pub fn welcome(id: u32, seed: u32, side: bool, count: usize, clock_ms: u32) -> Vec<u8> {
     let mut out = vec![0x11, VERSION];
     out.extend(id.to_le_bytes());
     out.extend(seed.to_le_bytes());
     out.push(u8::from(side));
     out.extend((count as u16).to_le_bytes());
+    out.extend(clock_ms.to_le_bytes());
     out
 }
 
@@ -152,6 +153,11 @@ pub(super) fn edit(out: &mut Vec<u8>, id: u32, edit: &Edit) {
 pub fn harvest(out: &mut Vec<u8>, plant: u16) {
     out.push(9);
     out.extend(plant.to_le_bytes());
+}
+
+pub fn clock(out: &mut Vec<u8>, ms: u32) {
+    out.push(10);
+    out.extend(ms.to_le_bytes());
 }
 
 pub fn error(out: &mut Vec<u8>, message: &str) {
@@ -282,25 +288,32 @@ mod tests {
             value: 0x02ff_0003,
             grain: 0,
         };
-        let mut start = welcome(42, u32::MAX, true, 256);
-        assert_eq!(start, [17, 10, 42, 0, 0, 0, 255, 255, 255, 255, 1, 0, 1]);
+        let mut start = welcome(42, u32::MAX, true, 256, 0x010203);
+        assert_eq!(
+            start,
+            [17, 11, 42, 0, 0, 0, 255, 255, 255, 255, 1, 0, 1, 3, 2, 1, 0]
+        );
         snapshot(&mut start, &change);
-        assert_eq!(start.len(), 42);
-        assert_eq!(start[13], 4);
-        assert_eq!(start[14..22], (-FAR).to_le_bytes());
-        assert_eq!(start[30..38], FAR.to_le_bytes());
-        assert_eq!(start[38..], [3, 0, 255, 2]);
+        assert_eq!(start.len(), 46);
+        assert_eq!(start[17], 4);
+        let cell = &start[18..];
+        assert_eq!(cell[..8], (-FAR).to_le_bytes());
+        assert_eq!(cell[16..24], FAR.to_le_bytes());
+        assert_eq!(cell[24..], [3, 0, 255, 2]);
 
         let mut updates = batch(255);
         edit(&mut updates, 42, &change);
         leave(&mut updates, 7);
         error(&mut updates, "é");
+        clock(&mut updates, 0x010203);
         harvest(&mut updates, 104);
         assert_eq!(updates[..8], [18, 255, 0, 5, 42, 0, 0, 0]);
-        assert_eq!(updates[8..36], start[14..]);
+        assert_eq!(&updates[8..36], cell);
         assert_eq!(
             updates[36..],
-            [3, 7, 0, 0, 0, 6, 2, 0, 0xc3, 0xa9, 9, 104, 0]
+            [
+                3, 7, 0, 0, 0, 6, 2, 0, 0xc3, 0xa9, 10, 3, 2, 1, 0, 9, 104, 0
+            ]
         );
 
         let timber = Edit {
@@ -311,7 +324,7 @@ mod tests {
         snapshot(&mut wood, &timber);
         edit(&mut wood, 42, &timber);
         assert_eq!(wood[0], 7);
-        assert_eq!(wood[1..29], start[14..]);
+        assert_eq!(&wood[1..29], cell);
         assert_eq!(wood[29..33], [1, 0, 255, 255]);
         assert_eq!(wood[33..38], [8, 42, 0, 0, 0]);
         assert_eq!(wood[38..], wood[1..33]);

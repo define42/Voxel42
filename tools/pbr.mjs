@@ -70,6 +70,8 @@ try {
       }
     }
     const game = await start(document.querySelector("canvas"), !webgpu, blocks.map(BigInt), 42, false, 2);
+    // Align the sun with the original north-facing terrace.
+    game.set_sun(4.94, 9.2);
     const draw = () => game.frame(0, 0, 0, false, false);
     function view(x, z, yaw, pitch) {
       if (!game.visit(x, z) || game.block()[1] !== 6n) throw Error("Missing observation point");

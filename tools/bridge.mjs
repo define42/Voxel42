@@ -8,10 +8,10 @@ import { createServer } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
-import { decodeFrame } from "../web/wire.js";
+import { DAY_SECONDS, decodeFrame } from "../web/wire.js";
 
-async function until(check, label) {
-  for (let i = 0; i < 200; i++) {
+async function until(check, label, attempts = 200) {
+  for (let i = 0; i < attempts; i++) {
     if (await check()) return;
     await sleep(50);
   }
@@ -20,7 +20,7 @@ async function until(check, label) {
 
 // Observe messages, but drive the game using only the two clients' normal
 // controls. The browser clock makes walking independent of the test GPU speed.
-async function join(browser, url, side) {
+async function join(browser, url, side, startupDelay = 0) {
   const page = await browser.newPage({ viewport: { width: 640, height: 400 } });
   const errors = [], frames = [], sent = [];
   page.on("pageerror", e => errors.push(e.message));
@@ -31,6 +31,13 @@ async function join(browser, url, side) {
   const now = new Date("2026-01-01T00:00:00Z");
   await page.clock.install({ time: now });
   await page.clock.pauseAt(new Date(now.getTime() + 1000));
+  // The room subscribes before the client downloads the renderer. Simulate a
+  // slow startup on one machine without delaying the real server.
+  if (startupDelay) await page.route("**/pkg/voxel42_bg.wasm", async route => {
+    await page.clock.fastForward(startupDelay * 1000);
+    await route.continue();
+  });
+  const before = Date.now();
   await page.goto(url);
   await until(() => page.locator("#hud").isVisible(), "game startup");
   const tick = () => page.clock.fastForward(100);
@@ -38,9 +45,13 @@ async function join(browser, url, side) {
   const welcome = frames[0];
   assert.equal(welcome.type, "welcome");
   assert.equal(welcome.side, side);
+  assert.ok(welcome.clock >= 0 && welcome.clock < DAY_SECONDS);
+  const age = (Date.now() / 1000 - welcome.clock + DAY_SECONDS / 2) % DAY_SECONDS - DAY_SECONDS / 2;
+  assert.ok(age >= -1 && age <= (Date.now() - before) / 1000 + 1, "Stale server time");
+  assert.ok(await page.locator("#sun-position").isDisabled(), "Online time controls must be locked");
   assert.ok(sent.every(Buffer.isBuffer));
   const radius = Number(new URL(url).searchParams.get("distance") || 4);
-  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 10, radius]);
+  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 11, radius]);
   const records = type => frames.flatMap(frame => frame.records.filter(r => r.type === type));
   const lastMove = () => sent.findLast(b => b[0] === 2);
   let dy = 0;
@@ -68,6 +79,20 @@ async function join(browser, url, side) {
       await tick();
     },
   };
+}
+
+// One real second advances the sky by 1.2 game minutes. Compare the time
+// actually presented by the renderer, accounting for the midnight boundary.
+async function checkTime(client, phase) {
+  await client.page.keyboard.press("F3");
+  await client.tick();
+  await client.page.clock.fastForward(600);
+  const time = (await client.page.textContent("#stats")).match(/Time ([01]\d|2[0-3]):([0-5]\d)/);
+  await client.page.keyboard.press("F3");
+  assert.ok(time, "Missing shared time in F3");
+  const expected = (360 + phase * 1.2) % 1440;
+  const error = Math.abs(Number(time[1]) * 60 + Number(time[2]) - expected);
+  assert.ok(Math.min(error, 1440 - error) < 2, time[0] + " disagrees with phase " + phase);
 }
 
 export async function testBridge(url, restart, extraArgs = []) {
@@ -162,7 +187,16 @@ export async function testBridge(url, restart, extraArgs = []) {
     }
     await restart();
     const a = await join(browser, url, false);
-    const b = await join(browser, url, true);
+    const b = await join(browser, url, true, 60);
+    await checkTime(a, a.welcome.clock);
+    await checkTime(b, b.welcome.clock + 60);
+    // Both clients stay idle with their clocks paused an entire minute
+    // apart. The next 15-second server broadcast must reconcile both.
+    await until(() => [a,b].every(p => p.records("clock").length), "idle clock update", 400);
+    const phase = a.records("clock")[0].clock;
+    assert.equal(b.records("clock")[0].clock, phase);
+    await Promise.all([a,b].map(client => checkTime(client, phase)));
+    console.log("Both skies followed server time across restart, slow startup and idle clock correction.");
     const bridge = [...[2n,3n,4n,5n,6n].map(z => [0n, 5n, z, cedar]), pieces.at(-1)];
     const byZ = (p, q) => Number(p[2] - q[2]);
     for (const [i, client] of [a,b].entries()) {

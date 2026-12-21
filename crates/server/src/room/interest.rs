@@ -258,13 +258,16 @@ impl Interest {
         }
     }
 
-    pub fn flush(&mut self, peers: &HashMap<u32, Peer>) -> Vec<u32> {
+    pub fn flush(&mut self, peers: &HashMap<u32, Peer>, clock: Option<u32>) -> Vec<u32> {
         self.tick += 1;
         let refresh = std::mem::take(&mut self.dirty);
         let mut dropped = Vec::new();
         for (&id, observer) in &mut self.observers {
             if refresh {
                 self.dirty |= observer.avatars(&peers[&id], &self.grid, peers, self.tick);
+            }
+            if let Some(ms) = clock {
+                wire::clock(&mut observer.pending, ms);
             }
             if !observer.send(peers.len()) {
                 dropped.push(id);

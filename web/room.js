@@ -1,4 +1,11 @@
-import { decodeFrame, encodeEdit, encodeHello, encodeMove } from "./wire.js";
+import { DAY_SECONDS, decodeFrame, encodeEdit, encodeHello, encodeMove } from "./wire.js";
+
+// Account for time spent compiling WASM and warming up the GPU after the
+// welcome arrived. Use elapsed time only, independent of the device's date.
+function syncClock(game, seconds, received) {
+  const elapsed = (performance.now() - received) / 1000;
+  game.sync_clock((seconds + elapsed) % DAY_SECONDS);
+}
 
 // The fourth i64 holds the packed block and the optional grain in separate
 // 32-bit words. BigInt64Array preserves the bits even for negative offsets.
@@ -33,12 +40,13 @@ export function joinRoom(radius, coords) {
     };
     socket.onmessage = event => {
       try {
+        const received = performance.now();
         if (joined) {
-          if (receive) receive(decodeFrame(event.data));
-          else pending.push(event.data);
+          if (receive) receive(decodeFrame(event.data), received);
+          else pending.push({ bytes: event.data, received });
           return;
         }
-        const { type, id, seed, side, count, records } = decodeFrame(event.data);
+        const { type, id, seed, side, count, clock, records } = decodeFrame(event.data);
         if (type !== "welcome" || records.some(r => r.type !== "snapshot")) {
           throw new Error("Missing world snapshot");
         }
@@ -53,9 +61,10 @@ export function joinRoom(radius, coords) {
               onDisconnect();
               return;
             }
+            syncClock(game, clock, received);
             const room = play(socket, game, id, count, callbacks);
             receive = room.receive;
-            for (const bytes of pending) receive(decodeFrame(bytes));
+            for (const item of pending) receive(decodeFrame(item.bytes), item.received);
             pending.length = 0;
             return room;
           },
@@ -145,7 +154,7 @@ function play(socket, game, id, population, callbacks) {
         socket.send(encodeEdit(lastPose, radius, cell, cell[3]));
       }
     },
-    receive(frame) {
+    receive(frame, received) {
       if (frame.type !== "batch") throw new Error("Unexpected world snapshot");
       if (frame.count !== population) {
         population = frame.count;
@@ -170,6 +179,9 @@ function play(socket, game, id, population, callbacks) {
             break;
           case "harvest":
             callbacks.harvest(message.id);
+            break;
+          case "clock":
+            syncClock(game, message.clock, received);
             break;
           case "error":
             callbacks.notify(message.message);

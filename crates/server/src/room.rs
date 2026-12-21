@@ -9,6 +9,7 @@ use std::{
     collections::{HashMap, VecDeque},
     f32::consts::{FRAC_PI_2, PI},
     path::Path,
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 use tokio::sync::mpsc;
 use voxel42_world::{
@@ -19,6 +20,8 @@ use voxel42_world::{
 
 const MAX_COLUMNS: usize = 64;
 const REACH: f32 = 7.;
+const CLOCK_INTERVAL: Duration = Duration::from_secs(15);
+const DAY_MS: u32 = 20 * 60 * 1000;
 const WORLD_VERSION: u32 = 5;
 const INCOMPATIBLE_WORLD: &str =
     "Incompatible Voxel42 world. Set VOXEL42_DB to a new file to start a fresh world.";
@@ -73,6 +76,14 @@ pub struct Room {
     peers: HashMap<u32, Peer>,
     next_id: u32,
     interest: Interest,
+    last_sync: Instant,
+}
+
+// Use server wall time so the sky keeps moving across restarts without
+// writing a clock to SQLite. Only the phase within one day goes on the wire.
+fn clock_ms() -> u32 {
+    let elapsed = UNIX_EPOCH.elapsed().unwrap_or_default();
+    (elapsed.as_millis() % u128::from(DAY_MS)) as u32
 }
 
 fn snapshot(db: &Connection) -> rusqlite::Result<Vec<Edit>> {
@@ -164,6 +175,7 @@ impl Room {
             peers: HashMap::new(),
             next_id: 1,
             interest: Interest::default(),
+            last_sync: Instant::now(),
         })
     }
 
@@ -213,7 +225,7 @@ impl Room {
             positioned: hello.visit.is_none(),
             revision: 0,
         };
-        let mut welcome = wire::welcome(id, self.seed, side, self.peers.len() + 1);
+        let mut welcome = wire::welcome(id, self.seed, side, self.peers.len() + 1, clock_ms());
         view.snapshot(&self.world, None, &mut welcome);
         let events = self.interest.join(&peer);
         self.peers.insert(id, peer);
@@ -231,7 +243,12 @@ impl Room {
     }
 
     pub fn flush(&mut self) {
-        for id in self.interest.flush(&self.peers) {
+        // All observers get the same sample, even when nobody moves.
+        let clock = (self.last_sync.elapsed() >= CLOCK_INTERVAL).then(|| {
+            self.last_sync = Instant::now();
+            clock_ms()
+        });
+        for id in self.interest.flush(&self.peers, clock) {
             self.leave(id);
         }
     }

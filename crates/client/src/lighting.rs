@@ -58,6 +58,17 @@ impl Light {
 /// face, including undersides that receive very little directional sunlight.
 pub fn shade(sky: f32, rgb: Vec3) -> Vec3 {
     let natural = vec3(0.06, 0.07, 0.10).lerp(Vec3::ONE, sky * sky);
+    illuminate(natural, rgb)
+}
+
+/// Keep artificial light independent of the sun. The vertex shader blends
+/// these endpoints so sunrise never requires a world-wide lighting rebuild.
+pub fn night_shade(sky: f32, rgb: Vec3) -> Vec3 {
+    let natural = vec3(0.06, 0.07, 0.10).lerp(vec3(0.24, 0.33, 0.49), sky * sky);
+    illuminate(natural, rgb)
+}
+
+fn illuminate(natural: Vec3, rgb: Vec3) -> Vec3 {
     natural + rgb * (0.25 + 0.75 * rgb) * (Vec3::splat(1.13) - natural * 0.9)
 }
 
@@ -325,6 +336,10 @@ pub struct Lighting {
 }
 
 impl Lighting {
+    pub fn cached(&self, key: I64Vec3) -> Option<&LightMap> {
+        self.maps.get(&key.xz())?.get(&key.y)
+    }
+
     pub fn load(&mut self, world: &World, column: I64Vec2) {
         let keys: Vec<_> = world.column_keys(column).collect();
         let maps = self.maps.entry(column).or_default();
