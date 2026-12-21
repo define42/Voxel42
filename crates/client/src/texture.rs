@@ -3,6 +3,17 @@ use voxel42_world::Block;
 
 pub const SIZE: usize = 16;
 const WIDTH: usize = 3 * SIZE;
+const _: () = assert!(Block::COUNT <= i8::MAX as usize + 1);
+
+/// GPU rows are small signed indices. Unknown block IDs share the stone
+/// texture, leaving negative rows free for sky, plants and explorers.
+pub fn atlas_row(block: Block) -> i8 {
+    if block.is_known() {
+        block.id() as i8
+    } else {
+        Block::STONE.id() as i8
+    }
+}
 
 // Each digit selects a shade from dark (0) to light (5). The masks wrap at
 // their edges so the same material can cover an entire wall or hillside.
@@ -165,16 +176,16 @@ fn texels(x: usize, y: usize) -> [(Block, [u32; 3]); Block::COUNT - 1] {
     };
 
     [
-        (Block::Grass, [TURF[grass], edge, earth]),
-        (Block::Stone, [STONE[rock]; 3]),
-        (Block::Wood, [ring, WOOD[shade(&BARK)], ring]),
-        (Block::Amber, [AMBER[leaf]; 3]),
-        (Block::Crystal, [CRYSTAL[shade(&FACETS)]; 3]),
-        (Block::Brick, [brick; 3]),
-        (Block::Soil, [earth; 3]),
-        (Block::Red, [RED[leaf]; 3]),
-        (Block::Moss, [MOSS[leaf]; 3]),
-        (Block::Sand, [SAND[rock]; 3]),
+        (Block::GRASS, [TURF[grass], edge, earth]),
+        (Block::STONE, [STONE[rock]; 3]),
+        (Block::WOOD, [ring, WOOD[shade(&BARK)], ring]),
+        (Block::AMBER, [AMBER[leaf]; 3]),
+        (Block::CRYSTAL, [CRYSTAL[shade(&FACETS)]; 3]),
+        (Block::BRICK, [brick; 3]),
+        (Block::SOIL, [earth; 3]),
+        (Block::RED, [RED[leaf]; 3]),
+        (Block::MOSS, [MOSS[leaf]; 3]),
+        (Block::SAND, [SAND[rock]; 3]),
     ]
 }
 
@@ -185,7 +196,7 @@ pub fn atlas() -> Vec<u8> {
     for y in 0..SIZE {
         for x in 0..SIZE {
             for (block, faces) in texels(x, y) {
-                let row = block as usize * SIZE + y;
+                let row = usize::from(block.id()) * SIZE + y;
                 for (face, rgb) in faces.into_iter().enumerate() {
                     let offset = 4 * (row * WIDTH + face * SIZE + x);
                     let [_, r, g, b] = rgb.to_be_bytes();
@@ -214,16 +225,16 @@ mod tests {
     fn grass_has_a_turf_edge_and_soil_base() {
         let image = atlas();
         let row = |block: Block, y: usize| {
-            let start = (block as usize * SIZE + y) * WIDTH * 4;
+            let start = (usize::from(block.id()) * SIZE + y) * WIDTH * 4;
             &image[start..start + WIDTH * 4]
         };
-        let grass = row(Block::Grass, 0);
+        let grass = row(Block::GRASS, 0);
         assert_eq!(&grass[..SIZE * 4], &grass[SIZE * 4..SIZE * 8]);
         for y in 0..SIZE {
             let bottom = 2 * SIZE * 4;
             assert_eq!(
-                &row(Block::Grass, y)[bottom..],
-                &row(Block::Soil, y)[bottom..]
+                &row(Block::GRASS, y)[bottom..],
+                &row(Block::SOIL, y)[bottom..]
             );
         }
     }

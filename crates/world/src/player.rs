@@ -190,7 +190,7 @@ mod tests {
     #[test]
     fn falls_onto_a_single_block_then_jumps_and_lands() {
         let mut world = World::default();
-        world.set(I64Vec3::ZERO, Block::Stone);
+        world.set(I64Vec3::ZERO, Block::STONE);
         let mut player = Player::new(Vec3::new(0.5, 9.0, 0.5));
         player.step(&world, Vec3::ZERO, false, false, 1.0);
         assert!(player.grounded);
@@ -207,8 +207,8 @@ mod tests {
     #[test]
     fn ceiling_stops_ascent_without_grounding() {
         let mut world = World::default();
-        world.set(I64Vec3::ZERO, Block::Stone);
-        world.set(I64Vec3::Y * 3, Block::Stone);
+        world.set(I64Vec3::ZERO, Block::STONE);
+        world.set(I64Vec3::Y * 3, Block::STONE);
         let mut player = Player::new(Vec3::new(0.5, 1.0, 0.5));
         player.step(&world, Vec3::ZERO, false, false, 0.1);
         player.step(&world, Vec3::ZERO, true, false, 0.05);
@@ -223,8 +223,8 @@ mod tests {
     fn sprints_along_a_wall_across_floor_seams() {
         let mut world = World::default();
         for z in 0..5 {
-            world.set(I64Vec3::new(0, 0, z), Block::Stone);
-            world.set(I64Vec3::new(-1, 1, z), Block::Stone);
+            world.set(I64Vec3::new(0, 0, z), Block::STONE);
+            world.set(I64Vec3::new(-1, 1, z), Block::STONE);
         }
         let mut player = Player::new(Vec3::new(0.5, 1.0, 0.5));
         player.step(&world, Vec3::new(-1.0, 0.0, 1.0), false, true, 0.5);
@@ -237,8 +237,8 @@ mod tests {
     fn ray_selects_nearest_face_within_reach_on_a_grid_line() {
         let mut world = World::default();
         let block = I64Vec3::new(0, 1, -3);
-        world.set(block, Block::Stone);
-        world.set(block - I64Vec3::Z, Block::Stone);
+        world.set(block, Block::STONE);
+        world.set(block - I64Vec3::Z, Block::STONE);
         let eye = Vec3::Y;
         assert!(raycast(&world, eye, Vec3::NEG_Z, 1.99).is_none());
         let hit = raycast(&world, eye, Vec3::NEG_Z * 5.0, 2.0).unwrap();
@@ -250,7 +250,7 @@ mod tests {
     #[test]
     fn oblique_ray_gives_the_adjacent_placement_cell() {
         let mut world = World::default();
-        world.set(I64Vec3::new(1, 2, 0), Block::Stone);
+        world.set(I64Vec3::new(1, 2, 0), Block::STONE);
         let hit = raycast(&world, Vec3::splat(0.5), Vec3::new(1.0, 2.0, 0.0), 2.0).unwrap();
         assert_eq!(hit.block + hit.normal, I64Vec3::new(1, 1, 0));
     }
@@ -264,7 +264,7 @@ mod tests {
         ] {
             let mut world = World::default();
             for x in -2..=3 {
-                world.set(origin + I64Vec3::X * x, Block::Stone);
+                world.set(origin + I64Vec3::X * x, Block::STONE);
             }
             let start = Position {
                 block: origin + I64Vec3::Y,

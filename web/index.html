@@ -60,6 +60,17 @@
       <button id="return">Return to spawn</button>
       <button id="worlds">Worlds</button>
       <button id="invite" hidden>Copy invite link</button>
+      <label>Block facing (G)
+        <select id="facing">
+          <option>North</option><option>East</option><option>South</option>
+          <option>West</option><option>Up</option><option>Down</option>
+        </select>
+      </label>
+      <label>Block roll (T)
+        <select id="roll">
+          <option>0°</option><option>90°</option><option>180°</option><option>270°</option>
+        </select>
+      </label>
       <label>View distance <output id="radius" for="distance">4</output><input type="range" min="2" max="8" value="4" id="distance"></label>
       <label>Look sensitivity <input type="range" min="0.5" max="2" step="0.1" value="1" id="sensitivity"></label>
       <label>Performance stats (F3)<input id="metrics" type="checkbox"></label>
@@ -83,13 +94,15 @@
         <dt>Break block</dt><dd>Left click / Q</dd>
         <dt>Place block</dt><dd>Right click / E</dd>
         <dt>Choose block</dt><dd>1 – 6 / Scroll</dd>
+        <dt>Change facing</dt><dd>G</dd>
+        <dt>Roll 90°</dt><dd>T</dd>
         <dt>Return to spawn</dt><dd>R</dd>
         <dt>Release mouse</dt><dd>Esc</dd>
         <dt>Game menu</dt><dd>M</dd>
         <dt>Performance stats</dt><dd>F3</dd>
       </dl>
       <p>Click the world to capture the mouse. You can also drag to look around. Aim at a nearby block to edit it.</p>
-      <p id="touch-guide">Use the left stick to walk and swipe the world to look. Tap a material, then aim and tap Place or Break.</p>
+      <p id="touch-guide">Use the left stick to walk and swipe the world to look. Tap a material, then aim and tap Place or Break. Set facing and roll in the game menu.</p>
       <button id="done">Back to game</button>
     </section>
   </dialog>

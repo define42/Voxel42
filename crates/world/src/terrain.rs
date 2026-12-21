@@ -1,6 +1,6 @@
 //! Version 1 of the seeded landscape. Generation only reads world coordinates
 //! and the seed, never the load order or contents of neighboring columns.
-use super::{Block, Block::*, FLOOR, SIDE, World, noise};
+use super::{Block, FLOOR, SIDE, World, noise};
 use glam::{I64Vec2, I64Vec3, Vec3, i64vec2, i64vec3, vec3};
 
 /// Players start on opposite sides of the gap at z = 2 through 6.
@@ -64,12 +64,12 @@ impl World {
                 let y = cy * SIDE + layer as i64;
                 for (voxel, &(height, soil)) in row.iter_mut().zip(&surface) {
                     *voxel = match height - y {
-                        ..0 => Air,
-                        0 if height < 0 => Sand,
-                        0 => Grass,
-                        depth if depth <= soil => Soil,
-                        _ if y == 0 || y == -2 => Sand,
-                        _ => Stone,
+                        ..0 => Block::AIR,
+                        0 if height < 0 => Block::SAND,
+                        0 => Block::GRASS,
+                        depth if depth <= soil => Block::SOIL,
+                        _ if y == 0 || y == -2 => Block::SAND,
+                        _ => Block::STONE,
                     };
                 }
             }
@@ -167,7 +167,10 @@ impl Terrain {
                 let p = i64vec2(x, bank);
                 let height = (self.hash(p, 0) % 3) as i64;
                 for layer in 0..height {
-                    put(i64vec3(x, 4 - layer, if bank == 1 { 2 } else { 6 }), Moss);
+                    put(
+                        i64vec3(x, 4 - layer, if bank == 1 { 2 } else { 6 }),
+                        Block::MOSS,
+                    );
                 }
             }
         }
@@ -184,12 +187,12 @@ impl Terrain {
         };
         // Framing trees and crystal markers leave both bridge approaches open.
         for (x, z, h, color) in [
-            (-10, 0, 6, Amber),
-            (11, -3, 5, Red),
-            (10, 10, 6, Amber),
-            (-11, 12, 5, Red),
-            (-5, 8, 0, Stone),
-            (5, 0, 0, Stone),
+            (-10, 0, 6, Block::AMBER),
+            (11, -3, 5, Block::RED),
+            (10, 10, 6, Block::AMBER),
+            (-11, 12, 5, Block::RED),
+            (-5, 8, 0, Block::STONE),
+            (5, 0, 0, Block::STONE),
         ] {
             feature(i64vec2(x, z), h, color);
         }
@@ -209,9 +212,9 @@ impl Terrain {
                     continue;
                 }
                 let color = match kind {
-                    3 => Moss,
-                    4..=6 => Red,
-                    _ => Amber,
+                    3 => Block::MOSS,
+                    4..=6 => Block::RED,
+                    _ => Block::AMBER,
                 };
                 let h = if kind == 9 {
                     0
@@ -233,7 +236,7 @@ fn outcrop(root: I64Vec3, put: &mut impl FnMut(I64Vec3, Block)) {
         for y in -2..height {
             put(
                 root + i64vec3(x, y, z),
-                if y == 2 { Crystal } else { Stone },
+                if y == 2 { Block::CRYSTAL } else { Block::STONE },
             );
         }
     }
@@ -241,12 +244,12 @@ fn outcrop(root: I64Vec3, put: &mut impl FnMut(I64Vec3, Block)) {
 
 fn tree(root: I64Vec3, height: i64, color: Block, put: &mut impl FnMut(I64Vec3, Block)) {
     for y in 0..=height {
-        put(root + I64Vec3::Y * y, Wood);
+        put(root + I64Vec3::Y * y, Block::WOOD);
     }
     let top = root + I64Vec3::Y * height;
     for (x, z) in [(-1, 0), (1, 1), (0, -1)] {
-        put(top + i64vec3(x, -1, z), Wood);
-        put(top + i64vec3(2 * x, 0, 2 * z), Wood);
+        put(top + i64vec3(x, -1, z), Block::WOOD);
+        put(top + i64vec3(2 * x, 0, 2 * z), Block::WOOD);
     }
     for (x, y, z, radius) in [(-2, 0, 0, 2), (2, 0, 2, 2), (0, 0, -2, 2), (0, 2, 0, 3)] {
         let center = top + i64vec3(x, y, z);
@@ -257,8 +260,8 @@ fn tree(root: I64Vec3, height: i64, color: Block, put: &mut impl FnMut(I64Vec3, 
                     let n = noise(p);
                     if dx * dx + dz * dz + 2 * dy * dy <= radius * radius + (n % 4) as i64 {
                         let leaf = match (color, dy) {
-                            (Amber, -1) if !n.is_multiple_of(3) => Red,
-                            (Red, 1) if n.is_multiple_of(4) => Amber,
+                            (Block::AMBER, -1) if !n.is_multiple_of(3) => Block::RED,
+                            (Block::RED, 1) if n.is_multiple_of(4) => Block::AMBER,
                             _ => color,
                         };
                         put(p, leaf);
@@ -291,7 +294,9 @@ mod tests {
                 for z in 0..SIDE {
                     for x in 0..SIDE {
                         let p = i64vec3(column.x * SIDE + x, y, column.y * SIDE + z);
-                        signature = signature.wrapping_mul(31).wrapping_add(world.get(p) as u64);
+                        signature = signature
+                            .wrapping_mul(31)
+                            .wrapping_add(u64::from(world.get(p).raw()));
                     }
                 }
             }
@@ -309,8 +314,8 @@ mod tests {
         world.load_column(column);
         let baseline = world.chunks().count();
         assert!((1..=5).contains(&baseline));
-        assert_eq!(world.get(bottom), Stone);
-        assert_eq!(world.get(top), Air);
+        assert_eq!(world.get(bottom), Block::STONE);
+        assert_eq!(world.get(top), Block::AIR);
         assert!((MIN_Y..FLOOR).all(|y| world.solid(bottom.with_y(y))));
         assert_eq!(world.chunks().count(), baseline);
         for outside in [
@@ -321,21 +326,23 @@ mod tests {
             I64Vec3::MIN,
         ] {
             assert!(!in_bounds(outside));
-            world.set_edit(outside, Wood);
+            world.set_edit(outside, Block::WOOD);
         }
         assert!(world.edits.is_empty());
-        world.set_edit(top, Crystal);
-        world.set_edit(bottom, Air);
+        let crystal = Block::new(Block::CRYSTAL.id(), 31, 23).unwrap();
+        world.set_edit(top, crystal);
+        world.set_edit(bottom, Block::AIR);
         assert_eq!(world.chunks().count(), baseline + 2);
         world.unload_column(column);
         assert_eq!(world.chunks().count(), 0);
         world.load_column(column);
-        assert_eq!(world.get(top), Crystal);
+        assert_eq!(world.get(top), crystal);
+        assert!(world.solid(top));
         assert_eq!(world.surface_y(top.x, top.z), Some(MAX_Y));
-        assert_eq!(world.get(top - I64Vec3::X), Air);
-        assert_eq!(world.get(bottom), Air);
-        assert_eq!(world.get(bottom - I64Vec3::X), Stone);
-        assert_eq!(world.get(bottom - I64Vec3::Y), Air);
+        assert_eq!(world.get(top - I64Vec3::X), Block::AIR);
+        assert_eq!(world.get(bottom), Block::AIR);
+        assert_eq!(world.get(bottom - I64Vec3::X), Block::STONE);
+        assert_eq!(world.get(bottom - I64Vec3::Y), Block::AIR);
         assert_eq!(world.chunks().count(), baseline + 2);
     }
 
@@ -344,7 +351,7 @@ mod tests {
         let mut world = World::seeded(42);
         let p = i64vec3((1 << 60) + 3, 0, -(1 << 61) + 8);
         let column = chunk_of(p).xz();
-        let material = |y| if y % 2 == 0 { Air } else { Wood };
+        let material = |y| if y % 2 == 0 { Block::AIR } else { Block::WOOD };
         world.load_column(column);
         for y in MIN_Y..=MAX_Y {
             world.set_edit(p.with_y(y), material(y));
@@ -364,7 +371,7 @@ mod tests {
         world.load_column(I64Vec2::ZERO);
         let top = world.surface_y(0, 10).unwrap();
         for y in (FLOOR..=top).rev() {
-            world.set_edit(i64vec3(0, y, 10), Air);
+            world.set_edit(i64vec3(0, y, 10), Block::AIR);
         }
         assert_eq!(world.surface_y(0, 10), Some(FLOOR - 1));
     }
@@ -373,7 +380,7 @@ mod tests {
     fn digging_exposes_virtual_rock_across_chunk_seams() {
         let mut world = World::seeded(42);
         let hole = i64vec3(-16, -32, 0);
-        world.set_edit(hole, Air);
+        world.set_edit(hole, Block::AIR);
         // Load the neighbors before the hole, then reload them in isolation.
         let faces = I64Vec3::AXES.map(|axis| hole - axis);
         for p in faces {
@@ -387,13 +394,13 @@ mod tests {
             world.load_column(column);
             assert!(world.column_keys(column).any(|k| k == key));
             assert!(!world.chunks.contains_key(&key));
-            assert!(world.blocks(key).any(|(q, b)| q == p && b == Stone));
+            assert!(world.blocks(key).any(|(q, b)| q == p && b == Block::STONE));
         }
-        assert_eq!(world.get(hole), Air);
-        world.set_edit(hole - I64Vec3::X, Air);
+        assert_eq!(world.get(hole), Block::AIR);
+        world.set_edit(hole - I64Vec3::X, Block::AIR);
         let key = chunk_of(hole - I64Vec3::X);
         assert_eq!(world.column_keys(key.xz()).filter(|k| *k == key).count(), 1);
-        assert_eq!(world.get(hole - 2 * I64Vec3::X), Stone);
+        assert_eq!(world.get(hole - 2 * I64Vec3::X), Block::STONE);
     }
 
     #[test]
@@ -439,7 +446,10 @@ mod tests {
         assert_eq!(pristine, a.chunks);
         // A crown rooted on the z=0 side continues across the seam.
         for z in [-1, 0] {
-            assert!(matches!(a.get(i64vec3(-10, 14, z)), Amber | Red));
+            assert!(matches!(
+                a.get(i64vec3(-10, 14, z)),
+                Block::AMBER | Block::RED
+            ));
         }
     }
 
@@ -452,20 +462,20 @@ mod tests {
             i64vec3(-1, -128, 15),
             i64vec3(-1, 5, 10),
         );
-        world.set_edit(top, Crystal);
+        world.set_edit(top, Block::CRYSTAL);
         assert!(!world.is_loaded(col));
         world.load_column(col);
-        assert_eq!(world.get(top), Crystal);
-        assert_eq!(world.get(soil), Grass);
-        world.set_edit(soil, Air);
-        world.set_edit(bottom, Wood);
+        assert_eq!(world.get(top), Block::CRYSTAL);
+        assert_eq!(world.get(soil), Block::GRASS);
+        world.set_edit(soil, Block::AIR);
+        world.set_edit(bottom, Block::WOOD);
         world.unload_column(col);
         assert_eq!(world.column_keys(col).count(), 0);
-        world.set_edit(top, Brick);
+        world.set_edit(top, Block::BRICK);
         world.load_column(col);
-        assert_eq!(world.get(soil), Air);
-        assert_eq!(world.get(top), Brick);
-        assert_eq!(world.get(bottom), Wood);
+        assert_eq!(world.get(soil), Block::AIR);
+        assert_eq!(world.get(top), Block::BRICK);
+        assert_eq!(world.get(bottom), Block::WOOD);
     }
 
     #[test]
@@ -488,7 +498,7 @@ mod tests {
                 let aim = vec3(0.5, 5.5, face_z as f32);
                 let hit = raycast(&world, eye, aim - eye.relative_to(I64Vec3::ZERO), 7.).unwrap();
                 assert_eq!(hit.block + hit.normal, p);
-                world.set_edit(p, Wood);
+                world.set_edit(p, Block::WOOD);
             }
             world.unload_column(I64Vec2::ZERO);
             world.load_column(I64Vec2::ZERO);
@@ -506,7 +516,7 @@ mod tests {
                         < 0.001
                 );
             }
-            world.set_edit(i64vec3(0, 6, 10), Brick);
+            world.set_edit(i64vec3(0, 6, 10), Block::BRICK);
             assert_ne!(world.safe_spawn(false), spawn(false));
         }
     }

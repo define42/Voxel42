@@ -24,11 +24,8 @@ impl Bounds {
             center: (min + max) * 0.5,
             // Include the movement of windblown plants.
             extent: (max - min) * 0.5 + 0.125,
-            // Most deep chunks expose only the bottom of the landscape. Atlas
-            // column 2 is reserved for downward-facing block faces.
-            underside: vertices
-                .iter()
-                .all(|v| v.material[2] == 2 && v.material[3] > 0),
+            // A rotated block can show its bottom texture on any world face.
+            underside: vertices.iter().all(|v| v.light[3] != 0),
         }
     }
 }
@@ -113,20 +110,24 @@ mod tests {
 
     #[test]
     fn underside_meshes_are_visible_only_from_below() {
+        use crate::mesh;
+        use voxel42_world::{Block, World};
+
         let clip = Mat4::perspective_rh(1.2, 1.5, 0.04, 200.);
-        let bounds =
-            Bounds::from_vertices(&[Vertex::new(vec3(0., 0., -16.), [1, 1, 2, 2], Vec3::ONE)]);
-        let origin = at(I64Vec3::ZERO);
-        assert!(
-            View::new(at(I64Vec3::Y), clip, 32.)
-                .visible(bounds, origin)
-                .is_none()
-        );
-        assert!(
-            View::new(at(I64Vec3::NEG_Y), clip, 32.)
-                .visible(bounds, origin)
-                .is_some()
-        );
+        let origin = at(I64Vec3::NEG_Z * 16);
+        let above = View::new(at(I64Vec3::Y * 2), clip, 32.);
+        let below = View::new(at(I64Vec3::NEG_Y), clip, 32.);
+        let mut world = World::default();
+        // A half roll puts the block's local top texture on its underside.
+        world.set(I64Vec3::ZERO, Block::new(Block::WOOD.id(), 0, 2).unwrap());
+        let vertices = mesh::build(&world, I64Vec3::ZERO);
+        for quad in vertices.as_chunks::<4>().0 {
+            let bounds = Bounds::from_vertices(quad);
+            let down = quad.iter().all(|v| v.position[1] == 0.);
+            assert_eq!(down, quad[0].material[2] == 0);
+            assert_eq!(above.visible(bounds, origin).is_none(), down);
+            assert!(below.visible(bounds, origin).is_some());
+        }
     }
 
     #[test]

@@ -26,6 +26,8 @@ function icon(atlas, block) {
 export function inventory(atlas, sound) {
   const bar = document.querySelector("#slots");
   const material = document.querySelector("#material");
+  const facing = document.querySelector("#facing");
+  const roll = document.querySelector("#roll");
   const buttons = names.map((name, i) => {
     const slot = document.createElement("button");
     slot.title = name;
@@ -38,16 +40,32 @@ export function inventory(atlas, sound) {
     return slot;
   });
   let active;
+  const orientation = () => 4 * facing.selectedIndex + roll.selectedIndex;
+  function updateLabel() {
+    material.textContent = names[active] + (orientation() ? " · " + facing.value + " " + roll.value : "");
+  }
+  facing.onchange = roll.onchange = updateLabel;
+  function cycle(control) {
+    control.selectedIndex = (control.selectedIndex + 1) % control.length;
+    updateLabel();
+    sound.play("select");
+  }
   function select(index) {
     const next = (index + names.length) % names.length;
     if (active === next) return;
     if (active !== undefined) sound.play("select");
     active = next;
-    material.textContent = names[active];
+    updateLabel();
     buttons.forEach((b, i) => b.setAttribute("aria-pressed", i === active));
   }
   select(0);
-  return { select, get active() { return active; } };
+  return {
+    select,
+    get active() { return active; },
+    get orientation() { return orientation(); },
+    face: () => cycle(facing),
+    roll: () => cycle(roll),
+  };
 }
 
 const compass = document.querySelector("#compass canvas").getContext("2d");
@@ -89,6 +107,7 @@ export function monitor(game, radius) {
       const elapsed = intervals.reduce((sum, value) => sum + value, 0);
       if (elapsed < 500 && panel.textContent) return;
       const [chunks, visible, triangles, pending] = game.stats();
+      const target = game.target_info();
       const pose = game.pose();
       const xyz = Array.from(game.block(), (block, i) => {
         const n = block * 10n + BigInt(Math.round(pose[i] * 10));
@@ -101,6 +120,7 @@ export function monitor(game, radius) {
         game.backend() + " · " + timing,
         "View " + radius.value + " · " + visible + "/" + chunks + " chunks · " + pending + " queued",
         triangles.toLocaleString() + " triangles",
+        ...(target ? ["ID " + target[0] + " · State " + target[1] + " · Orientation " + target[2]] : []),
         xyz.join().length > 30 ? xyz.map((v,i) => "XYZ"[i] + "  " + v).join("\n") : "XYZ  " + xyz.join("  "),
       ].join("\n");
       intervals = [];

@@ -117,10 +117,10 @@ mod tests {
             assert_eq!(world.loaded_columns().count(), 49);
             assert_eq!(stream.pending(), 0);
             if x == 0. {
-                world.set_edit(I64Vec3::new(0, 7, 0), Block::Crystal);
+                world.set_edit(I64Vec3::new(0, 7, 0), Block::CRYSTAL);
             }
         }
-        assert_eq!(world.get(I64Vec3::new(0, 7, 0)), Block::Crystal);
+        assert_eq!(world.get(I64Vec3::new(0, 7, 0)), Block::CRYSTAL);
     }
 
     #[test]

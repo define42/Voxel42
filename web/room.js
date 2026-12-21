@@ -17,7 +17,7 @@ export function joinRoom() {
       const data = JSON.parse(event.data);
       if (!snapshot) {
         if (data.type !== "welcome") return socket.close();
-        if (data.protocol !== 2) {
+        if (data.protocol !== 3) {
           reject(new Error("The client and server versions differ. Reload after updating both."));
           return socket.close();
         }
@@ -92,8 +92,8 @@ function play(socket, game, id, players, callbacks) {
       send({ type: "move", block, feet, yaw });
       lastPose = pose;
     },
-    edit([cx,cy,cz,slot]) {
-      send({ type: "edit", ...position(), slot, cell: [cx,cy,cz].map(String) });
+    edit([cx,cy,cz,value]) {
+      send({ type: "edit", ...position(), value, cell: [cx,cy,cz].map(String) });
     },
     receive(message) {
       switch (message.type) {

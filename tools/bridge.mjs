@@ -36,7 +36,7 @@ async function join(browser, url, side) {
   await tick();
   const welcome = events[0];
   assert.equal(welcome.type, "welcome");
-  assert.equal(welcome.protocol, 2);
+  assert.equal(welcome.protocol, 3);
   assert.equal(welcome.side, side);
   let dy = 0;
   return {
@@ -77,21 +77,25 @@ export async function testBridge(url, restart, extraArgs = []) {
       assert.equal(y, 6);
       assert.ok(Math.abs(z - (i ? 1.65 : 7.35)) < 0.02, "unexpected bank z=" + z);
       await client.page.keyboard.press("3");
+      await client.page.keyboard.press("g");
+      await client.page.keyboard.press("t");
+      assert.equal(await client.page.textContent("#material"), "Cedar · East 90°");
     }
+    const cedar = 3 | (5 << 21);
     const expected = [];
-    async function edit(client, z, slot) {
-      await client.page.keyboard.press(slot === -1 ? "q" : "e");
-      expected.push(["0","5",String(z),slot]);
+    async function edit(client, z, value) {
+      await client.page.keyboard.press(value === 0 ? "q" : "e");
+      expected.push(["0","5",String(z),value]);
       await until(() => pair.every(p => p.changes().length >= expected.length), "edit " + expected.length);
       for (const p of pair) assert.deepEqual(p.changes(), expected);
     }
     for (const [i,z] of [2,6,3,5,4].entries()) {
       const client = pair[i % 2];
       await client.aim(5.35 - Math.floor(i / 2));
-      await edit(client, z, 2);
+      await edit(client, z, cedar);
       if (i === 0) {
-        await edit(client, z, -1);
-        await edit(client, z, 2);
+        await edit(client, z, 0);
+        await edit(client, z, cedar);
       }
     }
     console.log("Both clients received all placements and the removal in order.");
@@ -105,7 +109,7 @@ export async function testBridge(url, restart, extraArgs = []) {
     for (const [i, client] of [a,b].entries()) {
       assert.equal(client.welcome.seed, first.welcome.seed);
       assert.deepEqual(client.welcome.edits.sort((p,q) => p[2] - q[2]),
-        [2,3,4,5,6].map(z => ["0","5",String(z),2]));
+        [2,3,4,5,6].map(z => ["0","5",String(z),cedar]));
       const [,y,z] = await client.walk(23);
       assert.equal(y, 6);
       assert.ok(i ? z > 7 : z < 2, "player did not reach opposite bank");
@@ -128,7 +132,7 @@ export async function testBridge(url, restart, extraArgs = []) {
       await until(() => visitor.changes().length && a.changes().length === b.changes().length
         && a.changes().at(-1)?.[0] === x, "distant edit");
       const change = visitor.changes()[0];
-      assert.deepEqual(change, [x, change[1], z, -1]);
+      assert.deepEqual(change, [x, change[1], z, 0]);
       assert.deepEqual(a.changes().at(-1), change);
       assert.deepEqual(b.changes().at(-1), change);
       assert.deepEqual(visitor.errors, []);

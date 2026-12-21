@@ -1,4 +1,5 @@
 //! Browser-independent voxel storage, generation, and player simulation.
+mod block;
 mod islands;
 pub mod player;
 mod terrain;
@@ -7,34 +8,7 @@ use glam::{I64Vec2, I64Vec3, Vec3Swizzles};
 use std::collections::{HashMap, HashSet};
 pub use terrain::spawn;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-#[repr(u8)]
-pub enum Block {
-    #[default]
-    Air,
-    Grass,
-    Stone,
-    Wood,
-    Amber,
-    Crystal,
-    Brick,
-    Soil,
-    Red,
-    Moss,
-    Sand,
-}
-
-impl Block {
-    pub const COUNT: usize = Self::Sand as usize + 1;
-    pub const PALETTE: [Self; 6] = [
-        Self::Grass,
-        Self::Stone,
-        Self::Wood,
-        Self::Amber,
-        Self::Crystal,
-        Self::Brick,
-    ];
-}
+pub use block::Block;
 
 pub const SIDE: i64 = 16;
 pub const MIN_Y: i64 = -32_768;
@@ -44,7 +18,7 @@ pub const HORIZONTAL_LIMIT: i64 = i64::MAX - 1024;
 const FLOOR: i64 = -SIDE;
 const VOLUME: usize = (SIDE * SIDE * SIDE) as usize;
 type Chunk = [Block; VOLUME];
-static STONE: Chunk = [Block::Stone; VOLUME];
+static STONE: Chunk = [Block::STONE; VOLUME];
 
 pub fn in_bounds(p: I64Vec3) -> bool {
     let horizontal = -HORIZONTAL_LIMIT..=HORIZONTAL_LIMIT;
@@ -80,11 +54,11 @@ fn index(p: I64Vec3) -> usize {
 impl World {
     pub fn get(&self, p: I64Vec3) -> Block {
         self.chunk_blocks(chunk_of(p))
-            .map_or(Block::Air, |c| c[index(p)])
+            .map_or(Block::AIR, |c| c[index(p)])
     }
 
     pub fn solid(&self, p: I64Vec3) -> bool {
-        self.get(p) != Block::Air
+        self.get(p) != Block::AIR
     }
 
     pub fn set(&mut self, p: I64Vec3, block: Block) {
@@ -103,7 +77,7 @@ impl World {
             if self.seed.is_some() && deep(key) {
                 Box::new(STONE)
             } else {
-                Box::new([Block::Air; VOLUME])
+                Box::new([Block::AIR; VOLUME])
             }
         })
     }
@@ -160,7 +134,7 @@ impl World {
         let column = key.xz();
         if self.seed.is_some() {
             self.edits.entry(column).or_default().insert(p, block);
-            if p.y <= FLOOR && block == Block::Air {
+            if p.y <= FLOOR && block == Block::AIR {
                 for axis in I64Vec3::AXES {
                     for neighbor in [chunk_of(p - axis), chunk_of(p + axis)] {
                         if neighbor != key && deep(neighbor) {
@@ -195,7 +169,7 @@ impl World {
         self.chunk_blocks(key)
             .into_iter()
             .flat_map(|chunk| chunk.iter().enumerate())
-            .filter(|(_, b)| **b != Block::Air)
+            .filter(|(_, b)| **b != Block::AIR)
             .map(move |(i, b)| {
                 let i = i as i64;
                 (
@@ -227,11 +201,11 @@ mod tests {
         let mut world = World::default();
         for x in [-17, -16, -1, 0, 15, 16] {
             let p = I64Vec3::new(x, -1, 16);
-            world.set(p, Block::Stone);
+            world.set(p, Block::STONE);
             assert!(
                 world
                     .blocks(chunk_of(p))
-                    .any(|(q, b)| q == p && b == Block::Stone)
+                    .any(|(q, b)| q == p && b == Block::STONE)
             );
         }
         assert_eq!(world.chunks().count(), 4);

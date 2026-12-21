@@ -101,8 +101,8 @@ async function boot() {
     if (!valid || !game.visit(...coords.map(BigInt))) notify("Location unavailable · Back at spawn");
   }
   let disconnected = false;
-  function edited(slot) {
-    sound.play(slot === -1 ? "break" : "place");
+  function edited(value) {
+    sound.play(value === 0 ? "break" : "place");
     el("message").textContent = "";
   }
   const room = session?.attach(game, {
@@ -121,12 +121,13 @@ async function boot() {
   function edit(place) {
     if (disconnected) return;
     const slot = place ? bar.active : -1;
-    const point = game.propose(slot);
+    const point = game.propose(slot, 0, bar.orientation);
     if (!point) return notify("Aim at a nearby block");
-    const cell = [...point, slot];
+    const [x, y, z, value] = point;
+    const cell = [x, y, z, Number(value)];
     if (room) return room.edit(cell);
     game.apply(...cell);
-    edited(slot);
+    edited(cell[3]);
     save?.put(cell).catch(noSave);
   }
 
@@ -221,6 +222,8 @@ async function boot() {
     keys.add(key);
     if (/^Digit[1-6]$/.test(key)) bar.select(+key.slice(-1) - 1);
     if (key === "KeyQ" || key === "KeyE") edit(key === "KeyE");
+    if (key === "KeyG") bar.face();
+    if (key === "KeyT") bar.roll();
     if (key === "KeyR") respawn();
     if (key === "KeyH" || key === "KeyM") openMenu(key === "KeyH");
     if (key === "KeyF" && !el("full").hidden) el("full").click();

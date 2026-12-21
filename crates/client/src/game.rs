@@ -31,14 +31,11 @@ pub fn atlas() -> Vec<u8> {
     texture::atlas()
 }
 
-fn decode_edit(p: I64Vec3, slot: i64) -> Option<Block> {
+fn decode_edit(p: I64Vec3, value: i64) -> Option<Block> {
     if !in_bounds(p) {
         return None;
     }
-    match slot {
-        -1 => Some(Block::Air),
-        _ => Block::PALETTE.get(usize::try_from(slot).ok()?).copied(),
-    }
+    Block::from_raw(u32::try_from(value).ok()?).filter(|b| b.is_known())
 }
 
 #[wasm_bindgen]
@@ -56,9 +53,9 @@ pub async fn start(
         .ok_or("Missing browser clock")?;
     let mut renderer = Renderer::new(canvas, webgl).await?;
     let mut world = seed.map_or_else(World::islands, World::seeded);
-    for &[x, y, z, slot] in edits.as_chunks::<4>().0 {
+    for &[x, y, z, value] in edits.as_chunks::<4>().0 {
         let p = i64vec3(x, y, z);
-        if let Some(b) = decode_edit(p, slot) {
+        if let Some(b) = decode_edit(p, value) {
             world.set_edit(p, b);
         }
     }
@@ -217,25 +214,40 @@ impl Game {
         }
     }
 
-    /// Online edits only become visible once the server accepts and commits them.
-    pub fn propose(&self, slot: i32) -> Option<Vec<i64>> {
+    pub fn target_info(&self) -> Option<Vec<u32>> {
+        let block = self.world.get(self.target()?.block);
+        Some(vec![
+            block.id().into(),
+            block.state().into(),
+            block.orientation().into(),
+        ])
+    }
+
+    /// Convert a hotbar action into [x, y, z, packed block] before saving or sending it.
+    pub fn propose(&self, slot: i32, state: u32, orientation: u32) -> Option<Vec<i64>> {
         let hit = self.target()?;
-        let p = if slot == -1 {
-            hit.block
+        let (p, block) = if slot == -1 {
+            (hit.block, Block::AIR)
         } else {
+            let kind = Block::PALETTE.get(usize::try_from(slot).ok()?)?;
+            let block = Block::new(
+                kind.id(),
+                state.try_into().ok()?,
+                orientation.try_into().ok()?,
+            )?;
             let p = hit.block + hit.normal;
             if self.player.overlaps(p) || self.world.solid(p) {
                 return None;
             }
-            p
+            (p, block)
         };
-        decode_edit(p, i64::from(slot))?;
-        Some(p.to_array().to_vec())
+        in_bounds(p).then(|| vec![p.x, p.y, p.z, i64::from(block.raw())])
     }
 
-    pub fn apply(&mut self, x: i64, y: i64, z: i64, slot: i32) {
+    /// Online edits only become visible once the server accepts and commits them.
+    pub fn apply(&mut self, x: i64, y: i64, z: i64, value: u32) {
         let p = i64vec3(x, y, z);
-        let Some(b) = decode_edit(p, i64::from(slot)) else {
+        let Some(b) = decode_edit(p, i64::from(value)) else {
             return;
         };
         self.world.set_edit(p, b);
@@ -243,7 +255,7 @@ impl Game {
         if self.world.is_loaded(I64Vec2::new(key.x, key.z)) {
             self.renderer.rebuild(&self.world, Some(p));
             // An incoming edit can intersect a moving player on a slow link.
-            if b != Block::Air && self.player.overlaps(p) {
+            if !b.is_air() && self.player.overlaps(p) {
                 self.respawn();
             }
         }

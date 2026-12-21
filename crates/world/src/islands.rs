@@ -1,5 +1,5 @@
 //! A small, authored group of islands for testing the first playable client.
-use super::{Block::*, World, noise};
+use super::{Block, World, noise};
 use glam::{I64Vec3, i64vec3};
 
 impl World {
@@ -54,11 +54,11 @@ impl World {
                 let edge = x == 3 || x == 6;
                 let post = edge && (z + 6) % 4 == 0;
                 let p = i64vec3(x, y, z);
-                world.set(p, if edge { Wood } else { Sand });
+                world.set(p, if edge { Block::WOOD } else { Block::SAND });
                 if post {
-                    world.set(p + I64Vec3::Y, Wood);
+                    world.set(p + I64Vec3::Y, Block::WOOD);
                     if z == -6 {
-                        world.set(p + I64Vec3::Y * 2, Crystal);
+                        world.set(p + I64Vec3::Y * 2, Block::CRYSTAL);
                     }
                 }
             }
@@ -73,11 +73,11 @@ impl World {
                         world.set(
                             p,
                             if y == 12 {
-                                Grass
+                                Block::GRASS
                             } else if noise(p).is_multiple_of(7) {
-                                Brick
+                                Block::BRICK
                             } else {
-                                Stone
+                                Block::STONE
                             },
                         );
                     }
@@ -87,11 +87,11 @@ impl World {
         // Vines drape down one pillar.
         for (x, length) in [(12, 4), (13, 2), (17, 3)] {
             for y in 0..length {
-                world.set(i64vec3(x, 12 - y, -10), Moss);
+                world.set(i64vec3(x, 12 - y, -10), Block::MOSS);
             }
         }
-        world.set(i64vec3(14, 10, -11), Crystal);
-        world.set(i64vec3(15, 10, -11), Crystal);
+        world.set(i64vec3(14, 10, -11), Block::CRYSTAL);
+        world.set(i64vec3(15, 10, -11), Block::CRYSTAL);
         world.tree(i64vec3(19, 4, -7), 6, true);
         world.tree(i64vec3(10, 4, -17), 3, false);
         world.tree(i64vec3(-4, 6, 0), 5, false);
@@ -122,11 +122,11 @@ impl World {
                     self.set(
                         p,
                         match layer {
-                            0 => Grass,
-                            1 => Soil,
-                            2 if !n.is_multiple_of(4) => Soil,
-                            _ if noise(p) % 21 == 1 => Sand,
-                            _ => Stone,
+                            0 => Block::GRASS,
+                            1 => Block::SOIL,
+                            2 if !n.is_multiple_of(4) => Block::SOIL,
+                            _ if noise(p) % 21 == 1 => Block::SAND,
+                            _ => Block::STONE,
                         },
                     );
                 }
@@ -140,9 +140,9 @@ impl World {
                 self.set(
                     p + i64vec3(x, y, z),
                     if y + 1 == h && z == 0 && x == 0 {
-                        Crystal
+                        Block::CRYSTAL
                     } else {
-                        Stone
+                        Block::STONE
                     },
                 );
             }
@@ -151,7 +151,7 @@ impl World {
 
     fn tree(&mut self, root: I64Vec3, height: i64, red: bool) {
         for h in 0..height {
-            self.set(root + I64Vec3::Y * h, Wood);
+            self.set(root + I64Vec3::Y * h, Block::WOOD);
         }
         let crown = root + I64Vec3::Y * height;
         let radius = if height >= 5 { 3 } else { 2 };
@@ -165,7 +165,7 @@ impl World {
             for t in 0..=2 {
                 self.set(
                     crown + i64vec3(dx * t / 2, dy * t / 2 - 1, dz * t / 2),
-                    Wood,
+                    Block::WOOD,
                 );
             }
             for x in -r..=r {
@@ -181,7 +181,7 @@ impl World {
                         } else {
                             y == -1 && !n.is_multiple_of(3)
                         };
-                        self.set(p, if dark { Red } else { Amber });
+                        self.set(p, if dark { Block::RED } else { Block::AMBER });
                     }
                 }
             }

@@ -70,6 +70,7 @@ dl { display: grid; grid-template-columns: auto auto; margin: 10px 0; gap: 9px 0
 dd { margin: 0; color: var(--gold); text-align: right }
 label { display: flex; align-items: center; justify-content: space-between; margin-top: 12px }
 input { accent-color: var(--gold); width: 40% }
+select { width: 40%; font: inherit; color: var(--gold); background: #312d45; border: var(--line); border-radius: 6px; padding: 5px 8px }
 #touch, #touch-guide { display: none }
 @media (max-width: 870px) {
   #hint { display: none }

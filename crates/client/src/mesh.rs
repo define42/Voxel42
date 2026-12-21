@@ -1,3 +1,4 @@
+use crate::texture;
 use bytemuck::{Pod, Zeroable};
 use glam::{I64Vec3, IVec3, Vec3, i64vec3, ivec3, vec3};
 use voxel42_world::{Block, SIDE, World, noise};
@@ -12,6 +13,7 @@ pub struct Vertex {
     // 0/1 UV corners and atlas column/row. Negative rows are sky (-1),
     // plants (-2), and explorer fabric (-3).
     material: [i8; 4],
+    // RGB lighting and a CPU-only flag for a world-space downward face.
     light: [u8; 4],
 }
 
@@ -73,7 +75,7 @@ impl<'a> Neighbors<'a> {
         let p = local.rem_euclid(IVec3::splat(side));
         let slot = 13 + key.x + 3 * key.z + 9 * key.y;
         let index = p.x + side * (p.z + side * p.y);
-        self.cells[slot as usize].is_some_and(|c| c[index as usize] != Block::Air)
+        self.cells[slot as usize].is_some_and(|c| !c[index as usize].is_air())
     }
 }
 
@@ -86,23 +88,37 @@ pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
         let n = noise(p);
         let tint = 0.96 + (n % 11) as f32 * 0.008;
         let local = (p - key * SIDE).as_ivec3();
+        let row = texture::atlas_row(block);
         for normal in NORMALS {
             let outer = local + normal;
             if neighbors.solid(outer) {
                 continue;
             }
             let top = normal.y == 1;
-            let col = (1 - normal.y) as i8;
             let v = if normal.y == 0 {
                 IVec3::Y
             } else {
                 IVec3::NEG_Z
             };
             let u = v.cross(normal);
+            // Project the same world corners onto the rotated texture axes.
+            // This preserves the quad diagonal and all world-space AO samples.
+            let (col, tex_u, tex_v) = if block.orientation() == 0 {
+                ((1 - normal.y) as i8, u, v)
+            } else {
+                let up = block.rotate(IVec3::Y);
+                let local_y = normal.dot(up);
+                let tex_v = if local_y == 0 {
+                    up
+                } else {
+                    block.rotate(IVec3::NEG_Z)
+                };
+                ((1 - local_y) as i8, tex_v.cross(normal), tex_v)
+            };
             let center = local.as_vec3() + 0.5 + normal.as_vec3() * 0.5;
             let shadow = top && (1..=8).any(|s| neighbors.solid(local + ivec3(0, 1 + s / 2, -s)));
-            let light = match (block, normal) {
-                (Block::Crystal, _) => Vec3::splat(1.12),
+            let light = match (block.kind(), normal) {
+                (Block::CRYSTAL, _) => Vec3::splat(1.12),
                 (_, IVec3::Y) if !shadow => vec3(1.14, 1.06, 0.96),
                 (_, IVec3::Y) => vec3(0.66, 0.76, 0.88),
                 (_, IVec3::NEG_Y) => vec3(0.47, 0.49, 0.66),
@@ -119,14 +135,22 @@ pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
                 let c = neighbors.solid(outer + du + dv) as u8;
                 let occlusion = if a + b == 2 { 3 } else { a + b + c };
                 let ao = 1.0 - 0.135 * occlusion as f32;
-                Vertex::new(
-                    center + (du + dv).as_vec3() * 0.5,
-                    [(i > 0) as i8, (j < 0) as i8, col, block as i8],
+                let corner = du + dv;
+                let mut vertex = Vertex::new(
+                    center + corner.as_vec3() * 0.5,
+                    [
+                        (corner.dot(tex_u) > 0) as i8,
+                        (corner.dot(tex_v) < 0) as i8,
+                        col,
+                        row,
+                    ],
                     light * ao,
-                )
+                );
+                vertex.light[3] = u8::from(normal == IVec3::NEG_Y);
+                vertex
             });
             vertices.extend(quad);
-            if top && block == Block::Grass && n % 5 < 3 {
+            if top && col == 0 && block.kind() == Block::GRASS && n % 5 < 3 {
                 plants(&mut vertices, center, n, light);
             }
         }
@@ -153,12 +177,99 @@ fn plants(vertices: &mut Vec<Vertex>, base: Vec3, n: u32, light: Vec3) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn single(block: Block) -> Vec<Vertex> {
+        let mut world = World::default();
+        world.set(I64Vec3::ZERO, block);
+        build(&world, I64Vec3::ZERO)
+    }
+
+    #[test]
+    fn wood_end_grain_and_bark_uvs_follow_all_cube_rotations() {
+        let base = single(Block::WOOD);
+        let mut mappings = std::collections::HashSet::new();
+        for rotation in 0..24 {
+            let wood = Block::new(Block::WOOD.id(), 0, rotation).unwrap();
+            let rotated = single(wood);
+            assert_eq!(rotated.len(), 24);
+            mappings.insert(rotated.iter().map(|v| v.material).collect::<Vec<_>>());
+            for (face, quad) in NORMALS.into_iter().zip(base.as_chunks::<4>().0) {
+                let world_face = wood.rotate(face);
+                let index = NORMALS.iter().position(|&n| n == world_face).unwrap();
+                let world_quad = &rotated[index * 4..index * 4 + 4];
+                for vertex in quad {
+                    // Rotate the original cube about its center using doubled
+                    // vertex positions to stay in exact integer coordinates.
+                    let corner = (Vec3::from_array(vertex.position) * 2. - 1.).as_ivec3();
+                    let target = (wood.rotate(corner).as_vec3() + 1.) * 0.5;
+                    let actual = world_quad
+                        .iter()
+                        .find(|v| v.position == target.to_array())
+                        .unwrap();
+                    assert_eq!(actual.material, vertex.material);
+                    assert_eq!(actual.material[2], (1 - face.y) as i8);
+                }
+            }
+        }
+        assert_eq!(mappings.len(), 24);
+    }
+
+    #[test]
+    fn changing_state_preserves_textures_lighting_and_occlusion() {
+        let mut world = World::default();
+        let p = I64Vec3::ZERO;
+        // Outside the current chunk, but close enough to occlude the side,
+        // darken individual corners and cast a shadow across the top.
+        world.set(I64Vec3::NEG_X, Block::STONE);
+        world.set(i64vec3(-1, 1, 0), Block::STONE);
+        world.set(i64vec3(0, 2, -2), Block::STONE);
+        for kind in [Block::WOOD, Block::GRASS, Block::CRYSTAL] {
+            world.set(p, kind);
+            let original = build(&world, p);
+            world.set(p, Block::new(kind.id(), 31, 0).unwrap());
+            world.set(
+                I64Vec3::NEG_X,
+                Block::new(Block::STONE.id(), 31, 23).unwrap(),
+            );
+            let changed = build(&world, p);
+            assert_eq!(
+                bytemuck::cast_slice::<Vertex, u8>(&original),
+                bytemuck::cast_slice::<Vertex, u8>(&changed)
+            );
+            world.set(p, Block::new(kind.id(), 31, 9).unwrap());
+            let rotated = build(&world, p);
+            let lit_face = |v: &Vertex| (v.position, v.light);
+            // Sprites only grow on upward turf. Compare the solid faces.
+            let solid = |v: &&Vertex| v.material[3] > 0;
+            assert!(
+                original
+                    .iter()
+                    .filter(solid)
+                    .map(lit_face)
+                    .eq(rotated.iter().filter(solid).map(lit_face))
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_ids_never_alias_shader_special_rows_or_known_materials() {
+        for id in [0x0105, 0xfffe, u16::MAX] {
+            let vertices = single(Block::new(id, 31, 23).unwrap());
+            assert_eq!(vertices.len(), 24);
+            assert!(
+                vertices
+                    .iter()
+                    .all(|v| v.material[3] == texture::atlas_row(Block::STONE))
+            );
+        }
+    }
+
     #[test]
     fn hides_faces_across_chunk_boundary() {
         let mut world = World::default();
-        world.set(I64Vec3::ZERO, Block::Stone);
+        world.set(I64Vec3::ZERO, Block::STONE);
         assert_eq!(build(&world, I64Vec3::ZERO).len(), 24);
-        world.set(I64Vec3::NEG_X, Block::Stone);
+        world.set(I64Vec3::NEG_X, Block::STONE);
         for key in [I64Vec3::ZERO, I64Vec3::NEG_X] {
             assert_eq!(build(&world, key).len(), 20);
         }
@@ -170,8 +281,8 @@ mod tests {
         let far = (1_i64 << 59) - 100;
         for key in [i64vec3(far, -2048, -far), i64vec3(-far, 2047, far)] {
             let first = key * SIDE;
-            world.set(first, Block::Stone);
-            world.set(first - I64Vec3::X, Block::Stone);
+            world.set(first, Block::STONE);
+            world.set(first - I64Vec3::X, Block::STONE);
             let vertices = build(&world, key);
             assert_eq!(vertices.len(), 20);
             assert!(
@@ -193,7 +304,7 @@ mod tests {
         let mut world = World::seeded(42);
         let hole = i64vec3(1 << 60, -30_007, -(1 << 60) + 4);
         let west = chunk_of(hole - I64Vec3::X);
-        world.set_edit(hole, Block::Air);
+        world.set_edit(hole, Block::AIR);
         for dx in -1..=1 {
             for dz in -1..=1 {
                 world.load_column((west + i64vec3(dx, 0, dz)).xz());
@@ -203,7 +314,7 @@ mod tests {
         let wall = build(&world, west);
         assert_eq!(wall.len(), 4);
         assert!(wall.iter().all(|v| v.position[0] == SIDE as f32));
-        world.set_edit(hole, Block::Stone);
+        world.set_edit(hole, Block::STONE);
         assert!(build(&world, west).is_empty());
     }
 
@@ -224,7 +335,7 @@ mod tests {
             for y in [-1, 0, SIDE - 1, SIDE + 4] {
                 for z in [-8, 0, SIDE - 1, SIDE] {
                     let p = origin + i64vec3(x, y, z);
-                    world.set(p, Block::Stone);
+                    world.set(p, Block::STONE);
                     let neighbors = Neighbors::new(&world, key);
                     for offset in NORMALS.into_iter().chain([IVec3::ZERO]) {
                         let q = p + offset.as_i64vec3();

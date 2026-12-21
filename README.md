@@ -10,7 +10,7 @@ Two players start on opposite sides of a ravine. Choose a material, walk to the 
 
 ![A second player stands on the opposite bank of a cedar bridge built in a multiplayer world](docs/sunfall-rift.jpg)
 
-The prototype supports first-person movement, six building materials, block removal, and persistent worlds. Survival and crafting are planned. The textures, environments, and explorer models are original to Voxel42.
+The prototype supports first-person movement, six building materials, 24 block orientations, block removal, and persistent worlds. Survival and crafting are planned. The textures, environments, and explorer models are original to Voxel42.
 
 ### Quick start on Ubuntu
 
@@ -30,7 +30,7 @@ make multiplayer   # Shared world, with a Rust server and SQLite
 
 Open [localhost:8080](http://localhost:8080/) and click the world to look around. Press **Ctrl+C** in the terminal to stop the server. If the port is busy, run `make run PORT=9000` and open [localhost:9000](http://localhost:9000/).
 
-For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
+For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42-v2.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
 
 The first build downloads the Rust WebAssembly target and dependencies. If the matching `wasm-bindgen` CLI is missing, Make installs it under `target/wasm-tools` in this checkout. Later runs reuse the build tools and compiled dependencies.
 
@@ -58,13 +58,28 @@ Start a new multiplayer demo using the [deployment template](.do/deploy.template
 ### Worlds and view distance
 
 - Choose **M → Worlds** to open a single-player seed from 0 to 4,294,967,295. The default is [seed 42](http://localhost:8080/?seed=42). Each seed has its own IndexedDB save for the current browser and origin.
-- Select **Ember Isles** to reopen the [original floating islands](docs/ember-isles.jpg) with your existing local edits.
+- Select **Ember Isles** to reopen the [original floating islands](docs/ember-isles.jpg) with a separate local save.
 - Use **M → View distance** to choose 2–8 chunks. Press **F3** to see frame time, visible and resident chunk meshes, queued columns, triangle count, and position. Lower the distance on slower devices.
 - Build and mine across **65,536 levels**, from Y = −32,768 to Y = 32,767 inclusive. Seeded worlds continue underground with stone below Y = −16. Untouched deep rock uses one shared chunk of memory. Ember Isles keeps its open sky beneath the islands.
 - Block and chunk addresses use signed 64-bit integers. You can travel to ±9,223,372,036,854,774,783 on X and Z. The engine reserves a small margin at the integer limits for nearby terrain. Player motion and rendering use local offsets to preserve precision.
 - Add `x` and `z` to a seeded world URL to start on its surface. Try [a location beyond 2⁵³](http://localhost:8080/?seed=42&x=9007199254740993&z=-9007199254740995&stats) or use `/?multiplayer&x=9007199254740993&z=-9007199254740995` on your server. **R** returns to the original spawn.
 
-Existing SQLite and IndexedDB saves load without conversion. For multiplayer, update the server and browser files together and reload open tabs. See [upgrading a shared world](docs/hosting.md#upgrading-a-shared-world).
+**Save format change** — The 32-bit block release starts fresh worlds. The browser uses a new IndexedDB database and the server uses a new SQLite filename. Earlier saves stay untouched and are not imported. For multiplayer, update the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload any open tabs.
+
+### Block format
+
+Each voxel uses one unsigned 32-bit integer. Bit 0 is the least significant bit.
+
+| Bits | Field | Meaning |
+| --- | --- | --- |
+| 0–15 | Block ID | 65,536 possible IDs. The game defines 11, including air at ID 0. |
+| 16–20 | State | 32 values per block type. Current materials start at 0 and have no state-specific behavior yet. |
+| 21–25 | Orientation | 24 cube rotations. Values 24–31 are reserved. |
+| 26–31 | Reserved | All six bits must be zero. |
+
+Orientation is `4 × facing + roll`. Facing runs from 0 to 5 in the order north (−Z), east (+X), south (+Z), west (−X), up (+Y), down (−Y). Roll counts clockwise quarter turns as seen from outside the front face. Orientation 5 faces east with a 90° roll. Try it by selecting cedar with **3**, then pressing **G** and **T** once each before placing a block. Press **F3** and aim at a block to inspect its ID, state, and orientation.
+
+Air always has value 0. The game stores the [block ID](crates/world/src/block.rs) independently of the material's slot in the toolbar. A 16×16×16 chunk uses 16 KiB for its block values in memory. Saves store the latest edit at each changed coordinate, so unmodified terrain takes no space in the edits table.
 
 ### Build without Make
 
@@ -88,12 +103,13 @@ For offline play, run `python3 tools/standalone.py` after building. Open the res
 | Move, sprint, jump | WASD, hold Shift, Space |
 | Look around | Mouse, drag, or arrow keys |
 | Choose a material | 1–6, scroll, or click a slot |
+| Cycle block facing, roll 90° | G, T |
 | Break or place a block | Left or right click, or Q or E |
 | Return to spawn | R |
 | Release the mouse | Esc |
 | Controls, game menu, fullscreen | H, M, F |
 
-On touch screens, use the left stick to walk and swipe the world to look around. Aim the crosshair at a nearby block, then tap **Break** or **Place**.
+On touch screens, use the left stick to walk and swipe the world to look around. Choose **Block facing** and **Block roll** in the game menu. Aim the crosshair at a nearby block, then tap **Break** or **Place**.
 
 For single-player, a local file and a hosted copy can have separate saves. If browser storage is unavailable, the game runs in session-only mode. In multiplayer, everyone sees edits after the server saves them to SQLite.
 
@@ -136,7 +152,7 @@ The Phase 6 browser test covers the following sequence. It restarts the server i
 - **Shared Rust libraries.** Share block definitions, world generation, and network message types between the browser client and the server.
 - **One simulation for both modes.** Run the same gameplay rules locally for single-player and on the server for multiplayer.
 - **Independent hosting.** Bundle the game assets and let hosts run every required service on an isolated network.
-- **Versioned saves.** Record the save format and terrain generator versions with each world. Provide migrations when the format changes to preserve existing worlds.
+- **Versioned saves.** Version the save format and terrain generator so incompatible data is detected before loading a world.
 
 ## Technology stack
 

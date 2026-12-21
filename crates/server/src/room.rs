@@ -2,7 +2,7 @@
 //! for the world seed and the latest edit to each changed cell.
 use axum::extract::ws::Utf8Bytes;
 use glam::{I64Vec2, I64Vec3, Vec3};
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Value, json};
 use std::{
@@ -19,10 +19,13 @@ use voxel42_world::{
 
 const MAX_COLUMNS: usize = 64;
 const REACH: f32 = 7.;
+const WORLD_VERSION: u32 = 2;
+const INCOMPATIBLE_WORLD: &str =
+    "Incompatible Voxel42 world. Set VOXEL42_DB to a new file to start a fresh world.";
 pub const MAX_PLAYERS: usize = 32;
 
-// Protocol 2 carries integer coordinates as decimal strings. Browser numbers
-// cannot distinguish neighboring blocks outside the safe integer range.
+// Protocol 3 uses decimal strings for coordinates beyond the browser's safe
+// integer range. Packed u32 block values fit exactly in a JSON number.
 fn parse_cell<'de, D: Deserializer<'de>>(input: D) -> Result<I64Vec3, D::Error> {
     let [x, y, z] = <[String; 3]>::deserialize(input)?;
     let parse = |s: String| s.parse::<i64>().map_err(serde::de::Error::custom);
@@ -49,7 +52,7 @@ enum Kind {
     Move,
     Edit {
         pitch: f32,
-        slot: i32,
+        value: u32,
         #[serde(deserialize_with = "parse_cell")]
         cell: I64Vec3,
     },
@@ -74,14 +77,14 @@ impl Peer {
 #[derive(Debug, PartialEq, Eq)]
 struct Edit {
     cell: I64Vec3,
-    slot: i32,
+    value: u32,
 }
 
-// Use the same compact [x, y, z, slot] representation for snapshots and events.
+// Use the same compact [x, y, z, value] representation for snapshots and events.
 impl Serialize for Edit {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let [x, y, z] = coordinates(self.cell);
-        (x, y, z, self.slot).serialize(serializer)
+        (x, y, z, self.value).serialize(serializer)
     }
 }
 
@@ -104,22 +107,14 @@ pub struct Room {
 }
 
 fn snapshot(db: &Connection) -> rusqlite::Result<Vec<Edit>> {
-    db.prepare("SELECT x, y, z, slot FROM edits")?
+    db.prepare("SELECT x, y, z, value FROM edits")?
         .query_map([], |row| {
             Ok(Edit {
                 cell: I64Vec3::new(row.get(0)?, row.get(1)?, row.get(2)?),
-                slot: row.get(3)?,
+                value: row.get(3)?,
             })
         })?
         .collect()
-}
-
-fn material(slot: i32) -> Option<Block> {
-    if slot == -1 {
-        Some(Block::Air)
-    } else {
-        Block::PALETTE.get(slot as usize).copied()
-    }
 }
 
 impl Room {
@@ -127,32 +122,48 @@ impl Room {
         let mut db = Connection::open(path)?;
         // A second process must never maintain a separate live copy of this room.
         db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL;")?;
-        let tx = db.transaction()?;
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS world (
-                id INTEGER PRIMARY KEY CHECK(id=1), seed INTEGER NOT NULL, version INTEGER NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS edits (
-                x INTEGER, y INTEGER, z INTEGER, slot INTEGER NOT NULL,
-                PRIMARY KEY(x,y,z)
-             ) WITHOUT ROWID;",
+        let tx = db.transaction_with_behavior(TransactionBehavior::Exclusive)?;
+        // Only initialize an empty database. Never modify a different format.
+        let empty: bool = tx.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)",
+            [],
+            |row| row.get(0),
         )?;
-        tx.execute("INSERT OR IGNORE INTO world VALUES (1,?1,1)", [seed])?;
-        let (seed, version): (u32, u32) =
-            tx.query_row("SELECT seed, version FROM world WHERE id=1", [], |row| {
+        if empty {
+            tx.execute_batch(
+                "CREATE TABLE world (
+                    id INTEGER PRIMARY KEY CHECK(id=1), seed INTEGER NOT NULL, version INTEGER NOT NULL
+                 );
+                 CREATE TABLE edits (
+                    x INTEGER, y INTEGER, z INTEGER, value INTEGER NOT NULL,
+                    PRIMARY KEY(x,y,z)
+                 ) WITHOUT ROWID;",
+            )?;
+            tx.execute("INSERT INTO world VALUES (1,?1,?2)", [seed, WORLD_VERSION])?;
+        }
+        let (seed, version): (u32, u32) = tx
+            .query_row("SELECT seed, version FROM world WHERE id=1", [], |row| {
                 Ok((row.get(0)?, row.get(1)?))
-            })?;
-        if version != 1 {
-            return Err("unsupported world format".into());
+            })
+            .map_err(|error| format!("{INCOMPATIBLE_WORLD} {error}"))?;
+        if version != WORLD_VERSION {
+            return Err(format!(
+                "{INCOMPATIBLE_WORLD} Found version {version}, expected {WORLD_VERSION}."
+            )
+            .into());
+        }
+        let mut world = World::seeded(seed);
+        let edits = snapshot(&tx).map_err(|error| format!("{INCOMPATIBLE_WORLD} {error}"))?;
+        for Edit { cell, value } in edits {
+            if !in_bounds(cell) {
+                return Err(format!("{INCOMPATIBLE_WORLD} Invalid coordinates in save.").into());
+            }
+            let block = Block::from_raw(value)
+                .filter(|b| b.is_known())
+                .ok_or_else(|| format!("{INCOMPATIBLE_WORLD} Invalid block in save."))?;
+            world.set_edit(cell, block);
         }
         tx.commit()?;
-        let mut world = World::seeded(seed);
-        for Edit { cell, slot } in snapshot(&db)? {
-            if !in_bounds(cell) {
-                return Err("invalid coordinates in save".into());
-            }
-            world.set_edit(cell, material(slot).ok_or("invalid block in save")?);
-        }
         Ok(Self {
             db,
             seed,
@@ -193,7 +204,7 @@ impl Room {
         let feet = Position::from(self.world.safe_spawn(side));
         let yaw = if side { PI } else { 0. };
         let welcome = json!({
-            "type":"welcome", "protocol":2, "id":id, "seed":self.seed, "side":side,
+            "type":"welcome", "protocol":3, "id":id, "seed":self.seed, "side":side,
             "edits":snapshot(&self.db)?, "players":self.peers.values().map(Peer::message).collect::<Vec<_>>(),
         })
         .to_string()
@@ -245,13 +256,15 @@ impl Room {
 
         let Kind::Edit {
             pitch,
-            slot,
+            value,
             cell: target,
         } = action.kind
         else {
             return Ok(());
         };
-        let block = material(slot).ok_or("Invalid material")?;
+        let block = Block::from_raw(value)
+            .filter(|b| b.is_editable())
+            .ok_or("Invalid block")?;
         let eye = Player::new(feet).eye();
         if !(-FRAC_PI_2..=FRAC_PI_2).contains(&pitch)
             || !in_bounds(target)
@@ -266,7 +279,7 @@ impl Room {
         let hit = raycast(&self.world, eye, dir, REACH).ok_or("Aim at a nearby block")?;
         if hit.normal == I64Vec3::ZERO
             || target
-                != if block == Block::Air {
+                != if block == Block::AIR {
                     hit.block
                 } else {
                     hit.block + hit.normal
@@ -274,7 +287,7 @@ impl Room {
         {
             return Err("Block changed. Try again.");
         }
-        if block != Block::Air
+        if block != Block::AIR
             && self
                 .peers
                 .values()
@@ -286,16 +299,16 @@ impl Room {
         // SQLite commits the individual upsert before we mutate the cache or notify anyone.
         self.db
             .execute(
-                "INSERT INTO edits VALUES (?1,?2,?3,?4)
-             ON CONFLICT(x,y,z) DO UPDATE SET slot=excluded.slot",
-                (target.x, target.y, target.z, slot),
+                "INSERT INTO edits(x,y,z,value) VALUES (?1,?2,?3,?4)
+             ON CONFLICT(x,y,z) DO UPDATE SET value=excluded.value",
+                (target.x, target.y, target.z, value),
             )
             .map_err(|error| {
                 eprintln!("Cannot save block: {error}");
                 "Server could not save the edit"
             })?;
         self.world.set_edit(target, block);
-        let update = json!({"type":"edit","id":id,"cell": Edit { cell: target, slot }});
+        let update = json!({"type":"edit","id":id,"cell": Edit { cell: target, value }});
         let _ = self.events.send((None, update.to_string().into()));
         Ok(())
     }

@@ -11,7 +11,7 @@ fn event(session: &mut Session) -> Value {
     serde_json::from_str(bytes.as_str()).unwrap()
 }
 
-fn place(cell: [i64; 3], slot: i32) -> Action {
+fn place(cell: [i64; 3], block: Block) -> Action {
     let feet = Position::from(spawn(false));
     Action {
         block: feet.block,
@@ -19,7 +19,7 @@ fn place(cell: [i64; 3], slot: i32) -> Action {
         yaw: 0.,
         kind: Kind::Edit {
             pitch: -0.65,
-            slot,
+            value: block.raw(),
             cell: cell.into(),
         },
     }
@@ -30,13 +30,13 @@ fn joins_edits_and_departures_are_ordered() {
     let mut room = Room::open(":memory:", 42).unwrap();
     let mut a = room.join().unwrap();
     let mut b = room.join().unwrap();
-    assert_eq!(welcome(&a)["protocol"], 2);
+    assert_eq!(welcome(&a)["protocol"], 3);
     assert_eq!(welcome(&a)["side"], false);
     assert_eq!(welcome(&b)["side"], true);
     assert_eq!(welcome(&b)["players"][0]["id"], a.id);
     assert_eq!(event(&mut a)["id"], b.id);
 
-    room.apply(a.id, place([0, 6, 8], 4)).unwrap();
+    room.apply(a.id, place([0, 6, 8], Block::AMBER)).unwrap();
     // A receives its own pose on the internal channel, filtered at the socket.
     for client in [&mut a, &mut b] {
         assert_eq!(event(client)["type"], "player");
@@ -57,9 +57,11 @@ fn rejects_stale_out_of_range_occupied_and_invalid_edits() {
     let a = room.join().unwrap();
     let b = room.join().unwrap();
     let p = [0, 6, 8];
-    assert!(room.apply(a.id, place(p, 999)).is_err());
-    assert!(room.apply(a.id, place([i64::MIN, 5, 10], 0)).is_err());
-    assert!(room.apply(a.id, place([0, 5, 100], -1)).is_err());
+    assert!(
+        room.apply(a.id, place([i64::MIN, 5, 10], Block::GRASS))
+            .is_err()
+    );
+    assert!(room.apply(a.id, place([0, 5, 100], Block::AIR)).is_err());
     assert!(
         room.apply(
             a.id,
@@ -82,19 +84,87 @@ fn rejects_stale_out_of_range_occupied_and_invalid_edits() {
         },
     )
     .unwrap();
-    assert_eq!(room.apply(a.id, place(p, 0)), Err("A player is in the way"));
+    assert_eq!(
+        room.apply(a.id, place(p, Block::GRASS)),
+        Err("A player is in the way")
+    );
     assert!(snapshot(&room.db).unwrap().is_empty());
     room.leave(b.id);
-    room.apply(a.id, place(p, 0)).unwrap();
-    assert!(room.apply(a.id, place(p, 2)).is_err());
-    room.apply(a.id, place(p, -1)).unwrap();
+    room.apply(a.id, place(p, Block::GRASS)).unwrap();
+    assert!(room.apply(a.id, place(p, Block::WOOD)).is_err());
+    room.apply(a.id, place(p, Block::AIR)).unwrap();
     assert_eq!(
         snapshot(&room.db).unwrap(),
         [Edit {
             cell: p.into(),
-            slot: -1
+            value: Block::AIR.raw()
         }]
     );
+}
+
+#[test]
+fn malformed_and_unavailable_block_values_are_rejected() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    let a = room.join().unwrap();
+    let mut request = json!({
+        "type":"edit","block":["0","6","10"],"feet":[0.5,0.0,0.5],"yaw":0.0,
+        "cell":["0","6","8"],"pitch":-0.65,
+    });
+    for bad in [json!(-1), json!(1_u64 << 32), json!(1.5)] {
+        request["value"] = bad;
+        assert!(serde_json::from_str::<Action>(&request.to_string()).is_err());
+    }
+    for bad in [
+        Block::SOIL.raw(), // terrain outside the palette
+        u16::MAX as u32,   // unknown ID
+        1 << 16,           // air with state
+        (24 << 21) | 1,    // unused orientation
+        (1 << 26) | 1,     // reserved bit
+        u32::MAX,
+    ] {
+        request["value"] = json!(bad);
+        let action = serde_json::from_str(&request.to_string()).unwrap();
+        assert_eq!(room.apply(a.id, action), Err("Invalid block"));
+    }
+    assert!(!room.world.solid(i64vec3(0, 6, 8)));
+    assert!(snapshot(&room.db).unwrap().is_empty());
+}
+
+#[test]
+fn incompatible_saves_are_rejected_without_writing() {
+    let path = std::env::temp_dir().join(format!("voxel42-format-{}.sqlite3", std::process::id()));
+    for version in [1, 3] {
+        let room = Room::open(&path, 123).unwrap();
+        room.db
+            .execute("INSERT INTO edits VALUES (0, 6, 8, 1)", [])
+            .unwrap();
+        room.db
+            .execute("UPDATE world SET version=?1", [version])
+            .unwrap();
+        drop(room);
+
+        let before = std::fs::read(&path).unwrap();
+        let error = Room::open(&path, 42).err().unwrap().to_string();
+        assert!(error.contains("VOXEL42_DB"));
+        assert!(error.contains(&format!("version {version}")));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::remove_file(&path).unwrap();
+    }
+}
+
+#[test]
+fn invalid_packed_blocks_in_saves_are_rejected() {
+    let path = std::env::temp_dir().join(format!("voxel42-invalid-{}.sqlite3", std::process::id()));
+    for bad in [u16::MAX as u32, (24 << 21) | 1, (1 << 26) | 1] {
+        let room = Room::open(&path, 123).unwrap();
+        room.db
+            .execute("INSERT INTO edits VALUES (0, 6, 8, ?1)", [bad])
+            .unwrap();
+        drop(room);
+        let error = Room::open(&path, 42).err().unwrap().to_string();
+        assert!(error.contains("Invalid block in save"));
+        std::fs::remove_file(&path).unwrap();
+    }
 }
 
 #[test]
@@ -102,7 +172,7 @@ fn failed_write_never_publishes_or_mutates_a_cell() {
     let mut room = Room::open(":memory:", 42).unwrap();
     let mut a = room.join().unwrap();
     room.db.execute_batch("PRAGMA query_only=ON;").unwrap();
-    assert!(room.apply(a.id, place([0, 6, 8], 0)).is_err());
+    assert!(room.apply(a.id, place([0, 6, 8], Block::GRASS)).is_err());
     assert_eq!(event(&mut a)["type"], "player");
     assert!(a.events.is_empty());
     assert!(!room.world.solid(i64vec3(0, 6, 8)));
@@ -132,7 +202,7 @@ fn both_players_build_a_bridge_and_walk_across_after_restart() {
                     yaw,
                     kind: Kind::Edit {
                         pitch: -2.12_f32.atan2(0.1),
-                        slot: 2,
+                        value: Block::WOOD.raw(),
                         cell: i64vec3(0, 5, z),
                     },
                 },
@@ -146,7 +216,7 @@ fn both_players_build_a_bridge_and_walk_across_after_restart() {
         assert!(room.world.loaded_columns().count() <= MAX_COLUMNS);
         assert!(!room.world.is_loaded(I64Vec2::ZERO));
         room.load_near(I64Vec3::ZERO);
-        assert_eq!(room.world.get(i64vec3(0, 5, 4)), Block::Wood);
+        assert_eq!(room.world.get(i64vec3(0, 5, 4)), Block::WOOD);
     }
 
     let mut room = Room::open(&path, 999).unwrap();
@@ -173,35 +243,33 @@ fn both_players_build_a_bridge_and_walk_across_after_restart() {
 }
 
 #[test]
-fn legacy_edits_and_adjacent_cells_beyond_js_safe_integers_survive_restart() {
+fn state_and_orientation_beyond_js_safe_coordinates_survive_restart() {
     let path = std::env::temp_dir().join(format!("voxel42-wide-{}.sqlite3", std::process::id()));
     let x = (1_i64 << 53) + 1;
     let z = -HORIZONTAL_LIMIT + 10;
+    let materials = [
+        (x - 1, Block::new(Block::WOOD.id(), 31, 23).unwrap()),
+        (x, Block::new(Block::WOOD.id(), 17, 7).unwrap()),
+    ];
     {
-        let db = Connection::open(&path).unwrap();
-        db.execute_batch(
-            "CREATE TABLE world (id INTEGER PRIMARY KEY CHECK(id=1), seed INTEGER NOT NULL, version INTEGER NOT NULL);
-             CREATE TABLE edits (x INTEGER, y INTEGER, z INTEGER, slot INTEGER NOT NULL,
-                PRIMARY KEY(x,y,z)) WITHOUT ROWID;
-             INSERT INTO world VALUES (1, 123, 1);
-             INSERT INTO edits VALUES (0, 6, 8, 2);"
-        ).unwrap();
+        let room = Room::open(&path, 123).unwrap();
         // Backing blocks let each edit attach to a face at the build ceiling.
-        for col in [x - 1, x] {
-            db.execute(
-                "INSERT INTO edits VALUES (?1, ?2, ?3, 0)",
-                (col, MAX_Y, z - 1),
-            )
-            .unwrap();
+        for (col, _) in materials {
+            room.db
+                .execute(
+                    "INSERT INTO edits VALUES (?1, ?2, ?3, ?4)",
+                    (col, MAX_Y, z - 1, Block::GRASS.raw()),
+                )
+                .unwrap();
         }
     }
     {
         let mut room = Room::open(&path, 42).unwrap();
         let a = room.join().unwrap();
         assert_eq!(welcome(&a)["seed"], 123);
-        assert_eq!(room.world.get(i64vec3(0, 6, 8)), Block::Wood);
         let mut b = room.join().unwrap();
-        for (col, slot) in [(x - 1, 1), (x, 2)] {
+        for (col, material) in materials {
+            let value = material.raw();
             let from = [
                 col.to_string(),
                 (MAX_Y - 1).to_string(),
@@ -210,7 +278,7 @@ fn legacy_edits_and_adjacent_cells_beyond_js_safe_integers_survive_restart() {
             let target = [col.to_string(), MAX_Y.to_string(), z.to_string()];
             let request = json!({
                 "type":"edit","block":from,"feet":[0.5,0.0,0.5],"yaw":0.0,
-                "cell":target,"pitch":0.0,"slot":slot,
+                "cell":target,"pitch":0.0,"value":value,
             });
             room.apply(a.id, serde_json::from_str(&request.to_string()).unwrap())
                 .unwrap();
@@ -220,7 +288,7 @@ fn legacy_edits_and_adjacent_cells_beyond_js_safe_integers_survive_restart() {
             let change = event(&mut b);
             assert_eq!(
                 change["cell"],
-                json!([target[0], target[1], target[2], slot])
+                json!([target[0], target[1], target[2], value])
             );
         }
         let c = welcome(&room.join().unwrap());
@@ -235,18 +303,14 @@ fn legacy_edits_and_adjacent_cells_beyond_js_safe_integers_survive_restart() {
     let mut room = Room::open(&path, 999).unwrap();
     let joined = welcome(&room.join().unwrap());
     assert_eq!(joined["seed"], 123);
-    assert_eq!(room.world.get(i64vec3(0, 6, 8)), Block::Wood);
     room.load_near(i64vec3(x, MAX_Y, z));
-    for (col, slot) in [(x - 1, 1), (x, 2)] {
-        assert_eq!(
-            room.world.get(i64vec3(col, MAX_Y, z)),
-            material(slot).unwrap()
-        );
+    for (col, material) in materials {
+        assert_eq!(room.world.get(i64vec3(col, MAX_Y, z)), material);
         assert!(joined["edits"].as_array().unwrap().contains(&json!([
             col.to_string(),
             MAX_Y.to_string(),
             z.to_string(),
-            slot
+            material.raw()
         ])));
     }
     drop(room);
@@ -260,7 +324,7 @@ fn digging_the_bottom_block_respects_both_height_limits() {
     let floor = i64vec3(HORIZONTAL_LIMIT, MIN_Y, 0);
     // Stand in the last two cells of a shaft, above natural, untouched rock.
     for y in 1..=2 {
-        room.world.set_edit(floor + y * I64Vec3::Y, Block::Air);
+        room.world.set_edit(floor + y * I64Vec3::Y, Block::AIR);
     }
     let dig = |level: i64| Action {
         block: floor.with_y(level.clamp(MIN_Y, MAX_Y) + 1),
@@ -268,12 +332,12 @@ fn digging_the_bottom_block_respects_both_height_limits() {
         yaw: 0.,
         kind: Kind::Edit {
             pitch: -FRAC_PI_2,
-            slot: -1,
+            value: Block::AIR.raw(),
             cell: floor.with_y(level),
         },
     };
     room.apply(a.id, dig(MIN_Y)).unwrap();
-    assert_eq!(room.world.get(floor), Block::Air);
+    assert_eq!(room.world.get(floor), Block::AIR);
     for y in [MIN_Y - 1, MAX_Y + 1] {
         assert_eq!(room.apply(a.id, dig(y)), Err("Block is out of reach"));
     }
@@ -281,7 +345,7 @@ fn digging_the_bottom_block_respects_both_height_limits() {
         snapshot(&room.db).unwrap(),
         [Edit {
             cell: floor,
-            slot: -1
+            value: Block::AIR.raw()
         }]
     );
 }
@@ -309,7 +373,7 @@ fn malformed_and_out_of_range_poses_never_reach_peers() {
         assert_eq!(room.apply(a.id, action), Err("Invalid player position"));
     }
     assert!(b.events.is_empty());
-    let mut far = place([-HORIZONTAL_LIMIT, 6, 8], 1);
+    let mut far = place([-HORIZONTAL_LIMIT, 6, 8], Block::STONE);
     far.block.x = HORIZONTAL_LIMIT;
     assert_eq!(room.apply(a.id, far), Err("Block is out of reach"));
     assert_eq!(event(&mut b)["block"][0], HORIZONTAL_LIMIT.to_string());

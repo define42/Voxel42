@@ -1,6 +1,6 @@
 # Testing Voxel42
 
-Run `make test` from the repository root. The Rust suite covers collision detection, block targeting, reproducible terrain, streaming and eviction, chunk seams, culling, shaders, avatar geometry, edit validation, and SQLite persistence.
+Run `make test` from the repository root. The Rust suite covers collision detection, block targeting, packed block fields, all 24 cube rotations, reproducible terrain, streaming and eviction, chunk seams, culling, shaders, avatar geometry, edit validation, and SQLite persistence.
 
 ## Two-browser bridge test
 
@@ -13,7 +13,7 @@ make build server
 node tools/bridge.mjs
 ```
 
-The test starts a temporary server on a free loopback port with its own database. It opens two independent Chromium sessions, walks each player to a bank, and uses mouse and keyboard input to place five cedar blocks across the ravine. It removes and replaces one block, checking that both players receive the same changes in the same order.
+The test starts a temporary server on a free loopback port with its own database. It opens two independent Chromium sessions, walks each player to a bank, and uses mouse and keyboard input to place five cedar blocks across the ravine with the front facing east and a 90° roll. It removes and replaces one block, checking that both players receive the same changes in the same order.
 
 Both players disconnect. The test restarts the server with a different default seed and the same database. Fresh clients verify the stored seed, reload the bridge and walk across in opposite directions. Two further visits mine neighboring columns at X = 2⁵³ and X = 2⁵³ + 1. The original clients must receive distinct edits. The test cleans up its own database. It simulates the return visit with a restart, without waiting overnight.
 
@@ -27,7 +27,7 @@ With the same browser dependencies installed, start `make run` and run this comm
 node tools/coordinates.mjs http://localhost:8080
 ```
 
-In a disposable Chromium profile the test reads and updates an old numeric IndexedDB row, removes a block at Y = 32,767, reloads the world and checks its neighbor. It then generates a shaft in memory and targets the block at Y = −32,768. The Rust suite also writes all 65,536 heights in a column and checks each cell after unloading and regenerating the column.
+In a disposable Chromium profile the test checks that seeds and Ember Isles have separate saves and that editing the same cell replaces its value. It reads a cedar block with state 31 and orientation 23 from IndexedDB at Y = 32,767, verifies the values through F3, removes the block, reloads the world and checks its neighbor. It then generates a shaft in memory and targets the block at Y = −32,768. The Rust suite also writes all 65,536 heights in a column and checks each cell after unloading and regenerating the column.
 
 ## Rendering benchmark
 
