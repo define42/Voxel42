@@ -1,10 +1,22 @@
-# Use the architecture-specific context prepared by make container-context.
+# Build the browser client and server from a clean Git checkout.
+FROM docker.io/library/rust:1.100.1-bookworm AS build
+WORKDIR /src
+
+# Cache the WebAssembly target and CLI until the locked version changes.
+COPY Makefile Cargo.lock ./
+RUN make setup
+COPY Cargo.toml build.sh ./
+COPY crates/ crates/
+COPY web/ web/
+COPY docker/Dockerfile.offline docker/
+RUN make container-context
+
+# Only the standalone server, browser assets and writable data directory ship.
 FROM scratch
-COPY voxel42-server /voxel42-server
-COPY web /web
-COPY --chown=10001:10001 data /data
+COPY --from=build /src/dist/container/voxel42-server /voxel42-server
+COPY --from=build /src/dist/container/web /web
+COPY --from=build --chown=10001:10001 /src/dist/container/data /data
 USER 10001:10001
 ENV VOXEL42_ADDR=0.0.0.0:8080 VOXEL42_WEB=/web VOXEL42_DB=/data/world.sqlite3
 EXPOSE 8080
-VOLUME ["/data"]
 ENTRYPOINT ["/voxel42-server"]

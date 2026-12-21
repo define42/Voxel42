@@ -34,6 +34,10 @@ For a multiplayer test on one machine, open the same URL in two browser windows.
 
 The first build downloads the Rust WebAssembly target and dependencies. If the matching `wasm-bindgen` CLI is missing, Make installs it under `target/wasm-tools` in this checkout. Later runs reuse the build tools and compiled dependencies.
 
+With Docker installed, you can also build from a clean checkout using `docker build -t voxel42:local .`. The [hosting guide](docs/hosting.md#docker-or-podman-on-linux) shows how to persist a world on disk.
+
+For a [DigitalOcean App Platform demo](docs/hosting.md#digitalocean-app-platform), select the root Dockerfile and HTTP port 8080. App Platform discards local SQLite saves when it replaces the container.
+
 | Command | Result |
 | --- | --- |
 | `make` or `make build` | Build the browser client without starting a server. |

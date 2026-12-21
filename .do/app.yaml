@@ -1,0 +1,21 @@
+# Demo world only. App Platform discards local SQLite data on replacement.
+name: voxel42
+services:
+  - name: game
+    github:
+      repo: define42/Voxel42
+      branch: main
+      deploy_on_push: false
+    source_dir: /
+    dockerfile_path: Dockerfile
+    http_port: 8080
+    instance_count: 1
+    health_check:
+      http_path: /index.html
+ingress:
+  rules:
+    - component:
+        name: game
+      match:
+        path:
+          prefix: /

@@ -39,7 +39,7 @@ container-context: build
 		RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --target "$$host" -p voxel42-server && \
 		install -Dm755 "target/$$host/release/voxel42-server" dist/container/voxel42-server
 	mkdir -p dist/container/data dist/container/web/pkg
-	cp Dockerfile dist/container/
+	cp docker/Dockerfile.offline dist/container/Dockerfile
 	cp web/*.js web/*.html web/*.svg web/*.css dist/container/web/
 	cp web/pkg/voxel42.js web/pkg/voxel42_bg.wasm dist/container/web/pkg/
 

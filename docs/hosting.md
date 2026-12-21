@@ -35,13 +35,15 @@ The server accepts up to 32 simultaneous connections. It keeps up to 64 terrain 
 
 ## Docker or Podman on Linux
 
-On a Linux host with Rust and the Ubuntu build prerequisites, choose one engine. The example uses Podman. Replace `podman` with `docker` in both commands to use Docker.
+The root Dockerfile builds the WebAssembly client and Rust server from source. From a clean checkout, run these commands with Docker or replace `docker` with `podman` for both commands.
 
 ```sh
-make image ENGINE=podman
-podman run --rm --name voxel42 -p 127.0.0.1:8080:8080 \
+docker build -t voxel42:local .
+docker run --rm --name voxel42 -p 127.0.0.1:8080:8080 \
   -v voxel42-data:/data voxel42:local
 ```
+
+If you already have the Rust build tools on Linux, `make image` or `make image ENGINE=podman` builds the same runtime using your local toolchain. This path prepares a separate [offline build context](#isolated-deployment).
 
 The container runs as UID and GID 10001. Its SQLite file is `/data/world.sqlite3`. Reuse the same named volume after a restart or image update. To host on a LAN, publish the intended network interface, mount the certificate directory read-only, and pass both paths inside the container.
 
@@ -53,6 +55,31 @@ podman run --rm --name voxel42 -p 8443:8080 \
 ```
 
 The container user needs read access to the mounted files. On a host using SELinux, use a dedicated certificate directory with an appropriate volume label.
+
+## DigitalOcean App Platform
+
+Use App Platform for a temporary shared world. [App Platform has no persistent volumes](https://docs.digitalocean.com/products/app-platform/details/limits/#storage-limits) and a redeploy or container replacement loses the local SQLite database. For a lasting world, run the [Docker commands above](#docker-or-podman-on-linux) on a Droplet with a named volume and configure HTTPS for remote players. The current server supports SQLite only.
+
+The [example app spec](../.do/app.yaml) defines one web service. Automatic deploys on push are off in the example to avoid resetting the demo on every commit. Each instance has its own players and world. Anyone with access to the URL can edit the world.
+
+### Fix an existing Rust buildpack deployment
+
+If the log shows `cargo install --path=/workspace/crates/world` followed by `no packages found with binaries or examples`, the buildpack is trying to install a library. The [Dockerfile build](https://docs.digitalocean.com/products/app-platform/reference/dockerfile/) compiles the browser and server targets separately.
+
+1. In your app, open **Settings → App Spec → Edit**. Keep the existing app name, service name, GitHub source, domain, and ingress. Use the `main` branch of `define42/Voxel42`.
+2. Under the game entry in `services`, remove the Rust `environment_slug` and any `build_command` or `run_command` overrides. Set these fields at the same indentation as the service's `name` field. Use one fixed instance with autoscaling off.
+
+   ```yaml
+   source_dir: /
+   dockerfile_path: Dockerfile
+   http_port: 8080
+   instance_count: 1
+   health_check:
+     http_path: /index.html
+   ```
+
+3. Route `/` to that service so it receives the game, assets and `/ws` connections. Leave the container listening on HTTP at `0.0.0.0:8080`. DigitalOcean handles public HTTPS. The browser automatically uses WSS. Leave `VOXEL42_CERT` and `VOXEL42_KEY` unset.
+4. [Save the spec to redeploy](https://docs.digitalocean.com/products/app-platform/how-to/update-app-spec/). The build log should now show Dockerfile steps. Open the public HTTPS address in two browser windows and check for **2 online**.
 
 ## Isolated deployment
 

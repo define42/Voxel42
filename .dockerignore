@@ -1,0 +1,18 @@
+# Build from source without sending local saves or generated packages.
+**
+!Cargo.toml
+!Cargo.lock
+!Makefile
+!build.sh
+!crates/client/Cargo.toml
+!crates/client/src/
+!crates/server/Cargo.toml
+!crates/server/src/
+!crates/world/Cargo.toml
+!crates/world/src/
+!web/*.html
+!web/*.js
+!web/*.svg
+!web/*.css
+!docker/Dockerfile.offline
+web/pkg/
