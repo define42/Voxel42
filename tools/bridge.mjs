@@ -51,7 +51,7 @@ async function join(browser, url, side, startupDelay = 0) {
   assert.ok(await page.locator("#sun-position").isDisabled(), "Online time controls must be locked");
   assert.ok(sent.every(Buffer.isBuffer));
   const radius = Number(new URL(url).searchParams.get("distance") || 4);
-  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 11, radius]);
+  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 12, radius]);
   const records = type => frames.flatMap(frame => frame.records.filter(r => r.type === type));
   const lastMove = () => sent.findLast(b => b[0] === 2);
   let dy = 0;
@@ -297,6 +297,52 @@ export async function testBridge(url, restart, extraArgs = []) {
   } finally { await browser.close(); }
 }
 
+// Check the explicit spring edit and the derived flow records together.
+// Work on the bank at the X=0 chunk seam from the normal spawn point.
+async function testWater(url, restart) {
+  const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] });
+  try {
+    const pair = async () => [await join(browser, url, false), await join(browser, url, true)];
+    const point = cell => cell.slice(0, 3).join();
+    const ordered = cells => cells.toSorted((a, b) => point(a).localeCompare(point(b)));
+    const source = [0n, 6n, 8n, 106 | (1 << 16)];
+    const players = await pair();
+    const before = players.map(p => p.snapshot().length);
+    await players[0].aim(2.62);
+    await players[0].page.keyboard.press("=");
+    await players[0].page.keyboard.press("e");
+    await until(() => players.every(p => p.changes().length), "spring placement");
+    const flow = players[0].snapshot().slice(before[0]);
+    assert.ok(flow.some(([x]) => x < 0n), "Flow did not cross the chunk boundary");
+    assert.ok(flow.every(([,,, value]) => (value & 65535) === 106 && (value >>> 16) >= 2));
+    for (const [i, p] of players.entries()) {
+      assert.deepEqual(p.changes(), [source]);
+      assert.deepEqual(p.snapshot().slice(before[i]), flow);
+      assert.deepEqual(p.errors, []);
+      await p.page.close();
+    }
+
+    await restart();
+    const visitors = await pair();
+    const water = ordered([source, ...flow]);
+    for (const p of visitors) {
+      assert.deepEqual(ordered(p.snapshot().filter(cell => (cell[3] & 65535) === 106)), water);
+    }
+    const baseline = visitors.map(p => p.snapshot().length);
+    await visitors[0].aim(2.62);
+    await visitors[0].page.keyboard.press("=");
+    await visitors[0].page.keyboard.press("q");
+    await until(() => visitors.every(p => p.changes().length), "spring removal");
+    const drained = ordered(flow.map(([x, y, z]) => [x, y, z, 0]));
+    for (const [i, p] of visitors.entries()) {
+      assert.deepEqual(p.changes(), [[0n, 6n, 8n, 0]]);
+      assert.deepEqual(ordered(p.snapshot().slice(baseline[i])), drained);
+      assert.deepEqual(p.errors, []);
+    }
+    console.log("Both players saw", flow.length, "flow cells, restored them after restart and drained the spring.");
+  } finally { await browser.close(); }
+}
+
 // Keep the same tab, URL and real browser cache across two deployments.
 // Request interception would disable Chromium's HTTP cache.
 async function testReload(url, deploy) {
@@ -347,10 +393,12 @@ async function localTest() {
   try {
     const url = "http://" + addr + "/?multiplayer&backend=webgl&distance=2";
     await start("42");
-    await testBridge(url, async () => {
+    const restart = async () => {
       await stop();
       await start("1234");
-    });
+    };
+    await testBridge(url, restart);
+    await testWater(url, restart);
     const web = dir + "/web";
     await cp("web", web, { recursive: true });
     const wire = web + "/wire.js";

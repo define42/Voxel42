@@ -6,13 +6,16 @@ use voxel42_world::Block;
 pub const SIZE: usize = 16;
 const WIDTH: usize = 3 * SIZE;
 // Group the four garden stages by maturity, with full-size icons first.
-pub const ROWS: usize = Block::MATERIAL_COUNT + 4 * Block::PLANTS.len();
+pub const WATER_ROW: usize = Block::MATERIAL_COUNT + 4 * Block::PLANTS.len();
+pub const ROWS: usize = WATER_ROW + 1;
 const _: () = assert!(ROWS <= i8::MAX as usize + 1);
 
 /// GPU rows are small signed indices. Unknown block IDs share the stone
 /// texture, leaving negative rows free for sky, blades and explorers.
 pub fn atlas_row(block: Block) -> i8 {
-    if block.is_plant() {
+    if block.is_water() {
+        WATER_ROW as i8
+    } else if block.is_plant() {
         let species = usize::from(block.id() - Block::FLOWER.id());
         let stage = usize::from(3 - block.state());
         (Block::MATERIAL_COUNT + stage * Block::PLANTS.len() + species) as i8
@@ -280,6 +283,23 @@ pub fn atlas() -> Vec<u8> {
                 }
             }
         }
+    }
+    // A compact rippled tile for the water tool. The actual river uses
+    // animated normals, the opaque scene and a depth-dependent tint.
+    let start = WATER_ROW * WIDTH * SIZE * 4;
+    for (i, pixel) in image[start..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y, face) = (i % SIZE, i / WIDTH, i % WIDTH / SIZE);
+        let wave = (y + (x / 4 + y / 6) % 2 + 5 * face) % 7;
+        let gleam = wave == 1 && (x + 3 * y) % 11 < 6;
+        *pixel = match (face, y, gleam) {
+            (0, _, true) => [204, 255, 255, 255],
+            (0, _, _) if wave < 3 => [85, 234, 244, 255],
+            (0, _, _) => [30, 188, 225, 255],
+            (_, 0..=1, _) => [107, 250, 255, 255],
+            (_, _, true) => [30, 184, 227, 255],
+            (_, 2..=7, _) => [20, 139, 207, 255],
+            _ => [23, 100, 180, 255],
+        };
     }
     for kind in Block::PLANTS {
         for stage in 0..=3 {

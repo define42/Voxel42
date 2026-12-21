@@ -28,6 +28,7 @@ const fn dielectric(roughness: f32, f0: f32, relief: f32, variation: f32) -> Mat
 
 pub const fn get(block: Block) -> Material {
     match block.material() {
+        Block::WATER => dielectric(0.085, 0.020, 0., 0.),
         Block::AIR => dielectric(1., 0., 0., 0.),
         Block::GRASS => dielectric(0.95, 0.022, 0.12, 0.05),
         Block::STONE => dielectric(0.65, 0.048, 0.23, 0.14),
@@ -56,6 +57,8 @@ pub fn table() -> [[[f32; 4]; 2]; texture::ROWS] {
     std::array::from_fn(|row| {
         let block = if row < Block::MATERIAL_COUNT {
             Block::new(row as u16, 0, 0).unwrap()
+        } else if row == texture::WATER_ROW {
+            Block::WATER
         } else {
             Block::PLANTS[(row - Block::MATERIAL_COUNT) % Block::PLANTS.len()]
         };

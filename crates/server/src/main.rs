@@ -195,7 +195,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|_| "127.0.0.1:8080".into())
         .parse()?;
     let web_dir = env::var("VOXEL42_WEB").unwrap_or_else(|_| "web".into());
-    let path = env::var("VOXEL42_DB").unwrap_or_else(|_| "voxel42-v5.sqlite3".into());
+    let path = env::var("VOXEL42_DB").unwrap_or_else(|_| "voxel42-v6.sqlite3".into());
     let seed = env::var("VOXEL42_SEED")
         .unwrap_or_else(|_| "42".into())
         .parse()?;

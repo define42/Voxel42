@@ -73,6 +73,7 @@ impl World {
     /// The first placement fixes the axis. Removal (even of the centre)
     /// never changes a surviving cell. Plan first so the server can commit
     /// the complete change atomically before making it visible.
+    /// Load the nine-block horizontal margin around p for spring flow.
     pub fn plan_edit(&self, p: I64Vec3, block: Block) -> Vec<(I64Vec3, Block, u32)> {
         let mut edits = vec![(p, block, 0)];
         if !in_bounds(p) {
@@ -89,6 +90,7 @@ impl World {
                 edits.push((above, Block::AIR, 0));
             }
         }
+        self.plan_water(&mut edits);
         if block.mapping() != Mapping::Connected {
             return edits;
         }

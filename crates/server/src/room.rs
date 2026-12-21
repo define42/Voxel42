@@ -14,7 +14,7 @@ use std::{
 use tokio::sync::mpsc;
 use voxel42_world::{
     Block, SIDE, World, in_bounds,
-    player::{Player, Position, raycast},
+    player::{Player, Position, raycast, raycast_water},
     spawn,
 };
 
@@ -22,7 +22,7 @@ const MAX_COLUMNS: usize = 64;
 const REACH: f32 = 7.;
 const CLOCK_INTERVAL: Duration = Duration::from_secs(15);
 const DAY_MS: u32 = 20 * 60 * 1000;
-const WORLD_VERSION: u32 = 5;
+const WORLD_VERSION: u32 = 6;
 const INCOMPATIBLE_WORLD: &str =
     "Incompatible Voxel42 world. Set VOXEL42_DB to a new file to start a fresh world.";
 
@@ -99,7 +99,7 @@ fn snapshot(db: &Connection) -> rusqlite::Result<Vec<Edit>> {
 }
 
 // One transaction covers all growth stages due this tick, or a placement
-// and its related changes (e.g. joined timber or uprooted plants).
+// and its related changes (e.g. joined timber, uprooted plants or water flow).
 fn save(db: &mut Connection, changes: &[(I64Vec3, Block, u32)]) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
     {
@@ -182,7 +182,7 @@ impl Room {
     /// Retain the columns needed by recent raycasts, never the entire terrain.
     fn load_near(&mut self, p: I64Vec3) {
         let chunk = |x: i64| x.div_euclid(SIDE);
-        let radius = 12; // Covers both the spawn search and the shorter edit ray.
+        let radius = 12; // Covers spawn search, edit rays and the flow solver's halo.
         for x in chunk(p.x - radius)..=chunk(p.x + radius) {
             for z in chunk(p.z - radius)..=chunk(p.z + radius) {
                 let key = I64Vec2::new(x, z);
@@ -329,11 +329,21 @@ impl Room {
         {
             return Err("Block is out of reach");
         }
-        self.load_near(feet.block);
+        // Center the loaded area on the edit so water can spread across a
+        // seam even when the target is at the far end of the player's reach.
+        self.load_near(target);
+        let previous = self.world.get(target);
         let (sy, cy) = yaw.sin_cos();
         let (sp, cp) = pitch.sin_cos();
         let dir = Vec3::new(sy * cp, sp, -cy * cp);
-        let hit = raycast(&self.world, eye, dir, REACH).ok_or("Aim at a nearby block")?;
+        // A scoop can only remove the first visible source or still cell.
+        // Normal edits reach the riverbed through the water above it.
+        let hit = if block.is_air() && previous.is_water() {
+            raycast_water(&self.world, eye, dir, REACH)
+        } else {
+            raycast(&self.world, eye, dir, REACH)
+        }
+        .ok_or("Aim at a nearby block")?;
         if self.world.edit_target(hit, block) != Some(target) {
             return Err("Block changed. Try again.");
         }
@@ -346,7 +356,6 @@ impl Room {
             return Err("A player is in the way");
         }
 
-        let previous = self.world.get(target);
         let changes = self.world.plan_edit(target, block);
         self.commit(changes, Some((id, target))).map_err(|error| {
             eprintln!("Cannot save block: {error}");

@@ -58,7 +58,7 @@ button svg, #hint svg { width: 22px; height: 22px; fill: none; stroke: currentCo
 #material { font-weight: 700; font-size: 15px; letter-spacing: .3px }
 #choice button { display: flex; gap: 7px; padding: 0 9px; height: 32px; font-size: 13px; border-radius: 8px }
 #choice kbd { color: var(--gold); padding: 0 4px; font-size: 11px }
-#plant-tip { display: flex; align-items: center; height: 32px; gap: 7px; font-size: 13px; padding: 0 9px; border: var(--line); border-radius: 8px; background: var(--glass) }
+#water-tip, #plant-tip { display: flex; align-items: center; height: 32px; gap: 7px; font-size: 13px; padding: 0 9px; border: var(--line); border-radius: 8px; background: var(--glass) }
 #flip-slope[aria-pressed=true] { color: var(--gold); border-color: var(--gold) }
 #slots { position: relative; width: fit-content; margin-inline: auto; gap: 5px; background: #171628be; padding: 6px; border: var(--line); border-radius: 14px; box-shadow: 0 4px 12px #10092540; pointer-events: auto }
 #slots button { position: relative; width: var(--slot); height: var(--slot); padding: 0; border-radius: 8px; background: #48465a99; border-color: #fff2 }
@@ -88,13 +88,13 @@ label { display: flex; align-items: center; justify-content: space-between; marg
 input { accent-color: var(--gold); width: 40% }
 select { width: 40%; min-width: 9.5em; font: inherit; color: var(--gold); background: #312d45; border: var(--line); border-radius: 6px; padding: 5px 8px }
 #touch, #touch-guide { display: none }
-@media (max-width: 1040px) {
+@media (max-width: 1220px) {
   #hint { display: none }
   #compass canvas { width: 220px }
 }
-@media (max-width: 850px) {
+@media (max-width: 970px) {
   #help { display: none }
-  :root { --slot: clamp(38px, 7vw, 48px) }
+  :root { --slot: clamp(35px, 6.95vw, 48px) }
 }
 @media (max-width: 700px), (max-height: 500px) {
   #brand { gap: 8px }
@@ -105,7 +105,7 @@ select { width: 40%; min-width: 9.5em; font: inherit; color: var(--gold); backgr
   #compass { display: none }
   #material { font-size: 13px }
   #choice { margin-bottom: 5px; gap: 5px }
-  #choice button, #plant-tip { font-size: 12px; padding: 0 6px; gap: 3px }
+  #choice button, #water-tip, #plant-tip { font-size: 12px; padding: 0 6px; gap: 3px }
   #slots small { left: 5px; top: 2px; font-size: 9px }
   #slots .plant b { font-size: 10px; padding-inline: 3px }
 }
@@ -114,8 +114,8 @@ select { width: 40%; min-width: 9.5em; font: inherit; color: var(--gold); backgr
   #message:not(:empty) + #plant-target { display: none }
 }
 /* On narrow screens building blocks and plants each get a row. */
-@media (max-width: 500px), (pointer: coarse) and (orientation: landscape) and (max-width: 739px) {
-  :root { --slot: clamp(40px, 13.4vw, 56px) }
+@media (max-width: 500px), (pointer: coarse) and (orientation: landscape) and (max-width: 815px) {
+  :root { --slot: clamp(38px, 13.4vw, 56px) }
   #inventory { width: calc(100vw - 12px) }
   #slots { width: calc(6 * var(--slot) + 39px); flex-wrap: wrap; justify-content: center }
 }
@@ -129,7 +129,8 @@ select { width: 40%; min-width: 9.5em; font: inherit; color: var(--gold); backgr
   #stick { left: var(--pad); width: 100px; height: 100px; border-radius: 50%; background: #22203940 }
   #stick i { position: absolute; inset: 27px; background: #fff8; border-radius: 50%; pointer-events: none }
   #touch button { right: var(--pad); width: 66px; height: 44px; font-size: 13px }
-  #touch #jump { margin-bottom: 54px; font-size: 24px }
+  #touch #jump, #touch #dive { margin-bottom: 54px; font-size: 24px }
+  #touch #dive { right: calc(var(--pad) + 74px); color: #75eeff }
   #touch #mine { right: calc(var(--pad) + 74px) }
 }
 @media (pointer: coarse) and (min-height: 800px) {
@@ -144,7 +145,7 @@ select { width: 40%; min-width: 9.5em; font: inherit; color: var(--gold); backgr
   #inventory { left: calc(50% - 20px); width: auto }
   :root { --slot: min(4.7vw, 52px) }
 }
-@media (pointer: coarse) and (orientation: landscape) and (min-width: 501px) and (max-width: 739px) {
+@media (pointer: coarse) and (orientation: landscape) and (min-width: 501px) and (max-width: 815px) {
   :root { --slot: min(40px, calc((100vw - 300px) / 6), calc(25dvh - 38px)); --pad: 10px }
   #choice { gap: 3px; margin-bottom: calc(85px - 2 * var(--slot)) }
   #choice button { padding: 0 4px }

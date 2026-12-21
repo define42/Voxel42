@@ -6,11 +6,11 @@ Voxel42 is an open-source 3D voxel sandbox for modern browsers, built with Rust,
 
 ## Play Sunfall Rift
 
-Two players start on opposite sides of a ravine. Choose a material, walk to the edge, and build a crossing together. Beyond the ravine, the game generates hills, forests, and rocky outcrops as you explore. The same seed and generator version recreate the same terrain.
+Two players start on opposite banks of a river. Swim across or build a bridge together. Beyond the river, the game generates hills, lakes, forests and rocky outcrops as you explore. The same seed and generator version recreate the same terrain.
 
 ![A second player stands on the opposite bank of a cedar bridge built in a multiplayer world](docs/sunfall-rift.jpg)
 
-The prototype supports first-person movement, persistent worlds, six building materials and five types of plants. Build with cubes, 45° or 26.6° ramps, and matching inner and outer corners. Grow a garden or harvest wild plants while exploring. Survival and crafting are planned. The textures, environments, and explorer models are original to Voxel42.
+The prototype supports first-person movement, persistent worlds, six building materials, five types of plants and [water springs](#water-and-swimming). Build with cubes, 45° or 26.6° ramps, and matching inner and outer corners. Grow a garden or harvest wild plants while exploring. Survival and crafting are planned. The textures, environments, and explorer models are original to Voxel42.
 
 ### Quick start on Ubuntu
 
@@ -30,7 +30,7 @@ make multiplayer   # Shared world, with a Rust server and SQLite
 
 Open [localhost:8080](http://localhost:8080/) and click the world to look around. Press **Ctrl+C** in the terminal to stop the server. If the port is busy, run `make run PORT=9000` and open [localhost:9000](http://localhost:9000/).
 
-For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42-v5.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
+For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42-v6.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
 
 The multiplayer server defaults to **1,024 simultaneous players**. To change the limit, start it with `VOXEL42_MAX_PLAYERS=64 make multiplayer`. The online counter shows the whole world. Each browser only receives nearby players and terrain changes. Use the [load test](docs/testing.md#multiplayer-load-test) to check capacity on your hardware.
 
@@ -71,7 +71,7 @@ Start a new multiplayer demo using the [deployment template](.do/deploy.template
 
 Voxel42 supports only the current save format, terrain generator and multiplayer protocol during development. Breaking changes can require a fresh world. We keep version checks and skip automatic migrations.
 
-**The shared clock uses multiplayer protocol 11.** Deploy the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. The game still uses save format 5 and terrain generator 4. You can keep your existing version 5 SQLite and IndexedDB saves.
+**Water starts fresh worlds with terrain generator 5, save format 6 and multiplayer protocol 12.** Deploy the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. Previous SQLite files and IndexedDB databases stay separate. If you set `VOXEL42_DB`, point it to a new file.
 
 ### Lighting a shelter
 
@@ -118,6 +118,18 @@ In a shared world, the server controls time. Players share the same time of day,
 Build a slate floor with **2**, then place a pillar topped with a sun crystal using **5**. Look down at the floor and toggle **M → Lighting → Block reflections**. Even when the lamp is outside your view, its reflection moves as you walk. Mining it removes both its reflection and its glow.
 
 Slate and sun crystals trace reflections of nearby solid blocks up to 10 blocks along a reflected ray. The effect fades with distance. Plants and explorers are outside this first version of the reflection pass. Ambient occlusion darkens surfaces where blocks meet. Sloped and upside-down pieces now leave more light in open corners than a full cube. See the [rendering tests](docs/testing.md#day-night-and-reflections) for examples.
+
+### Water and swimming
+
+From the [seed 42 spawn](http://localhost:8080/?seed=42), walk straight ahead into the river. Hold **C** to dive or **Space** to rise. Release both to float. Swim toward the sandy ramps on either bank and hold **Space** as you climb out. On a touch screen, use **↓** and **↑** in the water.
+
+![Sunrise over a pool with a stepped waterfall, a cedar pier and sun crystals reflected in the water](docs/water-garden.jpg)
+
+**Build a waterfall.** Select **Water spring** with **=** or the blue toolbar slot. Aim at the top of a ledge and press **E** or tap **Pour**. A spring flows down open drops first and spreads sideways where supported. Each path travels up to seven cells. Build a wall to divert it, dig a channel to guide it or aim at the spring and press **Q** or tap **Scoop** to drain it. Streams can wash away plants.
+
+Generated rivers and lakes hold still water. You can scoop it one cell at a time. Only springs feed streams, so digging under a lake leaves the surrounding water in place. Select a building material to mine the bed through the water or replace water with a block. In multiplayer, everyone nearby sees the same flow and the server saves it with the edit.
+
+Look straight down to see the shallows, then lower your viewing angle to see the sky and banks reflected in the ripples. The water absorbs more red light with depth. **M → Lighting → Block reflections** toggles reflections of nearby solid blocks. Sky reflections and refraction stay on. See the [water tests](docs/testing.md#water-and-swimming) for the rendering and gameplay checks.
 
 ### Growing and harvesting plants
 
@@ -169,14 +181,14 @@ Each voxel uses one unsigned 32-bit integer. Bit 0 is the least significant bit.
 
 | Bits | Field | Meaning |
 | --- | --- | --- |
-| 0–15 | Block ID | 65,536 possible IDs. The game defines 106, including air at ID 0. |
-| 16–20 | State | 32 possible values per block type. Plants use 0–3 for growth, from newly planted to mature. |
+| 0–15 | Block ID | 65,536 possible IDs. The game defines 107, including air at ID 0. |
+| 16–20 | State | 32 possible values per block type. Plants use 0–3 for growth. Water uses 0–8 for still water, springs and flow. |
 | 21–25 | Orientation | 24 cube rotations. Upright slopes use 0, 4, 8 or 12. Flipped shallow slopes use 2, 6, 10 or 14. Values 24–31 are reserved. |
 | 26–31 | Reserved | All six bits must be zero. |
 
 Cube orientation is `4 × facing + roll`. Facing runs from 0 to 5 in the order north (−Z), east (+X), south (+Z), west (−X), up (+Y), down (−Y). Roll counts clockwise quarter turns as seen from outside the front face. Orientation 5 faces east with a 90° roll. Try it by selecting cedar with **3**, then pressing **G** and **T** once each before placing a block. Press **F3** and aim at a block to inspect its ID, state, and orientation.
 
-Air always has value 0. Plants have their own IDs (101 wildflower, 102 mushroom, 103 berry bush, 104 wheat, 105 long grass) and always use orientation 0. For solid pieces, start with a material ID from 1 to 10 and add the offset below. For example, amber leaves use ID 4 as a cube and ID 94 as an upper outer corner. Flipping that corner changes only its orientation.
+Air always has value 0. Plants have their own IDs (101 wildflower, 102 mushroom, 103 berry bush, 104 wheat, 105 long grass) and always use orientation 0. Water uses ID 106 and orientation 0. State 0 is still water, state 1 is a spring and states 2–8 encode increasing distance from a spring. For solid pieces, start with a material ID from 1 to 10 and add the offset below. For example, amber leaves use ID 4 as a cube and ID 94 as an upper outer corner. Flipping that corner changes only its orientation.
 
 | Piece | 45° | 26.6° lower | 26.6° upper |
 | --- | ---: | ---: | ---: |
@@ -206,6 +218,9 @@ For offline play, run `python3 tools/standalone.py` after building. Open the res
 | Action | Keyboard and mouse |
 | --- | --- |
 | Move, sprint, jump | WASD, hold Shift, Space |
+| Swim up or dive | Hold Space or C |
+| Choose water spring | = (equals) |
+| Pour or scoop with the spring selected | Right click or E to pour, left click or Q to scoop |
 | Look around | Mouse, drag, or arrow keys |
 | Choose a building material or plant | 1–6 for materials, 7, 8, 9, 0 or − for plants, scroll, or click a slot |
 | Cycle through cube, ramp and corners | B |
@@ -297,7 +312,7 @@ The Phase 6 browser test covers the following sequence. It restarts the server i
 
 The prototype implements the goals for Phases 1–6. See [the hosting guide](docs/hosting.md) for multiplayer limits and [the tests](docs/testing.md) for what has been verified.
 
-**Phase 7 is in progress.** [Vegetation](#growing-and-harvesting-plants) and milestones 7.1 through 7.6 are playable.
+**Phase 7 is in progress.** [Vegetation](#growing-and-harvesting-plants), milestones 7.1 through 7.6 and [7.8 water](#water-and-swimming) are playable.
 
 | Milestone | Feature | Status |
 | --- | --- | --- |
@@ -308,7 +323,7 @@ The prototype implements the goals for Phases 1–6. See [the hosting guide](doc
 | 7.5 | [Synchronized day and night](#day-and-night) | Playable |
 | 7.6 | [Block reflections and ambient occlusion](#reflections-and-ambient-occlusion) | Playable |
 | 7.7 | Atmosphere and volumetric light | Next |
-| 7.8 | Water | Planned |
+| 7.8 | [Water and swimming](#water-and-swimming) | Playable |
 | 7.9 | Biomes and weather | Planned |
 | 7.10 | Underground environments | Planned |
 

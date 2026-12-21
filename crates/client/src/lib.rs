@@ -19,13 +19,20 @@ mod sun;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod texture;
 
+#[cfg(any(test, target_arch = "wasm32"))]
+const WORLD_SHADER: &str = concat!(
+    include_str!("voxel.wgsl"),
+    "\n",
+    include_str!("renderer/water.wgsl")
+);
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn validates_shader() {
         use naga::valid::{Capabilities, ValidationFlags, Validator};
         for source in [
-            include_str!("voxel.wgsl"),
+            super::WORLD_SHADER,
             include_str!("renderer/shadow.wgsl"),
             include_str!("renderer/post.wgsl"),
         ] {

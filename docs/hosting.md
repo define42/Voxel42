@@ -25,7 +25,7 @@ If the host restarts, select **Rejoin world** to load the latest snapshot. Playe
 | --- | --- | --- |
 | `VOXEL42_ADDR` | `127.0.0.1:8080` | Bind address and port. With Make, `PORT=9000` sets the port when the address is omitted. |
 | `VOXEL42_MAX_PLAYERS` | `1024` | Maximum concurrent WebSocket connections for one world. Set an integer from 1 to 65,535 and restart the server. |
-| `VOXEL42_DB` | `voxel42-v5.sqlite3` | Path to a writable SQLite database. |
+| `VOXEL42_DB` | `voxel42-v6.sqlite3` | Path to a writable SQLite database. |
 | `VOXEL42_SEED` | `42` | Unsigned 32-bit seed for a new database. An existing database retains its seed. |
 | `VOXEL42_WEB` | `web` | Directory containing the built browser client. |
 | `VOXEL42_CERT`, `VOXEL42_KEY` | Unset | Supply both PEM paths for HTTPS and WSS. |
@@ -44,11 +44,11 @@ The browser generates base terrain. On join it receives saved edits in its view 
 
 ## Upgrading a shared world
 
-**Protocol 11 adds shared time and keeps save format 5 and generator 4.** Follow the [pre-production compatibility policy](../README.md#pre-production-compatibility-policy). The server rejects incompatible databases and clients. Deploy the server and browser files together and reload open tabs.
+**Water requires protocol 12, save format 6 and terrain generator 5.** Follow the [pre-production compatibility policy](../README.md#pre-production-compatibility-policy). The server rejects incompatible databases and clients. Deploy the server and browser files together and reload open tabs.
 
-- The native server opens `voxel42-v5.sqlite3`. Containers use `/data/world-v5.sqlite3`. If you already use a persistent volume, keep it mounted. Earlier files stay separate.
+- The native server opens `voxel42-v6.sqlite3`. Containers use `/data/world-v6.sqlite3`. If you already use a persistent volume, keep it mounted. Earlier files stay separate.
 - For a custom `VOXEL42_DB`, choose a new path when changing formats. Renaming a previous database does not convert it. Keep the same path for subsequent restarts of this build.
-- Single-player saves use the IndexedDB database `voxel42-blocks-v5`. The browser does not import previous edits.
+- Single-player saves use the IndexedDB database `voxel42-blocks-v6`. The browser does not import previous edits.
 - To revisit a previous world, keep its database and matching release together. Back up persistent data with the server stopped.
 
 After a deployment, press **F5** or select **Rejoin world** in the existing tab. The Rust server sends a fresh page on each visit. At startup it computes a version from the contents of the web directory. The page uses that version in the URLs for JavaScript, WebAssembly, CSS and images, so the browser can reuse files from the same build.
@@ -56,6 +56,8 @@ After a deployment, press **F5** or select **Rejoin world** in the existing tab.
 If you manage `VOXEL42_WEB` yourself, stop the server before replacing the files and restart it once the build is complete. Let any reverse proxy honor the server's `Cache-Control` headers.
 
 The server validates [planting and harvesting](../README.md#growing-and-harvesting-plants) and advances unfinished plants every 15 seconds, including in unloaded columns. The plant ID and stage fit in `edits.value`. Wild plants need no database rows until someone changes them. Cutting one clump of long grass saves air in the plant cell so it stays clear. The client generates the 3D geometry and wind animation locally. Growth and removals reach nearby players through ordinary edits and snapshots. Only the player who harvests a mature plant receives the harvest confirmation. Session counts stay in the browser. After a restart, growth resumes from the last stage committed to SQLite.
+
+The server validates [water edits](../README.md#water-and-swimming) and calculates the resulting stream before committing the source edit and all affected cells in one SQLite transaction. Generated water needs no rows until someone changes it. Placed springs, flowing water and drained cells use the ordinary packed block value in `edits.value`. The server sends the resulting cells to nearby clients. Restarts and late joins restore the saved result directly.
 
 The server assigns [cedar grain](../README.md#building-with-connected-cedar) when it accepts a placement. It saves all affected offsets in `edits.grain` in one transaction. Clients watching a changed cell receive the new value, including any grain corrections to existing pieces. Nonzero offsets add four bytes to that cell's snapshot or edit record. Removing a block clears its offset. Generated branches need no database records.
 
@@ -75,7 +77,7 @@ docker run --rm --name voxel42 -p 127.0.0.1:8080:8080 \
 
 If you already have the Rust build tools on Linux, `make image` or `make image ENGINE=podman` builds the same runtime using your local toolchain. This path prepares a separate [offline build context](#isolated-deployment).
 
-The container runs as UID and GID 10001. Its SQLite file is `/data/world-v5.sqlite3`. Reuse the same named volume after a restart or image update. To host on a LAN, publish the intended network interface, mount the certificate directory read-only, and pass both paths inside the container.
+The container runs as UID and GID 10001. Its SQLite file is `/data/world-v6.sqlite3`. Reuse the same named volume after a restart or image update. To host on a LAN, publish the intended network interface, mount the certificate directory read-only, and pass both paths inside the container.
 
 ```sh
 podman run --rm --name voxel42 -p 8443:8080 \

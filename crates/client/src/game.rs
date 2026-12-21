@@ -8,7 +8,7 @@ use crate::{
 use glam::{I64Vec2, I64Vec3, Vec3, i64vec3, vec3};
 use voxel42_world::{
     Block, Mapping, SIDE, Shape, World, chunk_of, in_bounds,
-    player::{Hit, Player, Position, raycast},
+    player::{Hit, Player, Position, in_water, raycast, raycast_water},
     spawn,
 };
 use wasm_bindgen::prelude::*;
@@ -28,6 +28,9 @@ pub struct Game {
     pitch: f32,
     time: f32,
     target_plant: u32,
+    water_tool: bool,
+    swim_up: bool,
+    dive: bool,
 }
 
 #[wasm_bindgen]
@@ -85,6 +88,9 @@ pub async fn start(
         pitch: 0.,
         time: 0.,
         target_plant: 0,
+        water_tool: false,
+        swim_up: false,
+        dive: false,
     };
     game.set_distance(distance);
     game.respawn();
@@ -113,6 +119,19 @@ impl Game {
     }
 
     fn target(&self) -> Option<Hit> {
+        if self.water_tool
+            && let Some(water) = self.water_target()
+        {
+            return Some(water);
+        }
+        self.solid_target()
+    }
+
+    fn water_target(&self) -> Option<Hit> {
+        raycast_water(&self.world, self.player.eye(), self.direction(), 7.)
+    }
+
+    fn solid_target(&self) -> Option<Hit> {
         raycast(&self.world, self.player.eye(), self.direction(), 7.)
     }
 
@@ -280,6 +299,24 @@ impl Game {
         }
     }
 
+    pub fn set_water_tool(&mut self, selected: bool) {
+        self.water_tool = selected;
+    }
+
+    /// Keep held swimming controls separate from a single jump on land.
+    pub fn swim(&mut self, rise: bool, dive: bool) {
+        self.swim_up = rise;
+        self.dive = dive;
+    }
+
+    pub fn water_level(&self) -> u8 {
+        if in_water(&self.world, self.player.eye()) {
+            2
+        } else {
+            u8::from(in_water(&self.world, self.player.feet))
+        }
+    }
+
     pub fn target_info(&self) -> Option<Vec<u32>> {
         let block = self.world.get(self.target()?.block);
         let material = pbr::get(block);
@@ -295,17 +332,25 @@ impl Game {
 
     /// Convert a hotbar action into [x, y, z, packed block] before saving or sending it.
     pub fn propose(&self, slot: i32, state: u32, orientation: u32, shape: u32) -> Option<Vec<i64>> {
-        let hit = self.target()?;
-        let block = if slot == -1 {
+        let hit = if slot == -2 {
+            self.water_target()?
+        } else {
+            self.solid_target()?
+        };
+        let block = if slot == -1 || slot == -2 {
             Block::AIR
         } else {
             let kind = Block::PALETTE.get(usize::try_from(slot).ok()?)?;
-            Block::new(
-                kind.id(),
-                state.try_into().ok()?,
-                orientation.try_into().ok()?,
-            )?
-            .with_shape(*Shape::ALL.get(shape as usize)?)?
+            if kind.is_water() {
+                Block::SPRING
+            } else {
+                Block::new(
+                    kind.id(),
+                    state.try_into().ok()?,
+                    orientation.try_into().ok()?,
+                )?
+                .with_shape(*Shape::ALL.get(shape as usize)?)?
+            }
         };
         let p = self.world.edit_target(hit, block)?;
         if self.player.overlaps_block(p, block) {
@@ -381,7 +426,9 @@ impl Game {
         let motion = vec3(s, 0., -c) * forward + vec3(c, 0., s) * sideways;
         self.time += dt;
         self.cycle.advance(seconds);
-        self.player.step(&self.world, motion, jump, sprint, dt);
+        let rise = jump || (self.swim_up && self.water_level() != 0);
+        self.player
+            .swim_step(&self.world, motion, rise, self.dive, sprint, dt);
         let feet = self.player.feet;
         // Keep quick recovery from a fall off the hand-built floating islands.
         let below_isles = self.stream.is_none()

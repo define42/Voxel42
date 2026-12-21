@@ -12,7 +12,7 @@ impl Block {
     }
 
     pub const fn is_solid(self) -> bool {
-        !self.is_air() && !self.is_plant()
+        !self.is_air() && !self.is_plant() && !self.is_water()
     }
 
     pub const fn is_mature(self) -> bool {
@@ -105,13 +105,15 @@ impl World {
             return None;
         }
         let current = self.get(hit.block);
-        if current.is_air() {
+        // A scoop ray can select a river cell or a spring. Flow can only
+        // change by redirecting it or removing its source.
+        if current.is_air() || current.is_flowing() {
             return None;
         }
         if block.is_air() {
             return in_bounds(hit.block).then_some(hit.block);
         }
-        let p = if current.is_plant() {
+        let p = if current.is_plant() || current.is_water() {
             hit.block
         } else {
             hit.block + hit.normal
@@ -159,7 +161,7 @@ mod tests {
 
     #[test]
     fn plant_ids_preserve_all_original_blocks_and_enforce_valid_stages() {
-        assert_eq!(Block::COUNT, 106);
+        assert_eq!(Block::COUNT, 107);
         for (i, seed) in Block::PLANTS.into_iter().enumerate() {
             assert_eq!(seed.id(), 101 + i as u16);
             assert_eq!(Block::PALETTE[6 + i], seed);
@@ -180,7 +182,7 @@ mod tests {
             assert!(Block::new(seed.id(), 4, 0).is_none());
             assert!(Block::from_heights(seed, [1; 4]).is_none());
         }
-        assert!(!Block::new(106, 0, 0).unwrap().is_known());
+        assert!(!Block::new(107, 0, 0).unwrap().is_known());
     }
 
     #[test]

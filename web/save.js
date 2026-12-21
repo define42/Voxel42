@@ -3,7 +3,7 @@ export async function openSave(seed) {
   const world = seed ?? "isles";
   const store = "edits";
   const db = await new Promise((resolve, reject) => {
-    const req = indexedDB.open("voxel42-blocks-v5", 1);
+    const req = indexedDB.open("voxel42-blocks-v6", 1);
     req.onupgradeneeded = () => req.result.createObjectStore(store);
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -14,8 +14,8 @@ export async function openSave(seed) {
     req.onsuccess = () => resolve(BigInt64Array.from(req.result.flat(), BigInt));
     req.onerror = () => reject(req.error);
   });
-  // A placement can join two trunks. Commit their offsets together, so a
-  // reload can never see a partially updated grain pattern.
+  // Keep the source and all derived changes (water flow, joined trunks)
+  // in one transaction so a reload can never see half an edit.
   function putBatch(records) {
     return new Promise((resolve, reject) => {
       const tx = db.transaction(store, "readwrite");

@@ -1,9 +1,13 @@
-//! Version 4 of the seeded landscape. Generation only reads world coordinates
+//! Version 5 of the seeded landscape. Generation only reads world coordinates
 //! and the seed, never the load order or contents of neighboring columns.
 pub(super) mod crown;
 
 use super::{Block, FLOOR, SIDE, Shape, World, noise};
 use glam::{I64Vec2, I64Vec3, Vec3, i64vec2, i64vec3, vec3};
+
+// Highest cell of the river and of inland lakes. The visible surface sits
+// an eighth of a block below the adjoining beach.
+const WATER_LEVEL: i64 = 3;
 
 /// Players start on opposite sides of the gap at z = 2 through 6.
 pub fn spawn(opposite: bool) -> Vec3 {
@@ -61,22 +65,25 @@ impl World {
         let surface: [(i64, i64, Block); (SIDE * SIDE) as usize] = std::array::from_fn(|i| {
             let (x, z) = (i % SIDE as usize, i / SIDE as usize);
             let p = origin + i64vec2(x as i64, z as i64);
-            let (height, top) = surface_piece([
-                lattice[z][x],
-                lattice[z][x + 1],
-                lattice[z + 1][x + 1],
-                lattice[z + 1][x],
-            ]);
+            let (height, top) = beach(p).unwrap_or_else(|| {
+                surface_piece([
+                    lattice[z][x],
+                    lattice[z][x + 1],
+                    lattice[z + 1][x + 1],
+                    lattice[z + 1][x],
+                ])
+            });
             let soil = 1 + (terrain.hash(p, 41) % 2) as i64;
             (height, soil, top)
         });
-        let max_y = surface.iter().map(|s| s.0).max().unwrap();
+        let max_y = surface.iter().map(|s| s.0).max().unwrap().max(WATER_LEVEL);
         for cy in FLOOR.div_euclid(SIDE)..=max_y.div_euclid(SIDE) {
             let chunk = self.chunk_mut(i64vec3(column.x, cy, column.y));
             for (layer, row) in chunk.chunks_exact_mut(surface.len()).enumerate() {
                 let y = cy * SIDE + layer as i64;
                 for (voxel, &(height, soil, top)) in row.iter_mut().zip(&surface) {
                     *voxel = match height - y {
+                        ..0 if y <= WATER_LEVEL => Block::WATER,
                         ..0 => Block::AIR,
                         0 => top,
                         depth if depth <= soil => Block::SOIL,
@@ -127,7 +134,13 @@ impl World {
 /// rises fit in one surface piece. Keep the original column height at cliffs
 /// and ambiguous saddles where no single ramp or corner can join all edges.
 fn surface_piece(corners: [i64; 4]) -> (i64, Block) {
-    let material = |y| if y < 0 { Block::SAND } else { Block::GRASS };
+    let material = |y| {
+        if y <= WATER_LEVEL {
+            Block::SAND
+        } else {
+            Block::GRASS
+        }
+    };
     let high = *corners.iter().max().unwrap();
     if corners.iter().all(|&y| high - y <= 1) {
         let heights = corners.map(|y| u8::from(y == high));
@@ -258,7 +271,7 @@ impl Terrain {
                 // Keep a meadow on both banks and a narrow line of sight toward the sun.
                 let meadow = p.x.abs() < 13 && (p.y - 4).abs() < 23;
                 let clearing = (p.y - 4).abs() < 65 && (p.x + p.y / 12).abs() < 10;
-                if meadow || clearing || self.height(p) < 1 {
+                if meadow || clearing || self.height(p) <= WATER_LEVEL {
                     continue;
                 }
                 let kind = (n >> 8) % 10;
@@ -279,6 +292,21 @@ impl Terrain {
             }
         }
     }
+}
+
+// Two short sandy ramps leave the bridge lane clear and give swimmers
+// a way out of the steep spawn ravine on either side of the crossing.
+fn beach(p: I64Vec2) -> Option<(i64, Block)> {
+    let (rise, facing) = match (p.x, p.y) {
+        (-3..=-2, 1..=2) => (2 - p.y, 0),
+        (2..=3, 6..=7) => (p.y - 6, 8),
+        _ => return None,
+    };
+    let slope = Block::SAND.with_shape(Shape::Ramp).unwrap();
+    Some((
+        WATER_LEVEL + 1 + rise,
+        Block::new(slope.id(), 0, facing).unwrap(),
+    ))
 }
 
 fn mix(a: i64, b: i64, weight: i64) -> i64 {
@@ -318,13 +346,13 @@ mod tests {
     use glam::Vec3Swizzles;
 
     #[test]
-    fn seeded_landscape_v4_is_reproducible() {
+    fn seeded_landscape_v5_is_reproducible() {
         // Include vegetation so the client and server agree on every cell.
         for (seed, column, expected) in [
-            (42, i64vec2(0, 0), 0x1a61_0933_c84a_8adc),
-            (u32::MAX, i64vec2(-62_500, 62_499), 0xc168_74ce_d636_d37b),
+            (42, i64vec2(0, 0), 0x1230_3c42_6bc3_4d0e),
+            (u32::MAX, i64vec2(-62_500, 62_499), 0x2855_16af_55b3_273d),
             (74_890, i64vec2(2718, -3141), 0x70dd_b3f9_6ad0_9a08),
-            (42, i64vec2(1 << 52, -(1 << 55)), 0xca1b_9a4a_6549_122c),
+            (42, i64vec2(1 << 52, -(1 << 55)), 0xbb62_f7c8_f367_c7ae),
         ] {
             let mut world = World::seeded(seed);
             world.load_column(column);

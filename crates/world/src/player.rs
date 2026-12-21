@@ -49,6 +49,11 @@ const MAX: Vec3 = Vec3::new(0.3, 1.8, 0.3);
 
 const EPS: f32 = 1e-5;
 
+/// Water can stop below the upper grid plane. Stacked cells are full.
+pub fn in_water(world: &World, p: Position) -> bool {
+    p.offset.y < world.water_height(p.block)
+}
+
 /// Columns touched by the body, excluding mere contact along a grid line.
 fn footprint(feet: Vec3) -> impl Iterator<Item = I64Vec3> {
     let lo = (feet + MIN + EPS).floor().as_i64vec3();
@@ -113,12 +118,49 @@ impl Player {
 
     /// Advance by `dt` seconds with a world-space movement input of length 0..1.
     pub fn step(&mut self, world: &World, movement: Vec3, jump: bool, sprint: bool, dt: f32) {
+        self.swim_step(world, movement, jump, false, sprint, dt);
+    }
+
+    // Measure the wet length of the body at its center, including shallow
+    // flows. Using the feet's block as the origin keeps this exact far away.
+    fn immersion(&self, world: &World) -> f32 {
+        let feet = self.feet.offset.y;
+        let head = feet + MAX.y;
+        let mut depth = 0.;
+        for layer in 0..head.ceil() as i64 {
+            let height = world.water_height(self.feet.block + I64Vec3::Y * layer);
+            let bottom = layer as f32;
+            depth += ((bottom + height).min(head) - bottom.max(feet)).max(0.);
+        }
+        depth
+    }
+
+    /// Hold jump for an upward stroke or descend to dive. At rest buoyancy
+    /// balances gravity with the eyes a third of a block above the water.
+    pub fn swim_step(
+        &mut self,
+        world: &World,
+        movement: Vec3,
+        jump: bool,
+        descend: bool,
+        sprint: bool,
+        dt: f32,
+    ) {
         if dt <= 0.0 {
             return;
         }
+        const FLOAT_DEPTH: f32 = 1.3;
         let speed = if sprint { 7.5 } else { 4.5 };
-        let velocity = movement.with_y(0.0).clamp_length_max(1.0) * speed;
-        if self.grounded && jump {
+        let swim_speed = if sprint { 3.6 } else { 2.5 };
+        let motion = movement.with_y(0.0).clamp_length_max(1.0);
+        let stroke = if descend {
+            -4.
+        } else if jump {
+            2.5
+        } else {
+            0.
+        };
+        if self.grounded && jump && self.immersion(world) < FLOAT_DEPTH {
             self.vertical_speed = 8.0;
         }
 
@@ -127,7 +169,12 @@ impl Player {
         let steps = (dt * 60.0).ceil() as u32;
         let h = dt / steps as f32;
         for _ in 0..steps {
-            self.vertical_speed = (self.vertical_speed - 24.0 * h).max(-42.0);
+            let displaced = self.immersion(world) / FLOAT_DEPTH;
+            let wet = displaced.min(1.);
+            let velocity = motion * (speed + (swim_speed - speed) * wet);
+            let buoyancy = 24. * (displaced - 1.);
+            let drag = 8. * wet * (stroke - self.vertical_speed);
+            self.vertical_speed = (self.vertical_speed + (buoyancy + drag) * h).max(-42.);
             let rising = self.vertical_speed > 0.;
             // Leave the ground before moving horizontally during a jump. On
             // descent, move onto the next slope first so we can follow it down.
@@ -137,20 +184,25 @@ impl Player {
                     self.vertical_speed = 0.;
                 }
             }
-            self.move_horizontal(world, 0, velocity.x * h);
-            self.move_horizontal(world, 2, velocity.z * h);
+            let moved_x = self.move_horizontal(world, 0, velocity.x * h);
+            let moved_z = self.move_horizontal(world, 2, velocity.z * h);
             if !rising {
                 self.grounded = self.move_vertical(world, self.vertical_speed * h);
                 if self.grounded {
                     self.vertical_speed = 0.;
                 }
             }
+            // Kick off a bank when swimming into it at the surface. The next
+            // substep still sweeps the head and feet against the actual shore.
+            if jump && !descend && displaced > 0. && displaced <= 1. && !(moved_x && moved_z) {
+                self.vertical_speed = 8.;
+            }
         }
     }
 
-    fn move_horizontal(&mut self, world: &World, axis: usize, delta: f32) {
+    fn move_horizontal(&mut self, world: &World, axis: usize, delta: f32) -> bool {
         if delta == 0. {
-            return;
+            return true;
         }
         // Split at the leading edge's next grid plane. We must finish climbing
         // a slope before testing the vertical face of the next cell, even when
@@ -164,11 +216,11 @@ impl Player {
         let mut remaining = delta;
         if to_edge != 0. && to_edge.abs() < delta.abs() {
             if !self.try_horizontal(world, axis, to_edge) {
-                return;
+                return false;
             }
             remaining -= to_edge;
         }
-        self.try_horizontal(world, axis, remaining);
+        self.try_horizontal(world, axis, remaining)
     }
 
     fn try_horizontal(&mut self, world: &World, axis: usize, delta: f32) -> bool {
@@ -333,18 +385,33 @@ fn hit_face(block: Block, entry: I64Vec3, a: Vec3, b: Vec3) -> Option<I64Vec3> {
     None
 }
 
-/// Traverse the voxel grid in order of distance to the next grid plane.
+/// Building and digging reach the terrain through water.
 pub fn raycast(
     world: &World,
     eye: impl Into<Position>,
     direction: Vec3,
     reach: f32,
 ) -> Option<Hit> {
+    cast(world, eye.into(), direction, reach, false)
+}
+
+/// Scoop the first standing cell or spring. Flow and small plants cannot
+/// hide a source, but even a partial solid blocks the ray where it is filled.
+pub fn raycast_water(
+    world: &World,
+    eye: impl Into<Position>,
+    direction: Vec3,
+    reach: f32,
+) -> Option<Hit> {
+    cast(world, eye.into(), direction, reach, true)
+}
+
+/// Traverse the voxel grid in order of distance to the next grid plane.
+fn cast(world: &World, eye: Position, direction: Vec3, reach: f32, scoop: bool) -> Option<Hit> {
     if !reach.is_finite() || reach < 0.0 {
         return None;
     }
     let dir = direction.try_normalize()?;
-    let eye = eye.into();
     let mut block = eye.block;
     let mut normal = I64Vec3::ZERO;
     let step = dir.signum().as_i64vec3();
@@ -364,8 +431,22 @@ pub fn raycast(
             let origin = eye.relative_to(block);
             let a = origin + dir * enter;
             let b = origin + dir * next[axis].min(reach);
-            if let Some(normal) = hit_face(voxel, normal, a, b) {
-                return Some(Hit { block, normal });
+            if voxel.is_water() {
+                if scoop && !voxel.is_flowing() {
+                    let height = world.water_height(block);
+                    if a.y.min(b.y) <= height {
+                        // Picking up the water we're in is valid too. Use its
+                        // top face because there is no entry plane in this case.
+                        if a.y > height || normal == I64Vec3::ZERO {
+                            normal = I64Vec3::Y;
+                        }
+                        return Some(Hit { block, normal });
+                    }
+                }
+            } else if (!scoop || voxel.is_solid())
+                && let Some(normal) = hit_face(voxel, normal, a, b)
+            {
+                return (!scoop).then_some(Hit { block, normal });
             }
         }
         enter = next[axis];
@@ -383,6 +464,160 @@ pub fn raycast(
 mod tests {
     use super::*;
     use glam::vec3;
+
+    #[test]
+    fn immersion_and_scooping_follow_the_actual_waterline() {
+        let origin = I64Vec3::new(1 << 60, -1, -(1 << 60));
+        let mut world = World::default();
+        world.set(origin - I64Vec3::Y, Block::STONE);
+        world.set(origin, Block::WATER);
+        world.set(origin + I64Vec3::Y, Block::SPRING);
+        let at = |y| Position::new(origin, vec3(0.5, y, 0.5));
+        assert!(in_water(&world, at(0.99)));
+        assert!(in_water(&world, at(1.874)));
+        assert!(!in_water(&world, at(1.875)));
+        assert!(raycast_water(&world, at(2.5), Vec3::NEG_Y, 0.624).is_none());
+        let hit = raycast_water(&world, at(2.5), Vec3::NEG_Y, 0.625).unwrap();
+        assert_eq!(hit.block, origin + I64Vec3::Y);
+        assert_eq!(hit.normal, I64Vec3::Y);
+        let inside = raycast_water(&world, at(0.5), Vec3::X, 7.).unwrap();
+        assert_eq!(world.edit_target(inside, Block::AIR), Some(origin));
+        let bed = raycast(&world, at(2.5), Vec3::NEG_Y, 7.).unwrap();
+        assert_eq!(bed.block, origin - I64Vec3::Y);
+        assert_eq!(world.edit_target(bed, Block::BRICK), Some(origin));
+    }
+
+    #[test]
+    fn scoop_sees_through_flow_but_respects_slope_and_reach() {
+        let mut world = World::default();
+        let flow = Block::new(Block::WATER.id(), 8, 0).unwrap();
+        world.set(I64Vec3::ZERO, flow);
+        let spring = I64Vec3::X * 2;
+        world.set(spring, Block::SPRING);
+        let eye = vec3(0.5, flow.water_height() * 0.5, 0.5);
+        assert!(in_water(&world, eye.into()));
+        assert!(!in_water(&world, eye.with_y(flow.water_height()).into()));
+        assert!(raycast_water(&world, eye, Vec3::X, 1.49).is_none());
+        let hit = raycast_water(&world, eye, Vec3::X, 1.5).unwrap();
+        assert_eq!(hit.block, spring);
+        assert_eq!(hit.normal, I64Vec3::NEG_X);
+        world.set(I64Vec3::X, Block::STONE.with_shape(Shape::Ramp).unwrap());
+        assert!(raycast_water(&world, eye, Vec3::X, 7.).is_none());
+        let clear = vec3(0.5, 0.75, 0.5);
+        assert_eq!(
+            raycast_water(&world, clear, Vec3::X, 7.).unwrap().block,
+            spring
+        );
+        assert!(raycast_water(&world, clear.with_y(0.9), Vec3::X, 7.).is_none());
+    }
+
+    #[test]
+    fn falling_into_deep_water_then_diving_and_resurfacing() {
+        let mut world = World::default();
+        let base = I64Vec3::new(1 << 60, -4, -(1 << 60));
+        world.set(base - I64Vec3::Y, Block::SAND);
+        for i in 0..5 {
+            world.set(base + I64Vec3::Y * i, Block::WATER);
+        }
+        let mut player = Player::new(Position::new(base, vec3(0.5, 9., 0.5)));
+        player.step(&world, Vec3::ZERO, false, false, 4.);
+        let floating = player.feet.relative_to(base).y;
+        assert!((floating - 3.575).abs() < 0.001);
+        assert!(!player.grounded && !in_water(&world, player.eye()));
+        player.swim_step(&world, Vec3::ZERO, false, true, false, 2.);
+        assert!(in_water(&world, player.eye()));
+        assert!(player.grounded);
+        assert_eq!(player.feet.relative_to(base).y, 0.);
+        player.step(&world, Vec3::ZERO, true, false, 2.);
+        assert!(!in_water(&world, player.eye()));
+        assert!(player.feet.relative_to(base).y > floating);
+        // Holding jump in open water stays buoyant without repeated leaps.
+        assert!(in_water(&world, player.feet));
+        player.step(&world, Vec3::ZERO, false, false, 3.);
+        assert!((player.feet.relative_to(base).y - floating).abs() < 0.001);
+    }
+
+    #[test]
+    fn shallows_slow_walking_and_deeper_water_requires_swimming() {
+        let mut world = World::default();
+        for x in 0..=6 {
+            for z in 0..3 {
+                world.set(I64Vec3::new(x, -1, z), Block::SAND);
+                for y in 0..z {
+                    world.set(I64Vec3::new(x, y, z), Block::WATER);
+                }
+            }
+        }
+        let walk = |z: f32| {
+            let mut player = Player::new(vec3(0.5, 0., z + 0.5));
+            player.step(&world, Vec3::ZERO, false, false, 2.);
+            player.step(&world, Vec3::X, false, false, 1.);
+            let p = player.feet.relative_to(I64Vec3::ZERO);
+            assert_eq!(player.grounded, z < 2.);
+            p.x - 0.5
+        };
+        let [dry, wade, swim] = [0., 1., 2.].map(walk);
+        assert!((dry - 4.5).abs() < EPS);
+        assert!(dry > wade && wade > swim && swim > 2.);
+    }
+
+    #[test]
+    fn a_stroke_can_clear_a_low_bank_but_cannot_pass_through_an_overhang() {
+        let mut world = World::default();
+        for x in -2..=0 {
+            for y in -2..=0 {
+                world.set(I64Vec3::new(x, y, 0), Block::WATER);
+            }
+        }
+        for x in 1..=5 {
+            for y in -2..=1 {
+                world.set(I64Vec3::new(x, y, 0), Block::STONE);
+            }
+        }
+        let ceiling = I64Vec3::Y * 3;
+        let start = vec3(-0.5, -0.425, 0.5);
+        let mut player = Player::new(start);
+        player.step(&world, Vec3::X, true, false, 1.25);
+        assert!(player.grounded && player.feet.block.x >= 1);
+        assert_eq!(player.feet.block.y, 2);
+        world.set(ceiling, Block::BRICK);
+        let mut player = Player::new(start);
+        player.step(&world, Vec3::X, true, false, 1.25);
+        assert!(player.feet.block.x < 1);
+        assert!(!player.overlaps(ceiling));
+    }
+
+    #[test]
+    fn swimmers_can_leave_both_sides_of_the_spawn_river() {
+        let mut world = World::seeded(42);
+        for x in [-1, 0] {
+            for z in [-1, 0] {
+                world.load_column(glam::i64vec2(x, z));
+            }
+        }
+        for (x, z, direction) in [
+            (-2.5, 3.5, Vec3::NEG_Z),
+            (-1.5, 3.5, Vec3::NEG_Z),
+            (2.5, 5.5, Vec3::Z),
+            (3.5, 5.5, Vec3::Z),
+        ] {
+            for fps in [10, 60, 120] {
+                let mut player = Player::new(vec3(x, 6., z));
+                player.step(&world, Vec3::ZERO, false, false, 3.);
+                assert!(in_water(&world, player.feet));
+                assert!(!in_water(&world, player.eye()));
+                for _ in 0..fps * 3 / 2 {
+                    let rise = in_water(&world, player.feet);
+                    player.swim_step(&world, direction, rise, false, false, 1. / fps as f32);
+                }
+                assert!(
+                    player.grounded && player.feet.block.y == 6,
+                    "{fps} fps: {:?}",
+                    player.feet
+                );
+            }
+        }
+    }
 
     #[test]
     fn ascends_and_descends_two_ramps_across_remote_seams_in_every_direction() {

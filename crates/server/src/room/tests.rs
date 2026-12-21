@@ -230,6 +230,9 @@ fn malformed_and_unavailable_block_values_are_rejected() {
     for bad in [
         Block::SOIL.raw(), // terrain outside the palette
         Block::SAND.with_shape(Shape::Outer).unwrap().raw(),
+        Block::WATER.raw(),           // only the generator creates still water
+        Block::WATER.raw() | 2 << 16, // only the solver creates flowing water
+        Block::SPRING.raw() | 4 << 21,
         (1 << 21) | 11,  // tilted slope
         (16 << 21) | 21, // upward facing corner
         (5 << 21) | 44,  // sideways shallow ramp
@@ -276,7 +279,12 @@ fn incompatible_saves_are_rejected_without_writing() {
 #[test]
 fn invalid_packed_blocks_in_saves_are_rejected() {
     let path = std::env::temp_dir().join(format!("voxel42-invalid-{}.sqlite3", std::process::id()));
-    for bad in [u16::MAX as u32, (24 << 21) | 1, (1 << 26) | 1] {
+    for bad in [
+        u16::MAX as u32,
+        (24 << 21) | 1,
+        (1 << 26) | 1,
+        Block::WATER.raw() | 9 << 16,
+    ] {
         let room = Room::open(&path, 123).unwrap();
         room.db
             .execute("INSERT INTO edits(x,y,z,value) VALUES (0, 6, 8, ?1)", [bad])
@@ -350,6 +358,90 @@ fn garden(block: Block) -> Action {
             cell: BED,
             value: block.raw(),
         },
+    }
+}
+
+#[test]
+fn scoop_stops_at_the_first_visible_water_cell_and_cannot_reach_through_a_wall() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    let a = room.join(wire::Hello::default());
+    let lower = BED - I64Vec3::Y;
+    let bed = lower - I64Vec3::Y;
+    for cell in [BED, lower] {
+        room.world.set(cell, Block::WATER);
+    }
+    room.world.set(bed, Block::SAND);
+    let dig = |target| Action {
+        kind: Kind::Edit {
+            pitch: -FRAC_PI_2,
+            cell: target,
+            value: 0,
+        },
+        ..garden(Block::AIR)
+    };
+    assert!(room.apply(a.id, dig(lower)).is_err());
+    // The usual digging ray passes through water to the solid bed.
+    room.apply(a.id, dig(bed)).unwrap();
+    assert_eq!(room.world.get(bed), Block::AIR);
+    room.apply(a.id, dig(BED)).unwrap();
+    assert_eq!(room.world.get(BED), Block::AIR);
+    assert_eq!(room.world.get(lower), Block::WATER);
+    room.world.set(BED, Block::STONE);
+    assert!(room.apply(a.id, dig(lower)).is_err());
+    assert_eq!(room.world.get(lower), Block::WATER);
+}
+
+#[test]
+fn a_failed_flow_write_rolls_back_the_source_and_all_other_cells() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    let session = room.join(wire::Hello::default());
+    // Force a failure on a derived flow cell in the same transaction.
+    room.db
+        .execute_batch(
+            "CREATE TRIGGER reject_flow BEFORE INSERT ON edits
+             WHEN (NEW.value >> 16) >= 2
+             BEGIN SELECT RAISE(ABORT, 'rejected flow'); END;",
+        )
+        .unwrap();
+    let spring = || place([0, 6, 8], Block::SPRING);
+    assert_eq!(
+        room.apply(session.id, spring()),
+        Err("Server could not save the edit")
+    );
+    room.flush();
+    assert!(snapshot(&room.db).unwrap().is_empty());
+    assert!(session.events.is_empty());
+    assert_eq!(room.world.get(i64vec3(0, 6, 8)), Block::AIR);
+    assert_eq!(room.world.get(i64vec3(-1, 6, 8)), Block::AIR);
+    room.db.execute_batch("DROP TRIGGER reject_flow;").unwrap();
+    room.apply(session.id, spring()).unwrap();
+    let flow = room.world.get(i64vec3(-1, 6, 8));
+    assert!(flow.is_flowing());
+    assert!(snapshot(&room.db).unwrap().contains(&Edit {
+        cell: i64vec3(-1, 6, 8),
+        value: flow.raw(),
+        grain: 0,
+    }));
+}
+
+#[test]
+fn only_the_source_can_be_scooped_and_building_over_it_drains_the_stream() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    let session = room.join(wire::Hello::default());
+    room.apply(session.id, place([0, 6, 8], Block::SPRING))
+        .unwrap();
+    let flowing = i64vec3(-1, 6, 8);
+    let mut scoop = place(flowing.to_array(), Block::AIR);
+    scoop.block.x = -1;
+    assert!(room.apply(session.id, scoop).is_err());
+    assert!(room.world.get(flowing).is_flowing());
+
+    room.apply(session.id, place([0, 6, 8], Block::STONE))
+        .unwrap();
+    assert_eq!(room.world.get(flowing), Block::AIR);
+    assert_eq!(room.world.get(i64vec3(0, 6, 8)), Block::STONE);
+    for edit in snapshot(&room.db).unwrap() {
+        assert!(!Block::from_raw(edit.value).unwrap().is_water());
     }
 }
 

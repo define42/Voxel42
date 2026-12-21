@@ -1,5 +1,6 @@
 mod post;
 mod shadows;
+mod water;
 
 use crate::{
     lighting::{Light, LightMap, Lighting, night_shade},
@@ -11,7 +12,10 @@ use crate::{
 };
 use glam::{I64Vec2, I64Vec3, Mat4, Vec3, i64vec3};
 use std::collections::{HashMap, HashSet};
-use voxel42_world::{Block, SIDE, World, chunk_of, player::Position};
+use voxel42_world::{
+    Block, SIDE, World, chunk_of,
+    player::{Position, in_water},
+};
 use web_sys::HtmlCanvasElement;
 use wgpu::{
     util::{BufferInitDescriptor, DeviceExt},
@@ -92,19 +96,21 @@ impl Batch {
 struct Chunk {
     y: i64,
     terrain: Option<Batch>,
+    liquid: Option<Batch>,
     plants: Vec<foliage::Plant>,
 }
 
 impl Chunk {
     fn upload(device: &Device, world: &World, key: I64Vec3, lights: &LightMap) -> Option<Self> {
-        let (vertices, plants) = mesh::build_chunk(world, key, lights);
-        if vertices.is_empty() && plants.is_empty() {
+        let (vertices, plants, water) = mesh::build_chunk(world, key, lights);
+        if vertices.is_empty() && plants.is_empty() && water.is_empty() {
             return None;
         }
         let terrain = (!vertices.is_empty()).then(|| Batch::upload(device, &vertices));
         Some(Self {
             y: key.y,
             terrain,
+            liquid: (!water.is_empty()).then(|| Batch::upload(device, &water)),
             plants,
         })
     }
@@ -149,7 +155,9 @@ pub struct Renderer {
     two_sided: DrawPipeline,
     camera: Buffer,
     depth: TextureView,
+    distance: TextureView,
     post: post::Post,
+    water: water::Water,
     shadows: shadows::Shadows,
     revision: u64,
     hdr: bool,
@@ -192,6 +200,19 @@ fn image(
         usage,
         view_formats: &[],
     }
+}
+
+const DISTANCE: TextureFormat = TextureFormat::Rg8Unorm;
+
+fn distance_view(device: &Device, config: &SurfaceConfiguration) -> TextureView {
+    device
+        .create_texture(&image(
+            config.width,
+            config.height,
+            DISTANCE,
+            TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+        ))
+        .create_view(&Default::default())
 }
 
 fn depth_view(device: &Device, config: &SurfaceConfiguration) -> TextureView {
@@ -251,7 +272,11 @@ impl Renderer {
         let scope = device.push_error_scope(ErrorFilter::Validation);
         let post = post::Post::new(&device, &config, hdr);
         let shadows = shadows::Shadows::new(&device);
-        let shader = device.create_shader_module(include_wgsl!("voxel.wgsl"));
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("terrain and water"),
+            source: ShaderSource::Wgsl(crate::WORLD_SHADER.into()),
+        });
+        let colors = [Some(post::scene_format(hdr).into()), Some(DISTANCE.into())];
         let mut descriptor = RenderPipelineDescriptor {
             label: Some("plants and sky"),
             layout: None,
@@ -285,7 +310,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("fragment"),
                 compilation_options: Default::default(),
-                targets: &[Some(post::scene_format(hdr).into())],
+                targets: &colors,
             }),
             multiview_mask: None,
             cache: None,
@@ -296,6 +321,12 @@ impl Renderer {
         descriptor.label = Some("terrain and explorers");
         descriptor.primitive.cull_mode = Some(Face::Back);
         let solid = device.create_render_pipeline(&descriptor);
+        descriptor.label = Some("water surface");
+        descriptor.primitive.cull_mode = None;
+        descriptor.vertex.entry_point = Some("water_vertex");
+        descriptor.fragment.as_mut().unwrap().entry_point = Some("water_fragment");
+        descriptor.fragment.as_mut().unwrap().targets = &colors[..1];
+        let liquid = device.create_render_pipeline(&descriptor);
         let camera = device.create_buffer(&BufferDescriptor {
             label: Some("camera"),
             size: (CAMERA_ROWS * 16) as u64,
@@ -341,50 +372,63 @@ impl Renderer {
         ));
         let field_view = field_texture.create_view(&Default::default());
         let pixels = device.create_sampler(&Default::default());
-        let bind = |pipeline: RenderPipeline| {
+        let bind = |pipeline: RenderPipeline, water: bool| {
+            let mut entries = vec![
+                BindGroupEntry {
+                    binding: 0,
+                    resource: camera.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&atlas),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Sampler(&pixels),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: materials.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::TextureView(&detail),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: BindingResource::TextureView(&shadows.view),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::Sampler(&shadows.sampler),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::TextureView(&field_view),
+                },
+            ];
+            if water {
+                // Water normals are procedural and don't use the relief atlas.
+                entries.remove(4);
+            }
             let group = device.create_bind_group(&BindGroupDescriptor {
                 label: Some("camera, materials and texture atlases"),
                 layout: &pipeline.get_bind_group_layout(0),
-                entries: &[
-                    BindGroupEntry {
-                        binding: 0,
-                        resource: camera.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 1,
-                        resource: BindingResource::TextureView(&atlas),
-                    },
-                    BindGroupEntry {
-                        binding: 2,
-                        resource: BindingResource::Sampler(&pixels),
-                    },
-                    BindGroupEntry {
-                        binding: 3,
-                        resource: materials.as_entire_binding(),
-                    },
-                    BindGroupEntry {
-                        binding: 4,
-                        resource: BindingResource::TextureView(&detail),
-                    },
-                    BindGroupEntry {
-                        binding: 5,
-                        resource: BindingResource::TextureView(&shadows.view),
-                    },
-                    BindGroupEntry {
-                        binding: 6,
-                        resource: BindingResource::Sampler(&shadows.sampler),
-                    },
-                    BindGroupEntry {
-                        binding: 7,
-                        resource: BindingResource::TextureView(&field_view),
-                    },
-                ],
+                entries: &entries,
             });
             DrawPipeline { pipeline, group }
         };
-        let solid = bind(solid);
-        let two_sided = bind(two_sided);
+        let solid = bind(solid, false);
+        let two_sided = bind(two_sided, false);
+        let water = water::Water::new(
+            &device,
+            &shader,
+            &camera,
+            bind(liquid, true),
+            post::scene_format(hdr),
+        );
         let depth = depth_view(&device, &config);
+        let distance = distance_view(&device, &config);
         let sky = device.create_buffer_init(&BufferInitDescriptor {
             label: Some("sky"),
             contents: bytemuck::cast_slice(&mesh::sky()),
@@ -401,6 +445,7 @@ impl Renderer {
         Ok(Self {
             surface,
             post,
+            water,
             shadows,
             hdr,
             revision: 0,
@@ -424,6 +469,7 @@ impl Renderer {
             two_sided,
             camera,
             depth,
+            distance,
             sky,
             indices,
             columns: HashMap::new(),
@@ -461,6 +507,8 @@ impl Renderer {
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
         self.depth = depth_view(&self.device, &self.config);
+        self.distance = distance_view(&self.device, &self.config);
+        self.water.resize();
         self.post.resize(&self.device, &self.config);
     }
 
@@ -630,6 +678,7 @@ impl Renderer {
                 );
             }
         }
+        let submerged = in_water(world, eye);
         let camera = [
             vp.x_axis,
             vp.y_axis,
@@ -637,7 +686,7 @@ impl Renderer {
             vp.w_axis,
             eye.offset.extend(time),
             front.extend(self.hdr as u8 as f32),
-            (right * scale * aspect).extend(0.),
+            (right * scale * aspect).extend(f32::from(submerged)),
             (up * scale).extend(0.),
             target.extend(self.radius),
             // Preserve the low bits before converting the 64-bit eye to f32.
@@ -685,29 +734,7 @@ impl Renderer {
         self.queue
             .write_buffer(&self.camera, 0, bytemuck::cast_slice(&uniforms));
         {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("world"),
-                color_attachments: &[Some(RenderPassColorAttachment {
-                    view: &self.post.scene,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: LoadOp::Clear(Color::BLACK),
-                        store: StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                    view: &self.depth,
-                    depth_ops: Some(Operations {
-                        load: LoadOp::Clear(1.),
-                        store: StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            self.solid.bind(&mut pass);
-            pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
+            let mut liquids = Vec::new();
             let mut visible = Vec::new();
             for batch in &mut self.plants {
                 batch.origins.clear();
@@ -728,6 +755,12 @@ impl Renderer {
                         && let Some((distance, offset)) = frustum.visible(batch.bounds, origin)
                     {
                         visible.push((distance, batch, Origin::new(offset, Light::SKY, daylight)));
+                        drawn = true;
+                    }
+                    if let Some(batch) = &chunk.liquid
+                        && let Some((_, offset)) = frustum.visible(batch.bounds, origin)
+                    {
+                        liquids.push((batch, Origin::new(offset, Light::SKY, daylight)));
                         drawn = true;
                     }
                     // A clump can be above the highest solid cell, including
@@ -776,6 +809,7 @@ impl Renderer {
                         .iter()
                         .flat_map(|batch| batch.origins.iter().copied()),
                 )
+                .chain(liquids.iter().map(|(_, origin)| *origin))
                 .collect();
             if offsets.len() as u64 * OFFSET_STRIDE > self.offsets.size() {
                 self.offsets = offset_buffer(&self.device, offsets.len() as u64);
@@ -784,6 +818,55 @@ impl Renderer {
                 self.queue
                     .write_buffer(&self.offsets, 0, bytemuck::cast_slice(&offsets));
             }
+            let wet = submerged || !liquids.is_empty();
+            let world_target = if wet {
+                self.water
+                    .scene(&self.device, &self.config, &self.distance, &self.depth)
+            } else {
+                &self.post.scene
+            };
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("world"),
+                color_attachments: &[
+                    Some(RenderPassColorAttachment {
+                        view: world_target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(Color::BLACK),
+                            store: StoreOp::Store,
+                        },
+                    }),
+                    Some(RenderPassColorAttachment {
+                        view: &self.distance,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(Color::WHITE),
+                            store: if wet {
+                                StoreOp::Store
+                            } else {
+                                StoreOp::Discard
+                            },
+                        },
+                    }),
+                ],
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    depth_ops: Some(Operations {
+                        load: LoadOp::Clear(1.),
+                        store: if wet {
+                            StoreOp::Store
+                        } else {
+                            StoreOp::Discard
+                        },
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            self.solid.bind(&mut pass);
+            pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
             let mut triangles = 0;
             let mut start = visible.len() as u64;
             for (i, (_, batch, _)) in visible.into_iter().enumerate() {
@@ -802,11 +885,22 @@ impl Renderer {
                     start += u64::from(instances);
                 }
             }
-            self.stats = [total, count, triangles];
             // The sky branch ignores the origin, but the pipeline requires a binding.
             pass.set_vertex_buffer(1, self.offsets.slice(..));
             pass.set_vertex_buffer(0, self.sky.slice(..));
             pass.draw(0..3, 0..1);
+            drop(pass);
+            if wet {
+                triangles += self.water.draw(
+                    &mut encoder,
+                    &self.post.scene,
+                    &self.indices,
+                    &self.offsets,
+                    start,
+                    &liquids,
+                );
+            }
+            self.stats = [total, count, triangles];
         }
         self.post
             .draw(&mut encoder, &self.queue, &view, self.bloom, self.exposure);

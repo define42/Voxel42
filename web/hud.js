@@ -1,9 +1,10 @@
 // Reuse the exact texels applied to the world geometry for the inventory.
 const blocks = ["Meadow grass", "Slate", "Cedar", "Amber leaves", "Sun crystal", "Clay brick"];
 const plants = ["Wildflower", "Mushroom", "Berry bush", "Wheat", "Long grass"];
-const names = [...blocks, ...plants];
-const slotKeys = "1234567890-";
-const slotCodes = Array.from(slotKeys, key => key === "-" ? "Minus" : "Digit" + key);
+const names = [...blocks, ...plants, "Water spring"];
+const waterSlot = names.length - 1;
+const slotKeys = "1234567890-=";
+const slotCodes = Array.from(slotKeys, key => key === "-" ? "Minus" : key === "=" ? "Equal" : "Digit" + key);
 const stages = ["Planted", "Sprout", "Growing", "Mature"];
 const firstPlantId = 101;
 
@@ -50,7 +51,7 @@ function icon(tile, block, profile, rise = 0, flipped = false) {
   return canvas;
 }
 
-export function inventory(atlas, sound) {
+export function inventory(atlas, sound, game) {
   const bar = document.querySelector("#slots");
   const material = document.querySelector("#material");
   const facing = document.querySelector("#facing");
@@ -80,6 +81,8 @@ export function inventory(atlas, sound) {
     slot.setAttribute("aria-keyshortcuts", slotKeys[i]);
     if (i < blocks.length) {
       slot.append(icon(tile, i + 1, 0), key);
+    } else if (i === waterSlot) {
+      slot.append(icon(tile, tile.height / 16 - 1, 0), key);
     } else {
       slot.className = "plant";
       const count = document.createElement("b");
@@ -90,7 +93,8 @@ export function inventory(atlas, sound) {
     return slot;
   });
   let active, lastIcon = 0;
-  const planting = () => active >= blocks.length;
+  const special = () => active >= blocks.length;
+  const water = () => active === waterSlot;
   const isSlope = () => shape.selectedIndex !== 0;
   const isShallow = () => isSlope() && rise.selectedIndex !== 0;
   const flipped = () => isShallow() && inverted.checked;
@@ -98,17 +102,20 @@ export function inventory(atlas, sound) {
   const shapeId = () => isSlope() ? shape.selectedIndex + 3 * rise.selectedIndex : 0;
   const orientation = () => 4 * facing.selectedIndex + (isSlope() ? Number(flipped()) * 2 : roll.selectedIndex);
   function updateLabel() {
-    material.textContent = names[active] + (!planting() && !isSlope() && orientation() ? " · " + facing.value + " " + roll.value : "");
-    plantTip.hidden = !planting();
-    build.textContent = planting() ? "Plant" : "Place";
-    cycleShape.hidden = planting();
+    material.textContent = names[active] + (!special() && !isSlope() && orientation() ? " · " + facing.value + " " + roll.value : "");
+    plantTip.hidden = !special() || water();
+    document.getElementById("water-tip").hidden = !water();
+    if (water()) mine.textContent = "Scoop";
+    else if (mine.textContent === "Scoop") mine.textContent = "Break";
+    build.textContent = water() ? "Pour" : special() ? "Plant" : "Place";
+    cycleShape.hidden = special();
     cycleShape.firstElementChild.textContent = shape.value;
-    cycleRise.hidden = planting() || !isSlope();
+    cycleRise.hidden = special() || !isSlope();
     cycleRise.firstElementChild.textContent = ["45°", "Lower", "Upper"][rise.selectedIndex];
-    flipSlope.hidden = planting() || !isShallow();
+    flipSlope.hidden = special() || !isShallow();
     flipSlope.setAttribute("aria-pressed", flipped());
     flipSlope.firstElementChild.textContent = flipped() ? "Flipped" : "Flip";
-    turnSlope.hidden = planting() || !isSlope();
+    turnSlope.hidden = special() || !isSlope();
     turnSlope.firstElementChild.textContent = facing.value;
   }
   function updateShape() {
@@ -119,12 +126,12 @@ export function inventory(atlas, sound) {
         icon(tile, i + 1, shape.selectedIndex, isSlope() ? rise.selectedIndex : 0, flipped())
       ));
     }
-    shape.closest("label").hidden = facing.closest("label").hidden = planting();
-    rise.closest("label").hidden = planting() || !isSlope();
-    inverted.closest("label").hidden = planting() || !isShallow();
+    shape.closest("label").hidden = facing.closest("label").hidden = special();
+    rise.closest("label").hidden = special() || !isSlope();
+    inverted.closest("label").hidden = special() || !isShallow();
     const corner = shape.selectedIndex > 1;
     document.querySelector("#facing-label").textContent = isSlope() ? "Thick end (G)" : "Block facing (G)";
-    roll.closest("label").hidden = planting() || isSlope();
+    roll.closest("label").hidden = special() || isSlope();
     if (isSlope() && facing.selectedIndex >= 4) facing.selectedIndex = 0;
     for (let i = 0; i < 4; i++) {
       facing.options[i].textContent = corner ? directions[2*i+1] : ["North", "East", "South", "West"][i];
@@ -135,7 +142,7 @@ export function inventory(atlas, sound) {
   shape.onchange = rise.onchange = inverted.onchange = updateShape;
   facing.onchange = roll.onchange = updateLabel;
   function cycle(control) {
-    if (planting()) return;
+    if (special()) return;
     const count = control === facing && isSlope() ? 4 : control.length;
     control.selectedIndex = (control.selectedIndex + 1) % count;
     if (control === shape || control === rise) updateShape();
@@ -144,7 +151,7 @@ export function inventory(atlas, sound) {
   }
   cycleShape.onclick = () => cycle(shape);
   cycleRise.onclick = () => {
-    if (planting()) return;
+    if (special()) return;
     if (!isSlope()) {
       shape.selectedIndex = 1;
       rise.selectedIndex = 0;
@@ -153,7 +160,7 @@ export function inventory(atlas, sound) {
   };
   turnSlope.onclick = () => cycle(facing);
   flipSlope.onclick = () => {
-    if (planting()) return;
+    if (special()) return;
     inverted.checked = !inverted.checked;
     updateShape();
     sound.play("select");
@@ -163,6 +170,7 @@ export function inventory(atlas, sound) {
     if (active === next) return;
     if (active !== undefined) sound.play("select");
     active = next;
+    game.set_water_tool(water());
     updateShape();
     buttons.forEach((b, i) => b.setAttribute("aria-pressed", i === active));
   }
@@ -173,16 +181,18 @@ export function inventory(atlas, sound) {
       // Some layouts put a minus sign on a digit key. Keep the number row intact.
       const index = slotCodes.indexOf(event.code);
       if (index >= 0) select(index);
+      else if (event.key === "=") select(waterSlot);
       else if (event.key === "-") select(slotKeys.indexOf("-"));
     },
     isPlant(id) { return plants[id - firstPlantId] !== undefined; },
     get active() { return active; },
-    get orientation() { return planting() ? 0 : orientation(); },
-    get shape() { return planting() ? 0 : shapeId(); },
+    get water() { return water(); },
+    get orientation() { return special() ? 0 : orientation(); },
+    get shape() { return special() ? 0 : shapeId(); },
     target(id, stage) {
-      const name = plants[id - firstPlantId];
+      const name = water() ? null : plants[id - firstPlantId];
       const ready = name && stage === 3;
-      mine.textContent = ready ? "Harvest" : name ? "Remove" : "Break";
+      mine.textContent = water() ? "Scoop" : ready ? "Harvest" : name ? "Remove" : "Break";
       plantTarget.hidden = !name;
       if (!name) return;
       plantTarget.querySelector("span").textContent = name;
@@ -256,7 +266,9 @@ export function monitor(game, radius) {
         const [id, state, orientation, shape, roughness, metallic] = target;
         inspection.push("ID " + id + " · State " + state + " · Orientation " + orientation);
         const plant = plants[id - firstPlantId];
-        if (plant) {
+        if (id === 106) {
+          inspection.push(state === 0 ? "Still water" : "Water spring");
+        } else if (plant) {
           inspection.push(plant + " · " + stages[state] + " · " + (state + 1) + "/4");
         } else if (shape) {
           const profile = (shape-1) % 3 + 1;
@@ -279,7 +291,7 @@ export function monitor(game, radius) {
         "View " + radius.value + " · " + visible + "/" + chunks + " chunks · " + pending + " queued",
         triangles.toLocaleString() + " triangles",
         "Skylight " + sky + " · RGB " + [red, green, blue].join(" "),
-        game.lighting_info(),
+        game.lighting_info() + ["", " · In water", " · Submerged"][game.water_level()],
         ...inspection,
         xyz.join().length > 30 ? xyz.map((v,i) => "XYZ"[i] + "  " + v).join("\n") : "XYZ  " + xyz.join("  "),
       ].join("\n");

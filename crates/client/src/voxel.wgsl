@@ -22,7 +22,7 @@ struct Material {
     surface: vec4f,  // perceptual roughness, metallic, dielectric F0, relief
     emission: vec4f, // RGB emission and roughness variation
 }
-@group(0) @binding(3) var<uniform> materials: array<Material, 31>;
+@group(0) @binding(3) var<uniform> materials: array<Material, 32>;
 @group(0) @binding(4) var surface_atlas: texture_2d<f32>;
 @group(0) @binding(5) var shadow_map: texture_depth_2d;
 @group(0) @binding(6) var shadow_filter: sampler_comparison;
@@ -522,8 +522,15 @@ fn shade(m: Material, s: Surface, light: vec3f, exposure: vec2f,
     return max(result, vec3f(0.));
 }
 
+// WebGL cannot load a hardware depth texture with WGSL textureLoad.
+// Record distance in 1/128-block units, leaving HDR alpha free for RGBM.
+struct OpaquePixel {
+    @location(0) color: vec4f,
+    @location(1) distance_bytes: vec2f,
+}
+
 @fragment
-fn fragment(in: VertexOut) -> @location(0) vec4f {
+fn fragment(in: VertexOut) -> OpaquePixel {
     let sun = camera.sun.xyz;
     let ray = normalize(in.ray);
     let dist = length(in.ray);
@@ -604,6 +611,12 @@ fn fragment(in: VertexOut) -> @location(0) vec4f {
         let edge = smoothstep(0.70,0.98,length(in.ray.xz) / camera.selected.w);
         if edge > 0. { color = mix(color,mix(haze,sky(ray),daylight),edge); }
     }
+    let distance = select(min(65535.,round(dist*128.)),65535.,in.tile.y == -1.);
+    let high = floor(distance/256.);
+    return OpaquePixel(encode_scene(color),vec2f(distance-high*256.,high)/255.);
+}
+
+fn encode_scene(color: vec3f) -> vec4f {
     // A shared multiplier retains values above 1 on WebGL implementations
     // without half-float color attachments. The post pass decodes per texel.
     if camera.front.w < 0.5 {

@@ -77,7 +77,7 @@ async function boot() {
     game = await create(true);
   }
   document.body.dataset.backend = game.backend();
-  const bar = inventory(atlas(), sound);
+  const bar = inventory(atlas(), sound, game);
   // A mouse click should return Space to the game. Keep focus for keyboard users.
   el("hud").addEventListener("click", event => {
     if (event.detail > 0) event.target.closest("button")?.blur();
@@ -104,7 +104,7 @@ async function boot() {
   }
   let disconnected = false;
   function edited(value) {
-    sound.play(value === 0 ? "break" : "place");
+    sound.play((value & 65535) === 106 || (value === 0 && bar.water) ? "splash" : value === 0 ? "break" : "place");
     el("message").textContent = "";
   }
   const room = session?.attach(game, {
@@ -123,8 +123,9 @@ async function boot() {
   if (disconnected) return;
   function edit(place) {
     if (disconnected) return;
-    const slot = place ? bar.active : -1;
+    const slot = place ? bar.active : bar.water ? -2 : -1;
     const point = game.propose(slot, 0, bar.orientation, bar.shape);
+    if (!point && bar.water) return notify(place ? "Pour onto a nearby surface" : "Aim at still water or a spring");
     if (!point) return notify(slot >= 6 ? "Plant on clear, level grass or soil" : "Aim at a nearby block");
     const [x, y, z, value] = point;
     const cell = [x, y, z, Number(value)];
@@ -208,9 +209,11 @@ async function boot() {
 
   const keys = new Set();
   let drag, stick, horizontal = 0, vertical = 0, jump = false;
+  let touchRise = false, touchDive = false;
   const locked = () => document.pointerLockElement === canvas;
   function resetInput() {
     keys.clear();
+    touchRise = touchDive = false;
     jump = false;
     drag = stick = null;
     horizontal = vertical = 0;
@@ -322,7 +325,16 @@ async function boot() {
     }
   };
   canvas.onpointercancel = () => drag = null;
-  el("jump").onpointerdown = () => jump = true;
+  el("jump").onpointerdown = event => {
+    event.currentTarget.setPointerCapture(event.pointerId);
+    touchRise = jump = true;
+  };
+  el("jump").onlostpointercapture = () => touchRise = false;
+  el("dive").onpointerdown = event => {
+    event.currentTarget.setPointerCapture(event.pointerId);
+    touchDive = true;
+  };
+  el("dive").onlostpointercapture = () => touchDive = false;
   el("mine").onclick = () => edit(false);
   el("build").onclick = () => edit(true);
   const joystick = el("stick");
@@ -347,7 +359,7 @@ async function boot() {
   };
 
   let last = performance.now(), lastStep = 0, grounded = false;
-  let growthClock = last, plant = 0;
+  let growthClock = last, plant = 0, wet = 0, waterTool = false;
   const axis = (plus, minus) => Number(keys.has(plus)) - Number(keys.has(minus));
   function frame(now) {
     if (disconnected) return;
@@ -366,15 +378,24 @@ async function boot() {
       const strafe = axis("KeyD","KeyA") + horizontal;
       const sprint = keys.has("ShiftLeft") || keys.has("ShiftRight");
       game.look(axis("ArrowRight","ArrowLeft") * dt * 2.2, axis("ArrowDown","ArrowUp") * dt * 1.8);
-      if (jump && grounded) sound.play("jump");
+      if (jump && grounded && !wet) sound.play("jump");
+      game.swim(touchRise || keys.has("Space"), touchDive || keys.has("KeyC"));
       grounded = game.frame(elapsed, forward, strafe, jump, sprint);
       jump = false;
-      if (grounded && (forward || strafe) && now - lastStep > (sprint ? 230 : 350)) {
+      const level = game.water_level();
+      if (wet !== level) {
+        if (!wet || !level) sound.play("splash");
+        wet = level;
+        el("dive").hidden = !wet;
+        el("jump").setAttribute("aria-label", wet ? "Swim up" : "Jump");
+      }
+      if (!wet && grounded && (forward || strafe) && now - lastStep > (sprint ? 230 : 350)) {
         sound.play("step");
         lastStep = now;
       }
       const target = game.target_plant();
-      if (plant !== target) {
+      if (plant !== target || waterTool !== bar.water) {
+        waterTool = bar.water;
         plant = target;
         bar.target(plant & 0xffff, (plant >>> 16) & 31);
       }

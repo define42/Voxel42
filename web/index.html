@@ -41,19 +41,21 @@
     <div id="inventory">
       <div id="choice" aria-live="polite">
         <span id="material"></span>
+        <span id="water-tip" hidden>Pour <kbd>E</kbd> · Scoop <kbd>Q</kbd></span>
         <span id="plant-tip" hidden>Plant on flat grass or soil <kbd>E</kbd></span>
         <button id="cycle-shape" title="Change block shape (B)"><span>Cube</span><kbd>B</kbd></button>
         <button id="cycle-rise" title="Cycle through 45°, lower and upper 26.6° pieces (V)" hidden><span></span><kbd>V</kbd></button>
         <button id="turn-slope" title="Rotate slope (G)" hidden><span></span><kbd>G</kbd></button>
         <button id="flip-slope" title="Flip shallow slope vertically (T)" aria-pressed="false" hidden><span>Flip</span><kbd>T</kbd></button>
       </div>
-      <div id="slots" role="group" aria-label="Blocks and plants"></div>
+      <div id="slots" role="group" aria-label="Blocks, plants and water"></div>
     </div>
     <button id="help">Controls <kbd>H</kbd></button>
     <div id="hint"><svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4"/></svg><span>Click to look around</span></div>
     <div id="touch">
       <div id="stick" aria-label="Movement joystick"><i></i></div>
       <button id="jump" aria-label="Jump">↑</button>
+      <button id="dive" aria-label="Dive" hidden>↓</button>
       <button id="mine">Break</button>
       <button id="build">Place</button>
     </div>
@@ -126,12 +128,15 @@
         <dt>Move</dt><dd>W A S D</dd>
         <dt>Look around</dt><dd>Mouse / Arrow keys</dd>
         <dt>Jump</dt><dd>Space</dd>
+        <dt>Swim up / Dive</dt><dd>Hold Space / C</dd>
         <dt>Sprint</dt><dd>Hold Shift</dd>
         <dt>Break or harvest</dt><dd>Left click / Q</dd>
         <dt>Place or plant</dt><dd>Right click / E</dd>
         <dt>Choose block</dt><dd>1 – 6</dd>
         <dt>Choose plant</dt><dd>7, 8, 9, 0</dd>
         <dt>Long grass</dt><dd>− (minus)</dd>
+        <dt>Water spring</dt><dd>= (equals)</dd>
+        <dt>Pour / Scoop</dt><dd>E / Q</dd>
         <dt>Cycle toolbar</dt><dd>Scroll</dd>
         <dt>Change shape</dt><dd>B</dd>
         <dt>45° / Lower / Upper</dt><dd>V</dd>
@@ -143,7 +148,8 @@
         <dt>Performance stats</dt><dd>F3</dd>
       </dl>
       <p>Click the world or drag to look around. Aim at a nearby block to edit it. For a gentle slope, place a lower piece followed by an upper piece facing the same way.</p>
-      <p id="touch-guide">Use the left stick to walk and swipe to look. Tap a material and choose a shape above the toolbar. Tap 45° to cycle through lower and upper pieces, then tap Flip to build an underside. Aim and tap Place or Break.</p>
+      <p id="touch-guide">Use the left stick to move and swipe to look. In water, hold ↑ to rise and ↓ to dive. Tap a material and choose a shape above the toolbar. Tap 45° to cycle through lower and upper pieces, then tap Flip to build an underside. Aim and tap Place or Break.</p>
+      <p>Choose the water spring to pour onto a surface or scoop a source. Removing the spring drains its flow. With other tools you can build and mine through the water.</p>
       <p>Plant wildflowers, mushrooms, berry bushes, wheat or long grass on flat grass or soil. Seeds are unlimited. Plants grow one stage every 15 seconds and mature in 45 seconds. Aim at a mature plant and choose Harvest. Each clump of long grass can be cut separately, leaving the ground intact. The toolbar counts your harvests this session.</p>
       <button id="done">Back to game</button>
     </section>

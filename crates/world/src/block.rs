@@ -80,6 +80,10 @@ impl Block {
     pub const BUSH: Self = Self(103);
     pub const CROP: Self = Self(104);
     pub const LONG_GRASS: Self = Self(105);
+    // Standing water is generated. Players place springs, and the world
+    // computes the remaining states as distance from the closest spring.
+    pub const WATER: Self = Self(106);
+    pub const SPRING: Self = Self(Self::WATER.0 | (1 << Self::STATE_SHIFT));
     pub const PLANTS: [Self; 5] = [
         Self::FLOWER,
         Self::MUSHROOM,
@@ -91,8 +95,8 @@ impl Block {
     // Each shape has a fixed range of ten material IDs. Air is always zero.
     const MATERIALS: u16 = 10;
     pub const MATERIAL_COUNT: usize = Self::MATERIALS as usize + 1;
-    pub const COUNT: usize = Self::MATERIALS as usize * Shape::ALL.len() + 1 + Self::PLANTS.len();
-    pub const PALETTE: [Self; 11] = [
+    pub const COUNT: usize = Self::WATER.id() as usize + 1;
+    pub const PALETTE: [Self; 12] = [
         Self::GRASS,
         Self::STONE,
         Self::WOOD,
@@ -104,6 +108,7 @@ impl Block {
         Self::BUSH,
         Self::CROP,
         Self::LONG_GRASS,
+        Self::SPRING,
     ];
 
     const STATE_SHIFT: u32 = 16;
@@ -114,6 +119,7 @@ impl Block {
         if state > Self::FIELD_MASK as u8
             || orientation >= 24
             || (Self(id as u32).is_plant() && (state > 3 || orientation != 0))
+            || (id == Self::WATER.id() && (state > super::water::LAST_STATE || orientation != 0))
             || (id == 0 && (state != 0 || orientation != 0))
         {
             return None;
@@ -170,6 +176,9 @@ impl Block {
     }
 
     pub fn is_editable(self) -> bool {
+        if self.is_water() {
+            return self == Self::SPRING;
+        }
         if self.is_plant() {
             return self.state() == 0;
         }
@@ -189,7 +198,8 @@ impl Block {
     }
 
     pub const fn with_shape(self, shape: Shape) -> Option<Self> {
-        if self.is_air() || !self.is_known() || (self.is_plant() && !matches!(shape, Shape::Cube)) {
+        if self.is_air() || !self.is_known() || (!self.is_solid() && !matches!(shape, Shape::Cube))
+        {
             return None;
         }
         let id = self.material().id() + shape as u16 * Self::MATERIALS;
@@ -404,7 +414,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(ids.len() + 1 + Block::PLANTS.len(), Block::COUNT);
+        assert_eq!(ids.len() + 1 + Block::PLANTS.len() + 1, Block::COUNT);
     }
 
     #[test]

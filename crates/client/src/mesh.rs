@@ -12,6 +12,7 @@ mod occlusion;
 mod plant;
 mod slope;
 pub mod view;
+mod water;
 
 // Side intersections can fall at half, quarter or third tile coordinates.
 const UV_SCALE: i8 = 12;
@@ -26,7 +27,7 @@ pub struct Vertex {
     position: [f32; 3],
     // UV in twelfths in the low nibbles, sky and direct sun visibility
     // in the high nibbles. Then face + 4 * mapping and atlas row.
-    // Negative rows are sky (-1) and explorer fabric (-3).
+    // Negative rows are sky (-1) and explorer fabric (-3), and water (-4).
     material: [i8; 4],
     // RGB lighting. Last byte holds XYZ high corner bits (0..2), downward
     // face (bit 3), and clipped side edges (bits 4..7).
@@ -185,12 +186,17 @@ pub fn build_chunk(
     world: &World,
     key: I64Vec3,
     lights: &LightMap,
-) -> (Vec<Vertex>, Vec<foliage::Plant>) {
+) -> (Vec<Vertex>, Vec<foliage::Plant>, Vec<Vertex>) {
+    let mut water = Vec::new();
     let mut vertices = Vec::new();
     let mut plants = Vec::new();
     let neighbors = Neighbors::new(world, key);
     for (p, block) in world.blocks(key) {
         let local = (p - key * SIDE).as_ivec3();
+        if block.is_water() {
+            neighbors.liquid(&mut water, lights, local, block);
+            continue;
+        }
         if block.is_plant() {
             plants.push(foliage::Plant::new(local, block));
             continue;
@@ -217,7 +223,7 @@ pub fn build_chunk(
             // A plant occupies the cell but cannot clip another mesh or
             // seal the ground below it. Keep the actual cell for contact shading.
             let occupant = neighbors.get(outer);
-            let neighbor = if occupant.is_plant() {
+            let neighbor = if !occupant.is_solid() {
                 Block::AIR
             } else {
                 occupant
@@ -311,7 +317,7 @@ pub fn build_chunk(
             side.emit(&mut vertices, quad, slope && material == Block::GRASS);
         }
     }
-    (vertices, plants)
+    (vertices, plants, water)
 }
 
 #[cfg(test)]
@@ -331,7 +337,7 @@ mod tests {
 
     fn lit_turf(world: &World, key: I64Vec3) -> [Vertex; 4] {
         let lights = LightMap::build(world, key);
-        let (vertices, _) = build_chunk(world, key, &lights);
+        let (vertices, _, _) = build_chunk(world, key, &lights);
         let mut quad = *vertices
             .as_chunks::<4>()
             .0
@@ -408,7 +414,7 @@ mod tests {
         for roll in [0, 2] {
             let crystal = Block::new(kind.id(), 0, roll).unwrap();
             world.set(I64Vec3::ZERO, crystal);
-            let (vertices, _) = build_chunk(&world, I64Vec3::ZERO, &dark);
+            let (vertices, _, _) = build_chunk(&world, I64Vec3::ZERO, &dark);
             let glow = &vertices[0].light[..3];
             assert!(glow.iter().all(|&channel| channel > 200));
             let bright = build(&world, I64Vec3::ZERO);
@@ -481,7 +487,7 @@ mod tests {
             assert_eq!(new.grain, if new.face() == 0 { [340, 0] } else { [0; 2] });
         }
         let lights = LightMap::build(&world, I64Vec3::Y);
-        let (solid, plants) = build_chunk(&world, I64Vec3::Y, &lights);
+        let (solid, plants, _) = build_chunk(&world, I64Vec3::Y, &lights);
         assert!(solid.is_empty());
         assert_eq!(plants.len(), 1);
         assert_eq!(plants[0].offset(), vec3(3., 0., 5.));

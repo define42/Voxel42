@@ -48,6 +48,8 @@ A third browser places and removes a 45° ramp, both 45° corners, and lower and
 
 The test checks the time in **F3** on two clients after a server restart. One simulates a 60-second delay while loading WebAssembly. Both browsers must account for the delay and then agree on the next server sample while idle. The time selector stays locked in multiplayer.
 
+Two players also test water across a chunk boundary. One pours a spring from the toolbar, both verify the same flow, then a server restart reloads the spring and its stream from SQLite. Scooping the source must drain the water for both players.
+
 The local test also keeps a multiplayer tab open across two deployments on the same address. It changes only the contents of `wire.js`, keeping its size and timestamp identical. With Chromium's cache enabled, a normal reload must load the changed module, fetch all client code from the same build and rejoin the world.
 
 The browser test above uses local HTTP and WS. To exercise HTTPS and WSS, run the server with the [certificate settings](hosting.md#configuration) and a disposable database.
@@ -114,7 +116,7 @@ With HDR and the low northern sun preset, the mean of the three color channels o
 
 The [shader](../crates/client/src/voxel.wgsl) reconstructs each triangle's normal from camera-relative position derivatives. Gradients in the same coordinates as the pigment perturb that normal and fade as the projected detail gets smaller. This keeps rotated grain and clipped faces aligned. The shader combines the existing diffuse light with GGX highlights, Smith visibility, Schlick Fresnel and a sky approximation in linear color space. Sky and direct sun visibility occupy the upper four bits of the two existing UV bytes. The vertex shader blends day and night colors without a second terrain pass.
 
-The [registry](../crates/client/src/pbr.rs) uploads two four-component vectors per atlas row (992 bytes total). An additional 48×176 RGBA8 texture stores height gradients and roughness offsets for tiled materials (33 KiB). Both are generated locally. Rust tests check the shader's table layout, block and plant lookups, clipped UVs, visibility, emission and texture data.
+The [registry](../crates/client/src/pbr.rs) uploads two four-component vectors per atlas row (1,024 bytes total). An additional 48×176 RGBA8 texture stores height gradients and roughness offsets for tiled materials (33 KiB). Both are generated locally. Rust tests check the shader's table layout, block and plant lookups, clipped UVs, visibility, emission and texture data.
 
 ## Sunlight and shadows
 
@@ -155,6 +157,24 @@ The [reflection field](../crates/client/src/reflections.rs) packs a 32³ neighbo
 
 The [ambient occlusion tests](../crates/client/src/mesh/occlusion.rs) compare contact shading from cubes, slopes and inverted pieces. They check shared vertices across a chunk boundary at 2⁶⁰ and ensure that one dark corner does not streak across a flat face. The mesh still samples a one-cell margin.
 
+## Water and swimming
+
+With `make run` running and Playwright installed, run the [water test](../tools/water.mjs) on each graphics path.
+
+```sh
+node tools/water.mjs http://localhost:8080
+node tools/water.mjs http://localhost:8080 --webgpu
+node tools/water.mjs http://localhost:8080 --rgbm
+```
+
+The test takes the player into the river, dives and resurfaces. It checks the underwater tint and looks for sky leaking through distant water. It then builds a striped pool, pours a spring, checks movement of refracted stripe edges, targets the submerged bed and scoops the spring. All 70 affected cells must drain. The sampled dry region returned exactly on all three paths in Chromium with SwiftShader. With the water moving, 1,793 pixels crossed the test's threshold for a change at a stripe edge.
+
+A final check replaces the striped bed with sand, fills the pool with still water and positions a sun crystal above it at midnight. With the camera and lamp fixed, enabling block reflections raised the mean green channel of the sampled patch from 131 to 137 on all three paths. Screenshots go to `dist/water/`.
+
+The [water renderer](../crates/client/src/renderer/water.wgsl) reads the opaque scene and a two-byte per-pixel distance map with 1/128-block precision. The nearest water surface uses that distance to estimate water depth, distort the view of the bed and reject foreground objects at the shoreline. A second scene color target is allocated on demand. The water pass is skipped when no water is visible and the camera is dry.
+
+Run `make test` for the [flow rules](../crates/world/src/water.rs), swimming, ramp exits, mesh seams, server validation and transaction rollback. The [browser bridge test](#browser-bridge-test) covers multiplayer persistence and drainage.
+
 ## Rendering benchmark
 
 Run `make run`, then use a second terminal.
@@ -164,7 +184,7 @@ node tools/benchmark.mjs http://localhost:8080
 node tools/benchmark.mjs http://localhost:8080 --distance=4 --no-bloom --no-shadows --no-reflections
 ```
 
-The benchmark uses a stationary camera at the seed 42 spawn with terrain generator 4. For each radius it waits until the mesh queue is empty, skips six warmup frames and samples 40 animation frame intervals. The table shows a run with HDR16F, bloom, the day and night cycle, block reflections and cascaded shadows on headless Chromium 161 with WebGL 2 and ANGLE SwiftShader at 800×450 and device pixel ratio 1. This measures browser frame intervals on a software renderer. Results on physical GPUs will differ.
+The benchmark uses a stationary camera at the seed 42 spawn. The reference table below records milestone 7.6 with terrain generator 4, before water. For each radius it waits until the mesh queue is empty, skips six warmup frames and samples 40 animation frame intervals. The table shows a run with HDR16F, bloom, the day and night cycle, block reflections and cascaded shadows on headless Chromium 161 with WebGL 2 and ANGLE SwiftShader at 800×450 and device pixel ratio 1. This measures browser frame intervals on a software renderer. Results on physical GPUs will differ.
 
 | Radius in chunks | Median frame | 95th percentile | Visible / resident meshes | Submitted triangles |
 | --- | ---: | ---: | ---: | ---: |
@@ -189,3 +209,5 @@ The client builds one shared template per species, growth stage and level of det
 The targeting and collision rules use the same world data at every distance. The Rust suite checks all 60 combinations of species, stage and detail level, including selection bounds and transitions at both distances.
 
 For interactive testing, use **F3** and change the radius in the game menu. The overlay displays a rolling mean frame time, so it can differ from the median in the table.
+
+For **7.8 with terrain generator 5**, a separate radius 4 run with the same settings on Chromium 161 and SwiftShader measured **300.0 ms median** and **550.0 ms at the 95th percentile**. It drew 42 of 136 resident meshes and 51,626 triangles, including the river. Both terrain and rendering changed since 7.6. A single software run cannot isolate the cost of the water pass or predict performance on a hardware GPU.
