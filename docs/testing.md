@@ -112,7 +112,7 @@ node tools/pbr.mjs http://localhost:8080 --webgpu
 
 The test builds a [sunlit terrace](pbr.png) and observes the same tile from two directions at equal distance and elevation. One camera looks into the sun's reflection. The other looks across the path. Switching between slate, grass and sun crystal isolates the material response from the warm horizon haze. The test requires slate to brighten more than grass and the crystal to retain a highlight. Captures go to `dist/pbr-art/`.
 
-With HDR and the low northern sun preset, the mean of the three color channels on the slate patch increased by 43 on a 0–255 scale on both backends. Grass increased by 18. The earlier 7.2 reference results were 50 and 15 respectively.
+With volumetric lighting, HDR and the low northern sun preset, the mean of the three color channels on the slate patch increased by 45 on a 0–255 scale on both backends. Grass increased by 27 and crystal by 31. The 7.2 reference results for slate and grass were 50 and 15 respectively.
 
 The [shader](../crates/client/src/voxel.wgsl) reconstructs each triangle's normal from camera-relative position derivatives. Gradients in the same coordinates as the pigment perturb that normal and fade as the projected detail gets smaller. This keeps rotated grain and clipped faces aligned. The shader combines the existing diffuse light with GGX highlights, Smith visibility, Schlick Fresnel and a sky approximation in linear color space. Sky and direct sun visibility occupy the upper four bits of the two existing UV bytes. The vertex shader blends day and night colors without a second terrain pass.
 
@@ -130,7 +130,7 @@ node tools/sunlight.mjs http://localhost:8080 --rgbm
 
 The test renders the [sun garden](sun-garden.png) with fixed sunlight and compares pixels under a crystal with bloom enabled and disabled. It halves exposure and resizes to 961×561, then moves the sun from east to west over three pillars. Each pillar casts a shadow in a different cascade. Disabling shadows and removing the pillars must both restore the lit ground. The test saves its captures in `dist/sunlight/`.
 
-In Chromium with SwiftShader, bloom raised the mean RGB value on the post from 80 to 86 in half-float mode and to 85 in RGBM. Halving exposure reduced the path from 165 to 121. The three pairs of ground samples darkened by 25–48 points under cast shadows. Removing the pillars restored all six samples to their unshadowed values.
+In Chromium with SwiftShader, bloom raised the mean RGB value on the post from 87 to 93 in half-float mode and to 92 in RGBM. Halving exposure reduced the path from 167 to 123. Cast shadows darkened the ground across all three ranges. Removing the pillars brought all six samples within two points of their readings with shadows off.
 
 The [post-processing passes](../crates/client/src/renderer/post.wgsl) extract highlights from linear scene color and combine glow at ¼, ⅛, ¹⁄₁₆ and ¹⁄₃₂ resolution. The final pass applies exposure, rolls highlights toward white and encodes the output for the canvas. The default scene format is RGBA16Float. The RGBM fallback stores radiance up to 16 using an 8-bit multiplier in alpha and decodes each pixel before filtering. The HUD stays outside these passes.
 
@@ -149,13 +149,31 @@ node tools/reflections.mjs http://localhost:8080
 node tools/reflections.mjs http://localhost:8080 --webgpu
 ```
 
-The [daylight test](../tools/daylight.mjs) samples a crystal-lined deck at sunrise, noon, sunset and midnight. In Chromium with SwiftShader on both backends, the mean sky brightness fell from 177 at noon to 36 at midnight on a 0–255 scale. The floor fell from 174 to 74 while the lamp stayed bright at 195 and 193. Mining the lamp at midnight reduced a nearby patch from 68 to 48.
+The [daylight test](../tools/daylight.mjs) samples a crystal-lined deck at sunrise, noon, sunset and midnight. On Chromium with SwiftShader on both backends, the mean sky brightness fell from 174 at noon to 44 at midnight on a 0–255 scale. The floor fell from 175 to 74 while the lamp stayed bright at 195 and 193. Mining the lamp at midnight reduced a nearby patch from 68 to 49.
 
-The [reflection test](../tools/reflections.mjs) aims the camera down so the lamp is outside the frame. It compares the same patch with block reflections on and off, holding emitted light constant. Moving the lamp must move its reflection, leaving and revisiting must restore it and removing the lamp must clear it. On both backends the mean of green and blue increased by 18 on the left and 19 on the right, with zero difference after removal. Screenshots go to `dist/daylight/` and `dist/reflections/`.
+The [reflection test](../tools/reflections.mjs) aims the camera down so the lamp is outside the frame. It compares the same patch with block reflections on and off, holding emitted light constant. Moving the lamp must move its reflection, leaving and revisiting must restore it and removing the lamp must clear it. On both backends the mean of green and blue increased by 18–19 points in the lit patch, with zero difference after removal. Screenshots go to `dist/daylight/` and `dist/reflections/`.
 
 The [reflection field](../crates/client/src/reflections.rs) packs a 32³ neighborhood into a 32×1,024 RGBA8 texture (128 KiB). It follows the camera in four-block steps. Edits and nearby column changes invalidate it. The world shader walks cell boundaries for one bounce, tests the folded heights of partially filled cells, and shades hits from the texture atlas and local light levels. The effect fades as the reflective surface moves from 9 to 12 blocks away or the traced ray travels from 7 to 10 blocks. This approximation omits plant and avatar geometry and fine procedural detail on reflected surfaces.
 
 The [ambient occlusion tests](../crates/client/src/mesh/occlusion.rs) compare contact shading from cubes, slopes and inverted pieces. They check shared vertices across a chunk boundary at 2⁶⁰ and ensure that one dark corner does not streak across a flat face. The mesh still samples a one-cell margin.
+
+## Atmosphere and volumetric light
+
+Start `make run` with the [browser test dependencies](#browser-bridge-test) installed. Run the [atmosphere test](../tools/atmosphere.mjs) on WebGL 2, WebGPU and WebGL 2 with packed HDR.
+
+```sh
+node tools/atmosphere.mjs http://localhost:8080
+node tools/atmosphere.mjs http://localhost:8080 --webgpu
+node tools/atmosphere.mjs http://localhost:8080 --rgbm
+```
+
+The [sky shader](../crates/client/src/renderer/sky.wgsl) approximates wavelength-dependent Rayleigh scattering and forward scattering by aerosols. Clouds are a procedural layer with a shaded underside. The client wraps integer camera coordinates before converting to floating point. The wind moves the cloud pattern by one 1,024-block tile per day. Smaller features drift at different speeds. [Clock tests](../crates/client/src/sun.rs) check continuity across the day boundary, late joins, previews and movement near the 64-bit coordinate limits.
+
+The [light pass](../crates/client/src/renderer/air.wgsl) samples the shadow atlas along each viewing ray. A 256×144 RGBA8 texture (144 KiB) stores average light in four intervals ending at 4, 10, 19 and 32 blocks. Each interval uses eight samples. The shader weights the averages by the length of each interval in front of the visible surface. This approximation can soften thin shadows near an interval boundary. The [renderer](../crates/client/src/renderer/air.rs) reuses the result while the view, light and shadow casters stay fixed. It skips the pass underwater, in complete shelter and when volumetric light or shadows are disabled.
+
+The test compares dawn, midday and midnight, checks cloud drift with a fixed sun and moves the camera to check parallax. It then moves an opening above two shaded wall patches, with reflections and bloom off. Each patch should brighten only when sunlight passes through the air in front of it. A screen half a block away must hide the beam, a sealed room must stay dark and a deck 256 blocks higher must show less haze. Screenshots go to `dist/atmosphere/tests/`.
+
+On Chromium 161 with SwiftShader, the right-hand patch's mean red value rose from 127 to 151 out of 255 on all three paths. Raising the deck reduced the gain from 24 to 8. Closing the room left both samples within one point of their values with volumetric lighting disabled. In a separate view with the sun fixed at noon, over 50,800 of 154,560 sampled sky pixels changed by more than eight red levels in 3.2 seconds.
 
 ## Water and swimming
 
@@ -167,9 +185,9 @@ node tools/water.mjs http://localhost:8080 --webgpu
 node tools/water.mjs http://localhost:8080 --rgbm
 ```
 
-The test takes the player into the river, dives and resurfaces. It checks the underwater tint and looks for sky leaking through distant water. It then builds a striped pool, pours a spring, checks movement of refracted stripe edges, targets the submerged bed and scoops the spring. All 70 affected cells must drain. The sampled dry region returned exactly on all three paths in Chromium with SwiftShader. With the water moving, 1,793 pixels crossed the test's threshold for a change at a stripe edge.
+The test takes the player into the river, dives and resurfaces. It checks the underwater tint and looks for sky leaking through distant water. It then builds a striped pool, pours a spring, checks movement of refracted stripe edges, targets the submerged bed and scoops the spring. All 70 affected cells must drain. The sampled dry region returned exactly on all three paths in Chromium with SwiftShader. With the water moving, 1,797 pixels crossed the test's threshold for a change at a stripe edge.
 
-A final check replaces the striped bed with sand, fills the pool with still water and positions a sun crystal above it at midnight. With the camera and lamp fixed, enabling block reflections raised the mean green channel of the sampled patch from 131 to 137 on all three paths. Screenshots go to `dist/water/`.
+A final check replaces the striped bed with sand, fills the pool with still water and positions a sun crystal above it at midnight. With the camera and lamp fixed, enabling block reflections raised the mean green channel of the sampled patch from 131 to 136 on all three paths. Screenshots go to `dist/water/`.
 
 The [water renderer](../crates/client/src/renderer/water.wgsl) reads the opaque scene and a two-byte per-pixel distance map with 1/128-block precision. The nearest water surface uses that distance to estimate water depth, distort the view of the bed and reject foreground objects at the shoreline. A second scene color target is allocated on demand. The water pass is skipped when no water is visible and the camera is dry.
 
@@ -181,6 +199,7 @@ Run `make run`, then use a second terminal.
 
 ```sh
 node tools/benchmark.mjs http://localhost:8080
+node tools/benchmark.mjs http://localhost:8080 --distance=4 --no-volumetrics
 node tools/benchmark.mjs http://localhost:8080 --distance=4 --no-bloom --no-shadows --no-reflections
 ```
 
@@ -193,6 +212,17 @@ The benchmark uses a stationary camera at the seed 42 spawn. The reference table
 | 8 | 416.6 ms | 633.3 ms | 140 / 510 | 159,800 |
 
 At radius 4, the 7.4 reference run measured 183.3 ms median, compared with 250.0 ms for 7.6. This comparison includes the new sun direction and terrain shading as well as reflections. A separate 7.6 run with bloom, block reflections and cascaded shadows disabled measured 233.3 ms median and 233.4 ms at the 95th percentile. Triangle counts cover the main world pass and exclude the shadow atlas and full-screen passes.
+
+For **7.8 with terrain generator 5**, a separate radius 4 run with the same settings on Chromium 161 and SwiftShader measured **300.0 ms median** and **550.0 ms at the 95th percentile**. It drew 42 of 136 resident meshes and 51,626 triangles, including the river. Both terrain and rendering changed since 7.6. A single software run cannot isolate the cost of the water pass or predict performance on a hardware GPU.
+
+With **water and atmosphere enabled**, two separate runs at radius 4 used the same 800×450 view and Chromium 161 with WebGL 2 and ANGLE SwiftShader. Each drew 42 of 136 resident meshes and 51,626 triangles. Use `--distance=4` for both runs and add `--no-volumetrics` for the second.
+
+| Volumetric light | Median frame | 95th percentile |
+| --- | ---: | ---: |
+| On | 350.0 ms | 683.3 ms |
+| Off | 333.3 ms | 350.1 ms |
+
+The sun continued moving during each run. These are single 40-frame samples on a software renderer. The slowest frames varied substantially, so measure on the intended GPU before choosing settings for a device.
 
 The rasterizer skips back faces on solid terrain and explorers. Both sides of plant leaves and cutouts remain visible.
 
@@ -209,5 +239,3 @@ The client builds one shared template per species, growth stage and level of det
 The targeting and collision rules use the same world data at every distance. The Rust suite checks all 60 combinations of species, stage and detail level, including selection bounds and transitions at both distances.
 
 For interactive testing, use **F3** and change the radius in the game menu. The overlay displays a rolling mean frame time, so it can differ from the median in the table.
-
-For **7.8 with terrain generator 5**, a separate radius 4 run with the same settings on Chromium 161 and SwiftShader measured **300.0 ms median** and **550.0 ms at the 95th percentile**. It drew 42 of 136 resident meshes and 51,626 triangles, including the river. Both terrain and rendering changed since 7.6. A single software run cannot isolate the cost of the water pass or predict performance on a hardware GPU.

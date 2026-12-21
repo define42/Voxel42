@@ -193,6 +193,9 @@ impl Game {
     pub fn set_reflections(&mut self, enabled: bool) {
         self.renderer.reflections = enabled;
     }
+    pub fn set_volumetrics(&mut self, enabled: bool) {
+        self.renderer.volumetrics = enabled;
+    }
     pub fn set_effects(&mut self, bloom: bool, shadows: bool, exposure: f32) {
         self.renderer.bloom = bloom;
         self.renderer.cast_shadows = shadows;

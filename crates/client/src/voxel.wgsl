@@ -3,12 +3,13 @@ struct Camera {
     eye_time: vec4f,
     front: vec4f,
     right: vec4f,
-    up: vec4f,
+    up: vec4f, // camera vertical and continuous cloud phase
     selected: vec4f,
     phase: vec4f,
     sun: vec4f, // direction toward the active light and shadow enable flag
     cycle: vec4f, // solar direction, day fraction
     volume: vec4f, // integer eye offset inside reflection field and enable flag
+    air: vec4f, // wind-relative wrapped XZ, eye height, volumetric light enabled
     shadow_vp: array<mat4x4f, 3>,
     shadow_ranges: vec4f, // three radial splits, inverse tile size
 }
@@ -190,39 +191,6 @@ fn night_sky(ray: vec3f, q: vec3f) -> vec3f {
         let rock = noise(local.xy + local.z * vec2f(0.65,0.4));
         let maria = select(1.,0.65,rock > 0.63);
         c = mix(c,vec3f(1.32,1.9,2.55) * maria,up);
-    }
-    return c;
-}
-
-fn sky(ray: vec3f) -> vec3f {
-    let sun = camera.cycle.xyz;
-    let daylight = camera.cycle.w;
-    let high = smoothstep(0.14, 0.84, sun.y);
-    let altitude = ray.y;
-    let d = distance(ray, sun);
-    let q = floor(ray*170.0)/170.;
-    var c = vec3f(0.);
-    if daylight < 1. { c = night_sky(ray,q); }
-    if daylight > 0. {
-        let pink = mix(peach, vec3f(0.99,0.51,0.55), smoothstep(0.01,0.26,altitude));
-        var color = mix(pink, vec3f(0.30,0.29,0.64), smoothstep(0.14,0.51,altitude));
-        color = mix(color, vec3f(0.26,0.29,0.55), smoothstep(0.0,0.48,-altitude));
-        let blue = mix(vec3f(0.84,0.87,0.98),vec3f(0.23,0.49,0.85),smoothstep(0.04,0.78,altitude));
-        color = mix(color, blue, high);
-        color += vec3f(0.32,0.24,0.065)*exp(-d*d*5.0) + vec3f(0.62,0.42,0.22)*exp(-d*10.);
-        let disk = distance(q,sun) < 0.071 && altitude > -0.02;
-        let radiance = select(pow(color, vec3f(2.2)), mix(vec3f(8.,6.2,3.8), vec3f(9.,8.7,8.1), high), disk);
-        c = mix(c, radiance, daylight);
-    }
-    if altitude > 0.02 {
-        let p = q.xz * (1.45/(q.y+0.07)) + vec2f(camera.eye_time.w * 0.018,0.);
-        let mass = noise(p)*0.63 + noise(p*2.7)*0.27 + noise(p*6.)*0.10;
-        let opacity = smoothstep(0.02,0.11,altitude)*smoothstep(0.07,0.2,distance(ray,camera.sun.xyz));
-        let edge = mix(vec3f(1.0,0.72,0.58),vec3f(1.,0.93,0.72),exp(-d*2.));
-        let cloud = mix(edge,vec3f(0.68,0.38,0.61),smoothstep(0.54,0.88,mass));
-        let lit = mix(cloud,vec3f(1.,0.98,0.97),high*0.83);
-        let dark = vec3f(0.041,0.052,0.145) * (1.3-mass);
-        if mass > 0.56 { c = mix(c, mix(dark,pow(lit,vec3f(2.2)),daylight), opacity*0.87); }
     }
     return c;
 }
@@ -531,7 +499,6 @@ struct OpaquePixel {
 
 @fragment
 fn fragment(in: VertexOut) -> OpaquePixel {
-    let sun = camera.sun.xyz;
     let ray = normalize(in.ray);
     let dist = length(in.ray);
     // Take derivatives before any divergent control flow or cutout discard.
@@ -541,7 +508,7 @@ fn fragment(in: VertexOut) -> OpaquePixel {
     let py = dpdy(in.pattern);
     var color: vec3f;
     if in.tile.y == -1. {
-        color = sky(ray);
+        color = sky(ray) + light_shafts(ray,32.);
     } else {
         // Reconstruct each triangle's true plane, including folded caps and
         // two-sided blades. Project the pattern gradient onto that plane.
@@ -597,19 +564,7 @@ fn fragment(in: VertexOut) -> OpaquePixel {
                 color = mix(color, vec3f(1.,0.91,0.46), glow);
             }
         }
-        // Avoid sun glare and pink horizon fog on the walls of a sealed
-        // cavern. The fourth phase component carries skylight at the eye.
-        let daylight = smoothstep(0.,0.9,camera.phase.w);
-        let sky_haze = mix(vec3f(0.67,0.47,0.74), peach, clamp(dot(ray,sun),0.,1.));
-        let tinted = mix(sky_haze, vec3f(0.75,0.83,0.97), smoothstep(0.14,0.84,sun.y));
-        let horizon = mix(vec3f(0.30,0.27,0.46),tinted,camera.cycle.w);
-        let haze = pow(mix(vec3f(0.026,0.033,0.065), horizon, daylight), vec3f(2.2));
-        let glow = pow(max(dot(ray,sun),0.),14.);
-        let fog = 1.-exp(-pow(max(dist-4.,0.)*0.022,1.45));
-        color = mix(color,haze, fog*0.94) + mix(vec3f(0.012,0.024,0.066),vec3f(0.22,0.096,0.016),camera.cycle.w)*glow*min(dist*0.055,1.)*daylight;
-        // Blend the horizon before the outermost resident columns are culled.
-        let edge = smoothstep(0.70,0.98,length(in.ray.xz) / camera.selected.w);
-        if edge > 0. { color = mix(color,mix(haze,sky(ray),daylight),edge); }
+        color = aerial(color,ray,dist);
     }
     let distance = select(min(65535.,round(dist*128.)),65535.,in.tile.y == -1.);
     let high = floor(distance/256.);

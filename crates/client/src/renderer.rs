@@ -1,8 +1,10 @@
+mod air;
 mod post;
 mod shadows;
 mod water;
 
 use crate::{
+    CAMERA_ROWS,
     lighting::{Light, LightMap, Lighting, night_shade},
     mesh::{
         self, Vertex, foliage,
@@ -31,8 +33,6 @@ impl rwh::HasDisplayHandle for WebDisplay {
     }
 }
 
-// Camera in voxel.wgsl, including the sun and three cascade transforms.
-const CAMERA_ROWS: usize = 13 + 13;
 const DEPTH: TextureFormat = TextureFormat::Depth24Plus;
 // Terrain colors are baked into its existing vertices. Shared plant and
 // explorer meshes carry light in the same instance upload as their position.
@@ -158,6 +158,8 @@ pub struct Renderer {
     distance: TextureView,
     post: post::Post,
     water: water::Water,
+    air: air::Air,
+    pub volumetrics: bool,
     shadows: shadows::Shadows,
     revision: u64,
     hdr: bool,
@@ -333,6 +335,7 @@ impl Renderer {
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let air = air::Air::new(&device, &shader, &camera, &shadows);
         let tile = texture::SIZE as u32;
         let atlas = device.create_texture_with_data(
             &queue,
@@ -406,6 +409,14 @@ impl Renderer {
                     binding: 7,
                     resource: BindingResource::TextureView(&field_view),
                 },
+                BindGroupEntry {
+                    binding: 8,
+                    resource: BindingResource::TextureView(&air.view),
+                },
+                BindGroupEntry {
+                    binding: 9,
+                    resource: BindingResource::Sampler(&air.filter),
+                },
             ];
             if water {
                 // Water normals are procedural and don't use the relief atlas.
@@ -450,6 +461,8 @@ impl Renderer {
             hdr,
             revision: 0,
             bloom: true,
+            air,
+            volumetrics: true,
             cast_shadows: true,
             exposure: 1.,
             reflections: true,
@@ -491,10 +504,15 @@ impl Renderer {
         };
         let body = if sky.sun.y >= 0. { "Sun" } else { "Moon" };
         format!(
-            "{format} · {shadows} · {body} {:.0}°\nTime {} · Reflections {}",
+            "{format} · {shadows} · {body} {:.0}°\nTime {} · Reflections {} · Rays {}",
             sky.light().y.asin().to_degrees(),
             sky.display(),
-            if self.reflections { "on" } else { "off" }
+            if self.reflections { "on" } else { "off" },
+            if self.volumetrics && self.cast_shadows {
+                "on"
+            } else {
+                "off"
+            }
         )
     }
 
@@ -679,6 +697,11 @@ impl Renderer {
             }
         }
         let submerged = in_water(world, eye);
+        let rays = self.volumetrics
+            && self.cast_shadows
+            && !submerged
+            && self.eye_light.sky() > 0
+            && sun.y > 0.;
         let camera = [
             vp.x_axis,
             vp.y_axis,
@@ -687,7 +710,7 @@ impl Renderer {
             eye.offset.extend(time),
             front.extend(self.hdr as u8 as f32),
             (right * scale * aspect).extend(f32::from(submerged)),
-            (up * scale).extend(0.),
+            (up * scale).extend(sky.cloud_turn),
             target.extend(self.radius),
             // Preserve the low bits before converting the 64-bit eye to f32.
             eye.block
@@ -697,6 +720,7 @@ impl Renderer {
             sun.extend(self.cast_shadows as u8 as f32),
             sky.sun.extend(daylight),
             field.extend(f32::from(self.reflections)),
+            sky.air(eye).extend(f32::from(rays)),
         ];
         use CurrentSurfaceTexture::*;
         let frame = match self.surface.get_current_texture() {
@@ -733,6 +757,20 @@ impl Renderer {
         }
         self.queue
             .write_buffer(&self.camera, 0, bytemuck::cast_slice(&uniforms));
+        if rays {
+            self.air.update(
+                &mut encoder,
+                air::View {
+                    block: eye.block,
+                    offset: eye.offset,
+                    front,
+                    aspect,
+                    sun,
+                    radius: self.radius,
+                    revision: self.revision,
+                },
+            );
+        }
         {
             let mut liquids = Vec::new();
             let mut visible = Vec::new();

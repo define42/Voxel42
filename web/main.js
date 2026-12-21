@@ -142,6 +142,7 @@ async function boot() {
   const performancePanel = monitor(game, distance);
   const bloom = el("bloom"), shadows = el("shadows"), exposure = el("exposure");
   const reflections = el("reflections"), sunPosition = el("sun-position");
+  const volumetrics = el("volumetrics");
   const phases = { morning: 105, midday: 300, evening: 548, night: 900 };
   if (room) {
     sunPosition.disabled = true;
@@ -155,11 +156,15 @@ async function boot() {
     if (typeof saved?.bloom === "boolean") bloom.checked = saved.bloom;
     if (typeof saved?.shadows === "boolean") shadows.checked = saved.shadows;
     if (typeof saved?.reflections === "boolean") reflections.checked = saved.reflections;
+    if (typeof saved?.volumetrics === "boolean") volumetrics.checked = saved.volumetrics;
     if (Number.isFinite(saved?.exposure)) exposure.value = saved.exposure;
   } catch { /* Storage is optional, including in the offline edition. */ }
   function applyLighting() {
     el("exposure-value").value = exposure.valueAsNumber.toFixed(1) + "×";
     game.set_reflections(reflections.checked);
+    volumetrics.disabled = !shadows.checked;
+    el("rays-help").hidden = shadows.checked;
+    game.set_volumetrics(volumetrics.checked);
     game.set_effects(bloom.checked, shadows.checked, exposure.valueAsNumber);
   }
   applyLighting();
@@ -175,7 +180,7 @@ async function boot() {
       try {
         localStorage.setItem(graphicsKey, JSON.stringify({
           bloom: bloom.checked, shadows: shadows.checked, reflections: reflections.checked,
-          exposure: exposure.valueAsNumber,
+          volumetrics: volumetrics.checked, exposure: exposure.valueAsNumber,
         }));
       } catch { /* Keep using the session settings. */ }
     }

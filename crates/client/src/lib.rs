@@ -19,15 +19,44 @@ mod sun;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod texture;
 
+// Camera in voxel.wgsl, including the atmosphere, cascade transforms and ranges.
+#[cfg(any(test, target_arch = "wasm32"))]
+const CAMERA_ROWS: usize = 14 + cascade::COUNT * 4 + 1;
+
 #[cfg(any(test, target_arch = "wasm32"))]
 const WORLD_SHADER: &str = concat!(
     include_str!("voxel.wgsl"),
+    "\n",
+    include_str!("renderer/sky.wgsl"),
+    "\n",
+    include_str!("renderer/air.wgsl"),
     "\n",
     include_str!("renderer/water.wgsl")
 );
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn camera_uniform_matches_world_shader() {
+        let module = naga::front::wgsl::parse_str(super::WORLD_SHADER).unwrap();
+        let camera = module
+            .global_variables
+            .iter()
+            .find(|(_, var)| {
+                var.binding
+                    == Some(naga::ResourceBinding {
+                        group: 0,
+                        binding: 0,
+                    })
+            })
+            .unwrap()
+            .1;
+        let naga::TypeInner::Struct { span, .. } = module.types[camera.ty].inner else {
+            panic!("Expected a camera uniform struct");
+        };
+        assert_eq!(span as usize, super::CAMERA_ROWS * 16);
+    }
+
     #[test]
     fn validates_shader() {
         use naga::valid::{Capabilities, ValidationFlags, Validator};

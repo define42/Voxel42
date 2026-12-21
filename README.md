@@ -103,7 +103,7 @@ Open **M → Lighting** in single-player. Place a pillar beside a path, switch b
 - **Bloom** adds a soft glow around the brightest highlights. Try toggling it beside a crystal in a dark shelter.
 - **Cascaded shadows** give nearby terrain finer shadow detail than distant terrain. Blocks and other players cast shadows. Small plants receive shadows and keep their soft contact shading at the roots.
 
-The browser remembers exposure, bloom, shadows and block reflections when local storage is available. Press **F3** to see the HDR format, shadow and reflection settings, current time, and sun or moon elevation. On slower devices, try disabling reflections, shadows or bloom and lowering view distance.
+The browser remembers exposure, bloom, shadows, block reflections and volumetric light when local storage is available. Press **F3** to see the HDR format, shadow, reflection and light ray settings, current time, and sun or moon elevation. On slower devices, try disabling volumetric light, reflections or bloom and lowering view distance.
 
 ### Day and night
 
@@ -118,6 +118,16 @@ In a shared world, the server controls time. Players share the same time of day,
 Build a slate floor with **2**, then place a pillar topped with a sun crystal using **5**. Look down at the floor and toggle **M → Lighting → Block reflections**. Even when the lamp is outside your view, its reflection moves as you walk. Mining it removes both its reflection and its glow.
 
 Slate and sun crystals trace reflections of nearby solid blocks up to 10 blocks along a reflected ray. The effect fades with distance. Plants and explorers are outside this first version of the reflection pass. Ambient occlusion darkens surfaces where blocks meet. Sloped and upside-down pieces now leave more light in open corners than a full cube. See the [rendering tests](docs/testing.md#day-night-and-reflections) for examples.
+
+### Atmosphere and volumetric light
+
+Open **M → Lighting** in single-player, choose **Low sun · North** and look north through a gap between trees. As the sun shines through, the air in the gap catches the light. Place a block across the opening to cut off the beam, then mine it to let the light back through.
+
+![Early sunlight streams through a cedar arcade and reflects in a garden pool beside a flower-lined path](docs/light-garden.jpg)
+
+The sky turns from warm peach at sunrise to blue overhead at midday. Clouds drift and change shape, even when you hold the sun still. In multiplayer, their motion follows the shared clock. Look for their reflections on the [river](#water-and-swimming). Distant hills fade into haze, which thins as you climb.
+
+**Volumetric light** controls the shafts of sunlight and fainter moonlight. It requires **Cascaded shadows**. Turning shadows off pauses the effect and preserves your preference. The sky, clouds and distance haze remain visible either way. See the [atmosphere tests](docs/testing.md#atmosphere-and-volumetric-light) for how the renderer handles nearby walls, sealed rooms and high altitudes.
 
 ### Water and swimming
 
@@ -312,7 +322,7 @@ The Phase 6 browser test covers the following sequence. It restarts the server i
 
 The prototype implements the goals for Phases 1–6. See [the hosting guide](docs/hosting.md) for multiplayer limits and [the tests](docs/testing.md) for what has been verified.
 
-**Phase 7 is in progress.** [Vegetation](#growing-and-harvesting-plants), milestones 7.1 through 7.6 and [7.8 water](#water-and-swimming) are playable.
+**Phase 7 is in progress.** [Vegetation](#growing-and-harvesting-plants) and milestones 7.1 through 7.8 are playable.
 
 | Milestone | Feature | Status |
 | --- | --- | --- |
@@ -322,9 +332,9 @@ The prototype implements the goals for Phases 1–6. See [the hosting guide](doc
 | 7.4 | [Moving sunlight and cascaded shadows](#sunlight-and-shadows) | Playable |
 | 7.5 | [Synchronized day and night](#day-and-night) | Playable |
 | 7.6 | [Block reflections and ambient occlusion](#reflections-and-ambient-occlusion) | Playable |
-| 7.7 | Atmosphere and volumetric light | Next |
+| 7.7 | [Atmosphere and volumetric light](#atmosphere-and-volumetric-light) | Playable |
 | 7.8 | [Water and swimming](#water-and-swimming) | Playable |
-| 7.9 | Biomes and weather | Planned |
+| 7.9 | Biomes and weather | Next |
 | 7.10 | Underground environments | Planned |
 
 | Phase | Focus | Completion goal |

@@ -79,7 +79,7 @@ mod tests {
     #[test]
     fn registry_matches_the_gpu_layout_and_every_texture_row() {
         let gpu = table();
-        let module = naga::front::wgsl::parse_str(include_str!("voxel.wgsl")).unwrap();
+        let module = naga::front::wgsl::parse_str(crate::WORLD_SHADER).unwrap();
         let binding = module
             .global_variables
             .iter()

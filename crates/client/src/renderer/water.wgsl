@@ -149,6 +149,10 @@ fn water_fragment(in: WaterVertex) -> @location(0) vec4f {
         color = mix(color,vec3f(0.96,0.94,0.54),select(0.05,0.92,outline));
     }
     if !air { return encode_scene(submerged_view(color,dist,in.clip.xy / vec2f(size))); }
+    // The transmitted background already includes its own air path.
+    // Apply surface haze to reflected and scattered light only.
+    let coverage = 1. - (1.-fresnel)*exp(-0.245*thick);
+    color = mix(color,aerial(color,ray,dist),coverage);
     let far = smoothstep(0.69,0.97,length(in.ray.xz)/camera.selected.w);
     return encode_scene(mix(color,read_scene(pixel),far));
 }

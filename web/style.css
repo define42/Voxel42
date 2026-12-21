@@ -162,6 +162,7 @@ select { width: 40%; min-width: 9.5em; font: inherit; color: var(--gold); backgr
 dialog input[type=checkbox] { width: 17px; height: 17px; margin-right: 0 }
 #lighting { margin-top: 6px; border-block: var(--line); padding-block: 10px }
 #lighting summary { cursor: pointer; color: var(--gold); padding-block: 4px }
+#rays-help { display: block; color: #d7d4e6; font-weight: 500; margin-top: 3px }
 #lighting label { margin-top: 8px; min-height: 28px }
 #lighting select { width: 52%; min-width: 0 }
 #seed { border: var(--line); padding: 8px; color: inherit; border-radius: 6px; background: var(--glass); width: 54%; user-select: text }
@@ -174,5 +175,5 @@ dialog input[type=checkbox] { width: 17px; height: 17px; margin-right: 0 }
   #choice { flex-wrap: wrap }
   #choice:has(#cycle-rise:not([hidden])) #material { flex-basis: 100% }
   #choice kbd { display: none }
-  #stats { top: calc(var(--pad) + 96px); font-size: 11px }
+  #stats { top: calc(var(--pad) + 96px); font-size: 11px; max-width: calc(100vw - 2 * var(--pad)); white-space: pre-wrap }
 }

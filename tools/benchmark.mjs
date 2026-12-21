@@ -13,6 +13,7 @@ const settings = {
   bloom: !args.includes("--no-bloom"),
   shadows: !args.includes("--no-shadows"),
   reflections: !args.includes("--no-reflections"),
+  volumetrics: !args.includes("--no-volumetrics"),
 };
 const browser = await chromium.launch({
   args: ["--disable-webgpu", "--enable-unsafe-swiftshader", "--use-angle=swiftshader"],
