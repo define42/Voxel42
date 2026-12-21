@@ -155,6 +155,10 @@ fn ground(p: vec3f, tile: vec2f, uv: vec2f, footprint: f32) -> Surface {
             grass = mix(vec3f(0.52, 0.40, 0.15), vec3f(1., 0.90, 0.52), shade);
         }
         grass += vec3f(0.12, 0.076, 0.009) * blade;
+        if tile.x == 0. {
+            let stems = thatch(p, fine.value, footprint);
+            grass += vec3f(0.68, 0.52, 0.19) * stems;
+        }
         let root = 1. - smoothstep(0., 0.08 + width, abs(depth - fringe));
         let color = mix(soil, grass * (1. - 0.78 * depth), cover) * (1. - 0.19 * root);
         return Surface(color, relief + cover * 0.28 * speck.slope, finish);

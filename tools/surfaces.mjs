@@ -62,9 +62,11 @@ try {
     return changed;
   }, [before, after]);
   const top = () => capture({ x: 0, y: 0, width: 320, height: 160 });
+  const still = {};
   for (const [name, id] of Object.entries(materials)) {
     await page.evaluate(id => window.show(id), id);
     const src = await top();
+    if (["grass", "dryGrass", "slate", "crystal"].includes(name)) still[name] = src;
     const result = await page.evaluate(async ({ src, name }) => {
       const { data, width } = await window.pixels(src);
       const cells = name === "cedar" ? 48 : 16;
@@ -116,19 +118,26 @@ try {
     if (name !== "cactus") {
       assert.ok(seam < 2 * nearby + 0.75, name + " has a visible seam at X = 0");
     }
-    if (name === "crystal") {
-      // The old two-radians-per-second pulse is equal at 0 and π/2 s.
-      // Moving glints should change pixels even with that pulse matched.
-      await page.evaluate(() => {
-        game.resize(48, 48);
-        for (let i = 0; i < 16; i++) game.frame(Math.PI / 32, 0, 0, false, false);
-        game.resize(640, 640);
-        game.frame(0, 0, 0, false, false);
-      });
-      const glints = await changedPixels(src, await top());
-      console.log("Crystal highlights changed", glints, "pixels");
-      assert.ok(glints > 10, "Crystal glints are static");
-    }
+  }
+
+  // Keep the sun and camera fixed. Both kinds of bare turf should move
+  // against still slate. The crystal's two-radians-per-second pulse is equal
+  // at 0 and π/2 s, so its highlights must move even with emission matched.
+  await page.evaluate(() => {
+    game.resize(48, 48);
+    for (let i = 0; i < 16; i++) game.frame(Math.PI / 32, 0, 0, false, false);
+    game.resize(640, 640);
+  });
+  const changes = {};
+  for (const [name, before] of Object.entries(still)) {
+    await page.evaluate(id => window.show(id), materials[name]);
+    changes[name] = await changedPixels(before, await top());
+  }
+  console.log("Moving pixels on top faces", changes);
+  assert.ok(changes.crystal > 10, "Crystal glints are static");
+  assert.ok(changes.slate < 64, "Slate moved during the turf wind check");
+  for (const name of ["grass", "dryGrass"]) {
+    assert.ok(changes[name] > changes.slate + 64, name + " blades are static");
   }
 
   // Look north across the river at a row of south-facing blocks. At both
@@ -182,14 +191,19 @@ try {
   }
   // Substituting slate leaves the solid faces unchanged. The only extra
   // triangles should come from details on the near row, never the distant one.
-  const extra = await page.evaluate(({ slate, moss, cactus }) => {
+  const extra = await page.evaluate(({ slate, moss, cactus, grass, dryGrass }) => {
     if (game.stats()[3]) throw Error("Terrain still streaming during triangle comparison");
     function count(y, z) {
       const leaves = window.placeRow(y, z);
       const strands = window.placeRow(y, z, moss);
       const spines = window.placeRow(y, z, cactus);
+      const meadow = window.placeRow(y, z, grass);
+      const straw = window.placeRow(y, z, dryGrass);
       const base = window.placeRow(y, z, slate);
-      return { leaves: leaves - base, strands: strands - base, spines: spines - base };
+      return {
+        leaves: leaves - base, strands: strands - base, spines: spines - base,
+        meadow: meadow - base, straw: straw - base,
+      };
     }
     return { near: count(7, 4), far: count(18, -15) };
   }, materials);

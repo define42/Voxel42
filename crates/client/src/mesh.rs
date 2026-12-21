@@ -100,6 +100,12 @@ const NORMALS: [IVec3; 6] = [
     IVec3::NEG_Z,
 ];
 
+/// Half-block heights in NW, NE, SE, SW order, shared by grass and reflections.
+pub(crate) fn packed_heights(boundary: [f32; 4]) -> u8 {
+    let [a, b, c, d] = boundary.map(|height| (height * 2.) as u8);
+    a | b << 2 | c << 4 | d << 6
+}
+
 /// One index buffer sized for the largest possible chunk batch.
 pub fn quad_indices() -> Vec<u32> {
     (0..MAX_QUADS * (SIDE as u32).pow(3))
@@ -200,11 +206,10 @@ pub fn build_chunk(
     let neighbors = Neighbors::new(world, key);
     for (p, block) in world.blocks(key) {
         let local = (p - key * SIDE).as_ivec3();
-        if block.is_water() || block.shape() != Shape::Cube {
-            neighbors.liquid(&mut water, lights, local, block);
-            if block.is_water() {
-                continue;
-            }
+        let wet = (block.is_water() || block.shape() != Shape::Cube)
+            && neighbors.liquid(&mut water, lights, local, block);
+        if block.is_water() {
+            continue;
         }
         if block.is_plant() {
             plants.push(foliage::Plant::new(
@@ -248,6 +253,14 @@ pub fn build_chunk(
                 occupant
             };
             let top = normal.y == 1;
+            if top
+                && matches!(material, Block::GRASS | Block::DRY_GRASS)
+                && !wet
+                && (occupant.is_air() || occupant.is_plant())
+                && block.rotate(IVec3::Y) == IVec3::Y
+            {
+                plants.push(foliage::Plant::turf(local, block));
+            }
             // Only a flat cap against a flat base seals a vertical seam.
             // Inversion moves the bent surface to the underside.
             let bent = normal.y != 0 && slope && top != block.inverted();

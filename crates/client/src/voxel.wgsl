@@ -37,6 +37,7 @@ const model = 27;
 const dry_cutout = 28;
 const sprig = 29;
 const accent = 30;
+const turf = 31;
 
 struct VertexOut {
     @builtin(position) clip: vec4f,
@@ -114,7 +115,9 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
         let cell = floor(pos) - high;
         let center = origin + cell + 0.5;
         let delta = pos - cell;
-        if mapping == accent {
+        if mapping == turf {
+            p = grass_offset(origin, pos, grain, tile.x);
+        } else if mapping == accent {
             let anchor = fract((origin + camera.phase.xyz) / 256.) * 256.;
             let fade = 1. - smoothstep(11., 18., length(origin - camera.eye_time.xyz));
             if tile.x == 1. {
@@ -138,9 +141,9 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
             let turn = vec2f(cos(angle), sin(angle));
             let xz = vec2f(dot(d, vec2f(turn.x,-turn.y)),dot(d,turn.yx)) + 0.5;
             // Keep roots fixed. All faces of a blade bend in unison.
-            let breeze = sin(camera.eye_time.w*1.65 + dot(phase.xz, vec2f(0.54,0.28)));
-            let sway = breeze * pos.y * pos.y * (f32(grain.x)*0.001);
-            p = vec3f(xz.x + sway, pos.y, xz.y + sway * 0.36);
+            let breeze = leaf_wind(phase + vec3f(xz.x, 0., xz.y)).xz;
+            let bent = xz + breeze * pos.y * pos.y * (f32(grain.x) * 0.032);
+            p = vec3f(bent.x, pos.y, bent.y);
             out.light *= 0.953 + seed * 0.094;
         } else if mapping > 0 {
             // Wrap the owning cell before adding the fractional corner. This
@@ -319,25 +322,30 @@ fn irradiance(face: vec3f, n: vec3f, sky: f32, direct: f32) -> vec3f {
 
 // Along a ray the slope height is piecewise linear. Split the interval at
 // the same diagonal used by mesh/slope.rs so even thin tips can occlude it.
-fn clearance(p: vec3f, h: vec4f, nw_se: bool, side: f32) -> f32 {
-    let fold = select(max(p.x + p.z - 1., 0.),min(p.x,p.z),nw_se);
-    let surface = h.x + (h.y-h.x)*p.x + (h.w-h.x)*p.z + (h.x-h.y+h.z-h.w)*fold;
-    return (p.y - surface) * side;
+fn unpack_heights(code: u32) -> vec4f {
+    return vec4f(vec4u(code,code >> 2u,code >> 4u,code >> 6u) & vec4u(3u)) * 0.5;
+}
+
+fn surface_height(q: vec2f, h: vec4f) -> f32 {
+    let fold = select(max(q.x + q.y - 1., 0.), min(q.x, q.y), h.x != h.z);
+    return h.x + (h.y-h.x)*q.x + (h.w-h.x)*q.y + (h.x-h.y+h.z-h.w)*fold;
 }
 
 fn slope_hit(code: u32, inverted: bool, start: vec3f, dir: vec3f, span: f32) -> f32 {
-    let h = vec4f(vec4u(code,code >> 2u,code >> 4u,code >> 6u) & vec4u(3u)) * 0.5;
+    let h = unpack_heights(code);
     let nw_se = h.x != h.z;
     let side = select(1.,-1.,inverted);
-    let a = clearance(start,h,nw_se,side);
+    let a = (start.y - surface_height(start.xz, h)) * side;
     if a <= 0. { return 0.; }
     let along = select(dir.x+dir.z,dir.x-dir.z,nw_se);
     let gap = select(1.-start.x-start.z,start.z-start.x,nw_se);
     var split = 0.;
     if abs(along) > 0.000001 { split = clamp(gap / along,0.,span); }
-    let b = clearance(start + dir*split,h,nw_se,side);
+    let corner = start + dir*split;
+    let b = (corner.y - surface_height(corner.xz, h)) * side;
     if b <= 0. { return split * a / (a-b); }
-    let c = clearance(start + dir*span,h,nw_se,side);
+    let end = start + dir*span;
+    let c = (end.y - surface_height(end.xz, h)) * side;
     if c <= 0. { return split + (span-split) * b / (b-c); }
     return -1.;
 }
@@ -515,7 +523,11 @@ fn fragment(in: VertexOut) -> OpaquePixel {
         let area = cross(dx, dy);
         let area2 = max(dot(area, area), 1e-20);
         let unit = area * inverseSqrt(area2);
-        let face = select(unit, -unit, dot(unit, ray) > 0.);
+        var face = select(unit, -unit, dot(unit, ray) > 0.);
+        if in.tile.z == f32(turf) {
+            // Thin blades scatter skylight through both sides of the leaf.
+            face = normalize(vec3f(face.x, 0.72 + 0.35 * face.y, face.z));
+        }
         let direct = sunlight(in.ray, face, in.exposure) * direct_power();
         if in.tile.y == -3. {
             // Use the stone grain for subtle shading on explorers' dyed fabric.
@@ -545,7 +557,7 @@ fn fragment(in: VertexOut) -> OpaquePixel {
                 if in.tile.x == 0. {
                     glow = leaf_transmission(s.albedo, in.ray, face, in.exposure, 0.);
                 }
-            } else if in.tile.z == f32(model) || in.tile.z == f32(accent) {
+            } else if in.tile.z == f32(model) || in.tile.z >= f32(accent) {
                 s = Surface(in.light, vec3f(0.), 0.);
                 light = vec3f(1.);
             } else if in.tile.z >= 2. && !plant && in.tile.x == 3. {

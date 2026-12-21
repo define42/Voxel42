@@ -149,7 +149,7 @@ node tools/surfaces.mjs http://localhost:8080 --webgpu
 
 The test samples consecutive brick courses to check the staggered joints. Two images taken at equal crystal emission must still show moving glints. At a tree on seed 42, replacing a trunk with cedar must change its appearance even if its block ID and grain offset stay the same. Mining that block and placing cedar again must reproduce the timber image exactly. Rust tests check both finishes across column eviction and distinguish tree trunks from bridge timbers in Ember Isles.
 
-The same test places a row of leaf blocks beside slate, then moves the sun behind them. It checks that all five leaf materials brighten more than the slate. With the sun fixed, advancing the wind by one second must change the leaves while the slate stays still. Comparing rows of leaves, moss and cactus with slate measures the extra triangles from 3D sprigs, strands and spines. The test requires extra geometry nearby and none beyond 18 blocks.
+The same test places a row of leaf blocks beside slate, then moves the sun behind them. It checks that all five leaf materials brighten more than the slate. With the sun fixed, advancing the wind by one second must change the leaves while the slate stays still. A separate overhead view checks for moving blades on meadow and dry grass with no plants above them. Comparing rows of leaves, moss, cactus and both types of grass with slate measures the extra triangles from the 3D details. The test requires extra geometry nearby and none beyond 18 blocks.
 
 The [canopy shader](../crates/client/src/renderer/canopy.wgsl) estimates backlighting by checking the shadow maps up to 1.12 blocks toward the sun. The effect tints the visible surface. Crown blocks remain opaque to collision, shadow casting and the world light solver.
 
@@ -179,7 +179,7 @@ node tools/pbr.mjs http://localhost:8080 --webgpu
 
 The test builds a [sunlit terrace](pbr.png) and observes the same tile from two directions at equal distance and elevation. One camera looks into the sun's reflection. The other looks across the path. Switching between slate, grass and sun crystal isolates the material response from the warm horizon haze. The test requires slate to brighten more than grass and the crystal to retain a highlight. Captures go to `dist/pbr-art/`.
 
-With volumetric lighting, HDR and the low northern sun preset, the mean of the three color channels on the layered slate patch increased by 55 on a 0–255 scale on both backends. Grass increased by 27 and crystal by 39. The 7.2 reference results for slate and grass were 50 and 15 respectively.
+With volumetric lighting, HDR and the low northern sun preset, the mean of the three color channels on the layered slate patch increased by 55 on a 0–255 scale on both backends. Grass increased by 26 and crystal by 39. The 7.2 reference results for slate and grass were 50 and 15 respectively.
 
 The [shader](../crates/client/src/voxel.wgsl) reconstructs each triangle's normal from camera-relative position derivatives. Gradients in the same coordinates as the pigment perturb that normal and fade as the projected detail gets smaller. This keeps rotated grain and clipped faces aligned. The shader combines the existing diffuse light with GGX highlights, Smith visibility, Schlick Fresnel and a sky approximation in linear color space. Sky and direct sun visibility occupy the upper four bits of the two existing UV bytes. The vertex shader blends day and night colors without a second terrain pass.
 
@@ -301,9 +301,13 @@ The client builds one shared template per plant appearance, growth stage and lev
 
 The same batches draw [sprigs](../crates/client/src/mesh/foliage/sprig.rs) on selected exposed faces of leaf blocks. Each sprig uses a four-byte instance with an attachment point in sixteenths of a block and a model index. The model fixes the species and face direction. It contains seven folded leaves or nine pine needles. Sprigs shrink from 11 to 18 blocks and are culled at 18. Rust tests check anchors on slopes and inverted pieces, light samples, culling, and removal when an edit covers an exposed face across a chunk boundary.
 
-| Distance to cell center | Plant geometry | Triangles per meadow grass clump |
+Each exposed, upright [grass surface](../crates/client/src/mesh/foliage/turf.rs) uses one four-byte instance. Two bits per corner encode the heights in half-block steps. The [grass shader](../crates/client/src/renderer/grass.wgsl) anchors each blade on the same triangles used for reflections. The wind moves the tips and the finer strands in the ground material. Rust tests check every upright slope in all four directions, the lighting sample above the turf, and removal under water or a covering block across chunk boundaries.
+
+At close range a patch has 100 blades (320 triangles). From 5 to 8 blocks away, 60 shorter blades fade out. The remaining 40 use 80 triangles and fade from 11 to 18 blocks. The separate harvestable long grass uses the plant models below.
+
+| Distance to cell center | Plant geometry | Triangles per mature long grass clump |
 | --- | --- | ---: |
-| Under 10 blocks | Detailed 3D model | 66 at maturity |
+| Under 10 blocks | Detailed 3D model | 68 |
 | 10 to under 28 blocks | Simplified 3D model | 24 |
 | 28 blocks and beyond | Three textured cutouts | 6 |
 

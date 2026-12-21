@@ -12,16 +12,17 @@ impl Neighbors<'_> {
         })
     }
 
+    /// Also tell the grass mesher when a sloping bank is flooded.
     pub(super) fn liquid(
         &self,
         vertices: &mut Vec<Vertex>,
         lights: &LightMap,
         cell: IVec3,
         b: Block,
-    ) {
+    ) -> bool {
         let height = self.level(cell, b);
         if height == 0. {
-            return;
+            return false;
         }
         // A solid cell has no propagated skylight. Use the open space
         // above the bed for the water lying on its sloping face.
@@ -57,6 +58,7 @@ impl Neighbors<'_> {
         if b.is_water() && !below.is_water() && !below.is_solid() {
             water.quad(3, [Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Z, Vec3::Z]);
         }
+        true
     }
 }
 

@@ -264,6 +264,14 @@ Generated rivers and lakes hold still water. You can scoop it one cell at a time
 
 Look straight down to see the shallows, then lower your viewing angle to see the sky and banks reflected in the ripples. The water absorbs more red light with depth. **M → Lighting and weather → Block reflections** toggles reflections of nearby solid blocks. Sky reflections and refraction stay on. See the [water tests](docs/testing.md#water-and-swimming) for the rendering and gameplay checks.
 
+### Grass in the wind
+
+Visit the [meadow](http://localhost:8080/?seed=42&x=-125&z=44) or the [savanna](http://localhost:8080/?seed=42&x=-47&z=-103). Look across a hillside to see the breeze pass through short green blades or golden straw. The tips bend with the trees, moving a little farther in rain and snow. The roots stay on the ground, even on a sloping corner.
+
+![The meadow before and after adding short grass, with views of a grassy slope and golden straw](docs/grass.jpg)
+
+Short grass is part of the ground. You can build and plant through it. The taller **Long grass** clumps grow separately and can still be harvested one at a time. When you cut a clump, the short blades underneath remain.
+
 ### Growing and harvesting plants
 
 Select **7** for wildflowers, **8** for mushrooms, **9** for berry bushes, **0** for wheat or **−** (minus) for long grass. Aim at a clear, flat patch of grass, dry grass, soil or mud and press **E**, right-click or tap **Plant**. Seeds are unlimited.
@@ -272,7 +280,7 @@ Select **7** for wildflowers, **8** for mushrooms, **9** for berry bushes, **0**
 
 Plants grow through four stages, advancing every 15 seconds. After **45 seconds**, aim at the plant and press **Q**, left-click or tap **Harvest**. The ground stays intact. The number on each toolbar icon counts your harvests this session. Removing a young plant, digging up its support or building over it earns no harvest.
 
-**Cut one clump at a time.** Aim at the blades until you see **Long grass**, then press **Q** or left-click. Each clump occupies one cell above the ground. Its neighbors stay in place and the cut patch stays clear after reloading. Select **−** and press **E** to replant it.
+Aim at the taller blades until you see **Long grass**, then press **Q** or left-click. Each clump occupies one cell above the ground. Its neighbors stay in place and the harvested clump stays gone after reloading. Select **−** and press **E** to replant it.
 
 You can walk through all five plants. In seeded worlds and Ember Isles, wild long grass, wildflowers, mushrooms and berry bushes now occupy about **one in five** of their former sites. Plants you grow yourself, trees and cacti are unaffected. Players plant all wheat. Nearby plants have individual 3D blades, petals, caps, berries and ears of wheat. The wind moves the stems while their roots stay fixed. Long grass grows as reeds on mud and golden blades on dry grass. Berry bushes on dry grass have thorny branches. These plants keep their usual harvest counts and growth stages.
 

@@ -9,6 +9,7 @@ use voxel42_world::Block;
 
 mod fringe;
 mod sprig;
+mod turf;
 
 pub(super) use fringe::decorate;
 
@@ -16,7 +17,8 @@ const CUTOUT: i8 = 26;
 const DRY_CUTOUT: i8 = 28;
 const APPEARANCES: usize = Block::PLANTS.len() + plant::VARIANTS.len();
 const GARDEN: usize = 4 * APPEARANCES;
-const _: () = assert!(GARDEN + sprig::COUNT + fringe::COUNT <= u8::MAX as usize + 1);
+const TURF: usize = GARDEN + sprig::COUNT + fringe::COUNT;
+const _: () = assert!(TURF + turf::COUNT <= u8::MAX as usize + 1);
 const _: () = assert!(voxel42_world::SIDE == 16);
 const LODS: usize = 3;
 const NEAR: f32 = 10.;
@@ -25,7 +27,8 @@ const MEDIUM: f32 = 28.;
 #[derive(Clone, Copy)]
 pub struct Plant {
     // Sixteenths of a block. Surface details root just inside their
-    // solid cell, so flooring this position always gives the owner.
+    // solid cell, so flooring this position always gives the owner. Turf
+    // uses the fractional XZ bits for the four heights of the patch.
     local: [u8; 3],
     variant: u8,
 }
@@ -53,10 +56,13 @@ impl Plant {
     /// A detail can reach into an adjacent chunk, but its anchor and its
     /// one-cell lighting margin belong to the chunk containing the solid.
     pub fn visible(self, view: &View, base: Vec3, eye: Vec3) -> Option<(usize, Vec3, IVec3)> {
+        let variant = usize::from(self.variant);
+        if variant >= TURF {
+            return self.visible_turf(view, base, eye);
+        }
         let local = self.offset();
         let p = base + local;
         let mut light = local.as_ivec3();
-        let variant = usize::from(self.variant);
         let (corner, model) = if variant < GARDEN {
             (p, self.model((p + 0.5 - eye).length_squared()))
         } else {
@@ -93,6 +99,7 @@ pub fn models() -> impl Iterator<Item = Vec<Vertex>> {
     garden_models()
         .chain(sprig::models())
         .chain(fringe::models())
+        .chain(turf::models())
 }
 
 fn garden_models() -> impl Iterator<Item = Vec<Vertex>> {

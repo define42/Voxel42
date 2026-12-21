@@ -1,48 +1,56 @@
 use super::*;
 
-// A spiral separates blades when seen from above. Taller inner blades stand
-// upright while outer ones bend away. Six broad blades keep the distant silhouette.
+// Each pair gives a blade's height and reach at maturity. Keep the tallest
+// blades and the outer silhouette in both models as the camera moves away.
 pub(super) fn model(m: &mut Model, stage: u8, dry: bool) {
-    let count = if m.simplified { 6 } else { 8 + stage as usize };
+    let blades = [
+        (0.61, 0.062),
+        (0.48, 0.175),
+        (0.54, 0.104),
+        (0.33, 0.237),
+        (0.57, 0.096),
+        (0.41, 0.197),
+        (0.50, 0.134),
+        (0.29, 0.266),
+        (0.38, 0.229),
+        (0.46, 0.169),
+        (0.32, 0.281),
+        (0.28, 0.292),
+        (0.52, 0.142),
+        (0.25, 0.263),
+        (0.42, 0.177),
+        (0.23, 0.283),
+        (0.35, 0.214),
+    ];
+    let count = (8 + 3 * stage as usize).min(if m.simplified { 12 } else { blades.len() });
     let palette = if dry {
-        [0xf9d579, 0xd7a242, 0xffe599, 0xdfb059, 0xbf8939]
+        [0xf9d579, 0xd7a242, 0xffe599, 0xdfb059, 0xbf8939, 0xedc562]
     } else {
-        [0x94c937, 0x6bb432, 0xacd940, 0x72be38, 0x67ad2e]
+        [0x93d453, 0x55b85c, 0x72cf6a, 0x45aa61, 0xafdc65, 0x69bf50]
     };
-    for i in 0..count {
+    for (i, &(height, reach)) in blades[..count].iter().enumerate() {
         let v = radial(i as f32 * 2.4 + 0.41);
         let side = v.cross(Vec3::Y);
-        let spread = i as f32 / if m.simplified { 6. } else { 10. };
-        let root = v * (0.012 + spread * 0.091);
-        let h = [
-            0.61, 0.55, 0.59, 0.49, 0.52, 0.44, 0.39, 0.31, 0.37, 0.26, 0.29,
-        ][i];
-        // The narrow straw blades curl outwards at their sun-bleached tips.
-        let tip = v * (0.064 + spread * if dry { 0.249 } else { 0.219 }) + Vec3::Y * h;
-        let width = if m.simplified {
-            0.060
-        } else if dry {
-            0.031
-        } else {
-            0.040
-        };
-        let mid = root.lerp(tip, 0.62) - v * (0.016 + spread * 0.032);
-        let ridge = mid - v * 0.023;
+        let reach = reach * if dry { 1.07 } else { 1. };
+        let root = v * (0.36 * reach);
+        let mid = v * (0.53 * reach) + Vec3::Y * (0.62 * height);
+        let tip = v * reach + Vec3::Y * height;
         let color = palette[i % palette.len()];
-        for dir in [-1., 1.] {
-            let edge = side * dir * width;
-            let end = if m.simplified { tip } else { ridge };
-            m.quad(root, root + edge, mid + edge * 0.78, end, color);
+        if m.simplified {
+            // Fold across the bend and widen it so thin blades stay visible.
+            let edge = side * 0.037;
+            m.quad(mid - edge, root, mid + edge, tip, color);
+            continue;
         }
-        if !m.simplified {
-            let edge = side * width * 0.78;
-            let end = if dry {
-                [0xffe599, 0xf9d579][i % 2]
-            } else {
-                color
-            };
-            m.quad(ridge, mid + edge, tip, mid - edge, end);
-        }
+        // Twist the tapered ribbon around its bend. Both segments share the
+        // same two vertices here, including when the wind bends the tip.
+        let twist = v * [0.42, -0.31, 0.18, -0.53][i % 4];
+        let width = if dry { 0.018 } else { 0.021 };
+        let base = (side - twist) * width;
+        let edge = side * (0.74 * width);
+        let end = (side + twist) * 0.001;
+        m.quad(root - base, root + base, mid + edge, mid - edge, color);
+        m.quad(mid - edge, mid + edge, tip + end, tip - end, color);
     }
 }
 

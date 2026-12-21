@@ -19,12 +19,10 @@ fn pack(block: Block, light: Light) -> [u8; 4] {
     if block.shape() == Shape::Cube {
         return [row, 0, 0, 0];
     }
-    // Corner heights are half-block units in NW, NE, SE, SW order.
     let boundary = block.bounds_at_corners()[usize::from(!block.inverted())];
-    let [a, b, c, d] = boundary.map(|height| (height * 2.) as u8);
     [
         row | (u8::from(block.inverted()) << 7),
-        a | b << 2 | c << 4 | d << 6,
+        crate::mesh::packed_heights(boundary),
         0,
         0,
     ]
