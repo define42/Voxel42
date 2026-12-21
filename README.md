@@ -188,6 +188,12 @@ The client calculates light from the blocks in view and their neighbors. It stor
 
 ### Material finishes
 
+Build a low wall of slate, add a ramp at one end and follow the turquoise vein around the corner. Up close you can see thin layers of rock and tiny mineral flecks. Step back and the fine grain fades so the layers stay readable.
+
+![Nine in-game walls and ramps showing slate, sandstone, cedar, grass, dry grass, soil, sand, snow and mud](docs/surfaces.jpg)
+
+The [surface shader](crates/client/src/renderer/surfaces.wgsl) draws these nine finishes from the position on each face. Sand has wind ripples, sandstone has bands of sediment, snow has ice crystals and mud has smooth wet patches. Grass and dry grass meet the soil along an uneven fringe. Cedar fibres follow the beam and [growth rings connect across blocks](#building-with-connected-cedar). Existing builds pick up the new finishes automatically. Toolbar icons keep their pixel art.
+
 Lay a path of slate beside grass and cedar. Look along the path toward the low sun, then walk around it. The warm highlight travels across the slate, follows the rings in the wood and spreads into a faint sheen on the grass. Place a sun crystal to see the light catch its polished facets. Press **F3** and aim at a nearby block to inspect its base roughness and metallic value.
 
 ![Sunlight reflected on a slate walkway between cedar beams, flowers and faceted sun crystals](docs/pbr.png)

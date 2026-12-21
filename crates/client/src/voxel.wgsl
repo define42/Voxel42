@@ -226,128 +226,20 @@ struct Surface {
     variation: f32,
 }
 
-// Wrap the four lattice corners before hashing so the noise interpolates
-// across the same 256-block boundary as the position supplied by the mesh.
-// Compute the value and both partial derivatives with the same four hashes.
-fn ground_noise(p: vec2f, period: f32) -> vec3f {
-    let t = fract(p);
+// Compute the value and both partial derivatives from the same four corners.
+fn interpolate_noise(t: vec2f, a: vec2f, b: vec2f) -> vec3f {
     let f = t*t*(3. - 2.*t);
     let df = 6.*t*(1. - t);
-    let cell = floor(p);
-    let k = fract(vec4f(cell, cell + 1.) / period) * period;
-    let a = vec2f(hash(k.xy), hash(k.xw));
-    let b = vec2f(hash(k.zy), hash(k.zw));
     let h = mix(a, b, f.x);
     return vec3f(mix(h.x, h.y, f.y), df.x * mix(b.x-a.x, b.y-a.y, f.y), df.y * (h.y-h.x));
 }
 
-fn ground(p: vec3f, tile: vec2f, uv: vec2f) -> Surface {
-    // Sample one 3D field on a 1/16-block grid, including sloping cuts.
-    // Two oblique projections keep vertical faces from stretching into stripes.
-    let q = fract(floor(p * 16. + 0.004) / 4096.) * 256.;
-    let b = ground_noise((2. * q.xz + vec2f(-q.z, q.x) + q.y * vec2f(1., -1.)) / 8. + 7., 32.);
-    let f = ground_noise(3. * q.zx + vec2f(-q.x, q.z) + q.y * vec2f(-2., -3.) + 31., 256.);
-    let broad = b.x;
-    let fine = f.x;
-    let db = (b.y * vec3f(2.,1.,-1.) + b.z * vec3f(1.,-1.,2.)) / 8.;
-    let df = f.y * vec3f(-1.,-2.,3.) + f.z * vec3f(3.,-3.,1.);
-    let relief = db + 0.26 * df;
-    let grit = hash(q.xz * 16. + q.y * vec2f(11., 23.));
-    let shade = floor(8. * (0.44 * broad + 0.34 * fine + 0.22 * grit) + 0.5) / 8.;
-
-    let finish = clamp(1. - 2. * shade + 0.4 * (grit - 0.5), -1., 1.);
-    if tile.y == 2. {
-        // Inclined strata and thin mineral veins continue through exposed rock.
-        let strata = vec3f(0.1875, 0.8125, -0.125);
-        let layer = dot(q, strata) + 0.66 * broad + 0.125 * fine;
-        let offset = fract(layer) - 0.46;
-        let vein = abs(offset);
-        let bevel = sign(offset) * (strata + 0.66 * db + 0.125 * df);
-        let rock = mix(vec3f(0.30, 0.34, 0.45), vec3f(0.74, 0.76, 0.83), shade);
-        if vein < 0.025 {
-            let mineral = mix(vec3f(0.27, 0.57, 0.61), vec3f(0.72, 0.91, 0.88), shade);
-            return Surface(mineral, 0.4 * relief, -1.);
-        }
-        if vein < 0.069 { return Surface(rock * 0.77, relief + bevel, 0.75); }
-        return Surface(rock, relief, finish);
-    }
-    if tile.y == 10. {
-        return Surface(mix(vec3f(0.76, 0.45, 0.28), vec3f(1., 0.89, 0.59), shade), relief, finish);
-    }
-    if tile.y == 11. {
-        // Wind-packed snow has a soft blue cast and sparse glossy crystals.
-        let drift = mix(vec3f(0.67, 0.79, 0.92), vec3f(0.99, 1., 1.), shade);
-        if grit > 0.984 { return Surface(vec3f(1.), relief, -1.); }
-        return Surface(drift, db + 0.09 * df, 0.24 * finish);
-    }
-    if tile.y == 13. {
-        // Smooth, dark puddles collect in the low points of the mud.
-        let wet = 1. - smoothstep(0.32, 0.48, broad + 0.13 * (fine - 0.5));
-        let clay = mix(vec3f(0.24, 0.16, 0.20), vec3f(0.58, 0.41, 0.32), shade);
-        return Surface(clay * (1. - 0.22 * wet), relief * (1. - 0.92 * wet),
-                       mix(0.65 + 0.3 * finish, -1., wet));
-    }
-    if tile.y == 18. {
-        // The beds of sandstone ripple through the cliff. The 256-block
-        // coordinate wrap spans a whole number of layers in every axis.
-        let strata = vec3f(0.0625, 1.5, 0.03125);
-        let layer = fract(dot(q, strata) + 0.52 * broad + 0.04 * fine);
-        let seam = abs(layer - 0.5);
-        let tint = 0.66 * shade + 0.34 * floor(4. * layer) / 3.;
-        let rock = mix(vec3f(0.59, 0.26, 0.20), vec3f(1., 0.76, 0.53), tint);
-        let bevel = sign(layer - 0.5) * (strata + 0.52 * db + 0.04 * df);
-        if seam < 0.065 { return Surface(rock * 0.81, relief + 0.6 * bevel, 0.86); }
-        return Surface(rock, relief, finish);
-    }
-    if (tile.y == 1. || tile.y == 12.) && tile.x < 2. {
-        // Side UVs measure the distance below the actual sloping turf edge.
-        let depth = select(floor(16. * uv.y), 0., tile.x == 0.);
-        let fringe = floor(2. + 3. * broad + 2. * fine + grit);
-        if tile.y == 12. && depth <= fringe {
-            let straw = mix(vec3f(0.52, 0.40, 0.15), vec3f(1., 0.90, 0.52), shade);
-            let edge = select(straw * (1. - 0.052 * depth), vec3f(0.53, 0.38, 0.18), depth == fringe);
-            return Surface(edge, relief, finish);
-        }
-        if depth < fringe {
-            var grass = mix(vec3f(0.12, 0.53, 0.41), vec3f(0.53, 0.90, 0.62), shade);
-            grass += vec3f(0.23, 0.04, -0.12) * smoothstep(0.57, 0.9, shade);
-            if grit > 0.993 && broad > 0.55 { grass = vec3f(1., 0.87, 0.52); }
-            return Surface(grass * (1. - 0.052 * depth), relief, finish);
-        }
-        if depth == fringe { return Surface(vec3f(0.20, 0.46, 0.38), relief, finish); }
-        if depth == fringe + 1. { return Surface(vec3f(0.44, 0.24, 0.25), relief, finish); }
-    }
-    // Exposed soil and the earth beneath grass use the very same field.
-    return Surface(mix(vec3f(0.39, 0.21, 0.27), vec3f(0.88, 0.55, 0.31), shade), relief, finish);
-}
-
-// Slice a single irregular cylinder through the entire connected structure.
-// The two radial coordinates are signed distances from the original axis.
-// Only the longitudinal variation repeats, every 256 blocks.
-fn cedar(p: vec3f, side: bool) -> Surface {
-    let v = floor(p * 48. + 0.004) / 48.;
-    let angle = v.y * (6.2831853 / 256.);
-    let drift = vec2f(sin(angle * 17.), cos(angle * 11.));
-    let d = v.xz + drift * 0.042;
-    let warp = noise(d * 2.4 + 0.31 * drift) - 0.5;
-    let fibre = noise(d * 18. + drift) - 0.5;
-    let radius = length(d * vec2f(0.985, 1.034));
-    let growth = 6.5 * (radius + 0.133 * warp + 0.018 * fibre);
-    let age = fract(growth + 0.12 * sin(growth * 0.83));
-    let band = smoothstep(0.04, 0.26, age) * (1. - smoothstep(0.80, 0.99, age));
-    let groove = 1. - smoothstep(0.03, 0.16, min(age, 1. - age));
-    let speck = hash(v.xz * 48. + floor(fract(v.y / 256.) * 1024.)) - 0.5;
-    var c = mix(vec3f(0.53, 0.21, 0.085), vec3f(0.965, 0.62, 0.31),
-                0.32 + 0.52 * band + 0.18 * warp + 0.10 * sin(growth * 1.37));
-    c -= groove * vec3f(0.10, 0.075, 0.043);
-    c += vec3f(0.17, 0.12, 0.085) * (fibre + 0.52 * speck);
-    c = mix(vec3f(0.49, 0.19, 0.075), c, smoothstep(0.02, 0.08, radius));
-    if side {
-        c = c * (0.87 + 0.43 * fibre) - vec3f(0.035, 0.054, 0.035);
-    }
-    let radial = d / max(length(d), 0.001);
-    let ridges = radial * (0.78 * sin(age * 6.2831853) + fibre);
-    return Surface(c, vec3f(ridges.x, 0.12 * speck, ridges.y), groove - 0.6 * band);
+fn ground_noise(p: vec2f, period: f32) -> vec3f {
+    let cell = floor(p);
+    let k = fract(vec4f(cell, cell + 1.) / period) * period;
+    let a = vec2f(hash(k.xy), hash(k.xw));
+    let b = vec2f(hash(k.zy), hash(k.zw));
+    return interpolate_noise(fract(p), a, b);
 }
 
 fn fifth(x: f32) -> f32 {
@@ -595,6 +487,7 @@ fn fragment(in: VertexOut) -> OpaquePixel {
     let dy = dpdy(in.ray);
     let px = dpdx(in.pattern);
     let py = dpdy(in.pattern);
+    let footprint = max(length(px), length(py));
     var color: vec3f;
     if in.tile.y == -1. {
         color = sky(ray) + light_shafts(ray,32.);
@@ -633,9 +526,9 @@ fn fragment(in: VertexOut) -> OpaquePixel {
                 s = Surface(in.light, vec3f(0.), 0.);
                 light = vec3f(1.);
             } else if in.tile.z >= 2. && !plant {
-                s = cedar(in.pattern, in.tile.x == 1.);
+                s = cedar(in.pattern, in.tile.x == 1., footprint);
             } else if in.tile.z == 1. {
-                s = ground(in.pattern, in.tile.xy, in.uv);
+                s = ground(in.pattern, in.tile.xy, in.uv, footprint);
                 if in.contact > 0. {
                     let d = in.uv - 0.5;
                     let contact = 1. - smoothstep(0.06, min(0.5, in.contact + 0.10), length(d));

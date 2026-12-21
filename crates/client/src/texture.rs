@@ -375,6 +375,31 @@ pub fn surface_atlas() -> Vec<u8> {
     image
 }
 
+/// Air and continuous grass never sample their relief tiles. Reuse those
+/// two rows for a periodic lattice, packing all four corners into one fetch.
+pub fn cache_grain(image: &mut [u8]) {
+    // Match hash() in voxel.wgsl at integer grid points.
+    fn sample(x: usize, y: usize) -> u8 {
+        let a = ((x % 32) as f32 * 0.1031).fract();
+        let b = ((y % 32) as f32 * 0.11369).fract();
+        let d = a * (b + 19.19) + b * (a + 19.19);
+        let h = (((a + d) + (b + d)) * (a + d)).fract();
+        (h * 255.).round() as u8
+    }
+
+    for y in 0..32 {
+        for x in 0..32 {
+            let i = (y * WIDTH + x) * 4;
+            image[i..i + 4].copy_from_slice(&[
+                sample(x, y),
+                sample(x, y + 1),
+                sample(x + 1, y),
+                sample(x + 1, y + 1),
+            ]);
+        }
+    }
+}
+
 /// Each material occupies one row of three RGBA8 tiles (top, side, bottom).
 /// The air row is transparent. Cutout sprites follow the solid materials.
 pub fn atlas() -> Vec<u8> {
@@ -446,13 +471,36 @@ mod tests {
         .enumerate()
         {
             let row = atlas_row(block) as usize;
-            // These are also the row numbers used by ground() in voxel.wgsl.
+            // These are also the row numbers used by ground() in renderer/surfaces.wgsl.
             assert_eq!(row, 11 + i);
             assert_eq!(solid_at(row), block);
             assert!(tiles.insert(&image[row * row_bytes..(row + 1) * row_bytes]));
         }
         assert_eq!(atlas_row(Block::new(Block::FLOWER.id(), 3, 0).unwrap()), 19);
         assert_eq!(atlas_row(Block::SPRING) as usize, ROWS - 1);
+    }
+
+    #[test]
+    fn grain_corners_match_across_the_wrap_without_overwriting_relief() {
+        let mut detail = surface_atlas();
+        let original = detail.clone();
+        cache_grain(&mut detail);
+        let pixels = detail.as_chunks::<4>().0;
+        let at = |x: usize, y: usize| pixels[(y % 32) * WIDTH + x % 32];
+        for y in 0..32 {
+            for x in 0..32 {
+                let [_, up, right, diagonal] = at(x, y);
+                assert_eq!(up, at(x, y + 1)[0]);
+                assert_eq!(right, at(x + 1, y)[0]);
+                assert_eq!(diagonal, at(x + 1, y + 1)[0]);
+            }
+        }
+        for row in 0..Block::MATERIAL_COUNT {
+            if solid_at(row).mapping() == Mapping::Individual && !solid_at(row).is_air() {
+                let range = row * WIDTH * SIZE * 4..(row + 1) * WIDTH * SIZE * 4;
+                assert_eq!(detail[range.clone()], original[range]);
+            }
+        }
     }
 
     #[test]

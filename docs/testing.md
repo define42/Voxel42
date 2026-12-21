@@ -139,9 +139,13 @@ With the browser test dependencies above and `make run` active, run these checks
 ```sh
 node tools/materials.mjs http://localhost:8080
 node tools/materials.mjs http://localhost:8080 --webgpu
+node tools/surfaces.mjs http://localhost:8080
+node tools/surfaces.mjs http://localhost:8080 --webgpu
 ```
 
-The test builds a 3×3 cedar square across a chunk boundary, joins an isolated corner, removes the centre and reloads the IndexedDB save. It compares pixels on a surviving block and checks that deliberately clearing the offsets changes those pixels. It disables cast shadows and bloom so light from the changed geometry cannot affect the pixel comparison. It also checks that a rotated piece starts fresh. Both WebGL 2 and WebGPU use Chromium's software renderer. Screenshots go to `dist/materials/`.
+`materials.mjs` builds a 3×3 cedar square across a chunk boundary, joins an isolated corner, removes the centre and reloads the IndexedDB save. It compares pixels on a surviving block and checks that deliberately clearing the offsets changes those pixels. It disables cast shadows and bloom so light from the changed geometry cannot affect the pixel comparison. It also checks that a rotated piece starts fresh. Both WebGL 2 and WebGPU use Chromium's software renderer. Screenshots go to `dist/materials/`.
+
+`surfaces.mjs` places two adjoining blocks of each of the [nine procedural materials](surfaces.jpg) across X = 0. This crosses both a chunk edge and the 256-block wrap in terrain coordinates. The test compares adjacent pixels inside and along the edges of the former 16×16 grid (48×48 for cedar). It also checks that the colour change across X = 0 is comparable to nearby changes, so a visible line at the wrap fails the test.
 
 ## Dynamic lighting
 
@@ -169,11 +173,11 @@ node tools/pbr.mjs http://localhost:8080 --webgpu
 
 The test builds a [sunlit terrace](pbr.png) and observes the same tile from two directions at equal distance and elevation. One camera looks into the sun's reflection. The other looks across the path. Switching between slate, grass and sun crystal isolates the material response from the warm horizon haze. The test requires slate to brighten more than grass and the crystal to retain a highlight. Captures go to `dist/pbr-art/`.
 
-With volumetric lighting, HDR and the low northern sun preset, the mean of the three color channels on the slate patch increased by 45 on a 0–255 scale on both backends. Grass increased by 27 and crystal by 31. The 7.2 reference results for slate and grass were 50 and 15 respectively.
+With volumetric lighting, HDR and the low northern sun preset, the mean of the three color channels on the layered slate patch increased by 55 on a 0–255 scale on both backends. Grass increased by 27 and crystal by 31. The 7.2 reference results for slate and grass were 50 and 15 respectively.
 
 The [shader](../crates/client/src/voxel.wgsl) reconstructs each triangle's normal from camera-relative position derivatives. Gradients in the same coordinates as the pigment perturb that normal and fade as the projected detail gets smaller. This keeps rotated grain and clipped faces aligned. The shader combines the existing diffuse light with GGX highlights, Smith visibility, Schlick Fresnel and a sky approximation in linear color space. Sky and direct sun visibility occupy the upper four bits of the two existing UV bytes. The vertex shader blends day and night colors without a second terrain pass.
 
-The [registry](../crates/client/src/pbr.rs) uploads two four-component vectors per atlas row (1,280 bytes total). An additional 48×304 RGBA8 texture stores height gradients and roughness offsets for tiled materials (57 KiB). Both are generated locally. Rust tests check the shader's table layout, block and plant lookups, clipped UVs, visibility, emission and texture data.
+The [registry](../crates/client/src/pbr.rs) uploads two four-component vectors per atlas row (1,280 bytes total). The first 48×304 pixels of the RGBA8 detail texture store height gradients and roughness offsets for tiled materials (57 KiB). Air and grass leave their relief tiles free. [Rust](../crates/client/src/texture.rs) uses that space to cache a repeating 32×32 lattice, packing the four corners of each cell into one texel. The [surface shader](../crates/client/src/renderer/surfaces.wgsl) interpolates them to compute smooth grain and its slope in one texture read. Rust tests verify that adjacent cells share corners across the wrap and that the cache leaves individual tiles intact.
 
 ## Sunlight and shadows
 

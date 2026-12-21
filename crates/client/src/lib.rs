@@ -31,6 +31,8 @@ const CAMERA_ROWS: usize = 15 + cascade::COUNT * 4 + 1;
 const WORLD_SHADER: &str = concat!(
     include_str!("voxel.wgsl"),
     "\n",
+    include_str!("renderer/surfaces.wgsl"),
+    "\n",
     include_str!("renderer/sky.wgsl"),
     "\n",
     include_str!("renderer/air.wgsl"),
