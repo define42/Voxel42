@@ -23,6 +23,10 @@ impl Block {
         match self.material() {
             Self::WOOD => Mapping::Connected,
             Self::GRASS
+            | Self::BRICK
+            | Self::CRYSTAL
+            | Self::MOSS
+            | Self::CACTUS
             | Self::STONE
             | Self::SOIL
             | Self::SAND
@@ -47,7 +51,8 @@ impl Block {
 }
 
 // Signed displacement from the trunk axis in the wood's local X/Z plane.
-// Zero costs no extra entry. The axial coordinate comes from the world.
+// Placed timber needs no extra entry for zero. The axial coordinate comes
+// from the world. Generated trees keep zero as a marker for natural bark.
 fn pack(v: IVec2) -> Option<u32> {
     let x = i16::try_from(v.x).ok()? as u16;
     let z = i16::try_from(v.y).ok()? as u16;
@@ -67,19 +72,23 @@ impl World {
     pub fn grain(&self, p: I64Vec3) -> u32 {
         self.grains
             .get(&p)
-            .or_else(|| self.branches.get(&chunk_of(p).xz())?.get(&p))
             .copied()
+            .or_else(|| self.tree_grain(p))
             .unwrap_or(0)
+    }
+
+    /// Generated wood has bark, including a trunk with zero axis offset.
+    /// Replacing the cell clears this entry even if the wood ID is unchanged.
+    pub fn tree_grain(&self, p: I64Vec3) -> Option<u32> {
+        self.branches.get(&chunk_of(p).xz())?.get(&p).copied()
     }
 
     pub(super) fn branch(&mut self, p: I64Vec3, root: I64Vec3) {
         let offset = Block::WOOD.cross_section(p - root);
-        if offset != IVec2::ZERO {
-            self.branches
-                .entry(chunk_of(p).xz())
-                .or_default()
-                .insert(p, pack(offset).unwrap());
-        }
+        self.branches
+            .entry(chunk_of(p).xz())
+            .or_default()
+            .insert(p, pack(offset).unwrap());
     }
 
     pub(super) fn edited(&self, p: I64Vec3) -> Option<Block> {
@@ -215,12 +224,6 @@ mod tests {
     #[test]
     fn shapes_share_their_material_mapping() {
         for shape in Shape::ALL {
-            for tile in [Block::BRICK, Block::CRYSTAL, Block::MOSS, Block::CACTUS] {
-                assert_eq!(
-                    tile.with_shape(shape).unwrap().mapping(),
-                    Mapping::Individual
-                );
-            }
             for leaf in [
                 Block::AMBER,
                 Block::RED,
@@ -233,6 +236,10 @@ mod tests {
                 assert_eq!(piece.mapping(), Mapping::Continuous);
             }
             for ground in [
+                Block::BRICK,
+                Block::CRYSTAL,
+                Block::MOSS,
+                Block::CACTUS,
                 Block::GRASS,
                 Block::STONE,
                 Block::SOIL,
@@ -369,6 +376,30 @@ mod tests {
     }
 
     #[test]
+    fn trunk_and_placed_timber_keep_their_finish_across_reload() {
+        let mut world = World::seeded(42);
+        let column = i64vec2(-1, 0);
+        world.load_column(column);
+        let trunk = world
+            .column_keys(column)
+            .flat_map(|key| world.blocks(key))
+            .find_map(|(p, b)| (b == Block::WOOD && p.x == -10 && p.z == 0).then_some(p))
+            .unwrap();
+        assert_eq!(world.tree_grain(trunk), Some(0));
+        world.unload_column(column);
+        assert_eq!(world.tree_grain(trunk), None);
+        world.load_column(column);
+        assert_eq!(world.tree_grain(trunk), Some(0));
+        world.set_saved_edit(trunk, Block::WOOD, 0);
+        assert_eq!(world.tree_grain(trunk), None);
+        world.unload_column(column);
+        world.load_column(column);
+        assert_eq!(world.get(trunk), Block::WOOD);
+        assert_eq!(world.grain(trunk), 0);
+        assert_eq!(world.tree_grain(trunk), None);
+    }
+
+    #[test]
     fn generated_branch_uses_its_trunk_across_a_seam_and_yields_to_edits() {
         let mut world = World::seeded(42);
         let north = I64Vec2::NEG_ONE;
@@ -379,11 +410,13 @@ mod tests {
             .find_map(|(p, b)| (b == Block::WOOD && p.x == -10 && p.z == -1).then_some(p))
             .unwrap();
         assert_eq!(unpack(world.grain(branch)), IVec2::NEG_Y);
+        assert!(world.tree_grain(branch).is_some());
         world.unload_column(north);
         assert!(world.branches.is_empty());
         world.load_column(north);
         assert_eq!(unpack(world.grain(branch)), IVec2::NEG_Y);
         world.set_saved_edit(branch, Block::WOOD, 0);
+        assert_eq!(world.tree_grain(branch), None);
         world.unload_column(north);
         world.load_column(north);
         assert_eq!(world.grain(branch), 0);

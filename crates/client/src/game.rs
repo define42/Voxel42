@@ -432,7 +432,11 @@ impl Game {
                 continue;
             };
             let old = self.world.get(p);
-            let different = old != b || self.world.grain(p) != grain;
+            // A snapshot can replace generated bark with identical wood
+            // and axis coordinates. The side faces still need to be rebuilt.
+            let different = old != b
+                || self.world.grain(p) != grain
+                || (old == Block::WOOD && self.world.tree_grain(p).is_some());
             self.world.set_saved_edit(p, b, grain);
             let key = chunk_of(p);
             if different && self.world.is_loaded(I64Vec2::new(key.x, key.z)) {

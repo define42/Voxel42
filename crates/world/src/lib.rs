@@ -43,8 +43,8 @@ pub struct World {
     seed: Option<u32>,
     edits: HashMap<I64Vec2, HashMap<I64Vec3, Block>>,
     growth: vegetation::Growth,
-    // Only off-axis wood needs extra coordinates. Player offsets survive
-    // eviction. Generated branches belong to their resident terrain column.
+    // Player offsets survive eviction. Generated wood, including zero-offset
+    // trunks, belongs to its resident column and uses the bark finish.
     grains: HashMap<I64Vec3, u32>,
     branches: HashMap<I64Vec2, HashMap<I64Vec3, u32>>,
     // Implicit stone chunks across seams from holes need meshes too. Like

@@ -36,6 +36,7 @@ const cutout = 26;
 const model = 27;
 const dry_cutout = 28;
 const sprig = 29;
+const accent = 30;
 
 struct VertexOut {
     @builtin(position) clip: vec4f,
@@ -49,9 +50,9 @@ struct VertexOut {
     @location(7) exposure: vec2f, // sky, unoccluded sun
 }
 
-// Inverse of Block::rotate. Each of the 24 poses has its own local Y axis
-// and orientation of the cross-section, including faces clipped by slopes.
-fn to_wood(d: vec3f, orientation: i32) -> vec3f {
+// Inverse of Block::rotate. Wood grain and courses of brickwork follow
+// the same 24 poses, including faces clipped by slopes.
+fn to_local(d: vec3f, orientation: i32) -> vec3f {
     var p = d;
     switch orientation / 4 {
         case 1: { p = vec3f(d.z, d.y, -d.x); }
@@ -113,7 +114,17 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
         let cell = floor(pos) - high;
         let center = origin + cell + 0.5;
         let delta = pos - cell;
-        if mapping == sprig {
+        if mapping == accent {
+            let anchor = fract((origin + camera.phase.xyz) / 256.) * 256.;
+            let fade = 1. - smoothstep(11., 18., length(origin - camera.eye_time.xyz));
+            if tile.x == 1. {
+                // Shrink each group of spines about its own attachment.
+                let roots = vec3i(grain.y, grain.y >> 4u, grain.y >> 8u) & vec3i(15);
+                p = vec3f(roots) / 16. - 0.5 + pos * fade;
+            } else {
+                p = (pos + leaf_wind(anchor) * (f32(grain.x) * 0.001)) * fade;
+            }
+        } else if mapping == sprig {
             // Unlike a garden plant, a sprig is anchored at a fractional
             // point on the crown. Its model is relative to that attachment.
             p = sprig_offset(origin, pos, grain);
@@ -136,16 +147,18 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
             // keeps interpolation local even at a 255 -> 0 world seam.
             let phase = fract((origin + cell + camera.phase.xyz) / 256.) * 256.;
             out.pattern = phase + delta;
-            if mapping >= 2 {
-                let d = to_wood(delta - 0.5, mapping - 2);
-                let local = to_wood(phase + 0.5, mapping - 2);
+            if tile.y == 6. && grain.y != 0 {
+                out.pattern = to_local(out.pattern, grain.y);
+            } else if mapping >= 2 {
+                let d = to_local(delta - 0.5, mapping - 2);
+                let local = to_local(phase + 0.5, mapping - 2);
                 // Vary grain between trees, using their shared axis as the seed.
                 let axis = floor(local.xz) - vec2f(grain);
                 let offset = fract(dot(axis, vec2f(23., 67.)) / 256.) * 256.;
                 out.pattern = d + vec3f(f32(grain.x), local.y + offset, f32(grain.y));
             }
         }
-        if mapping != sprig && all(center == camera.selected.xyz) {
+        if mapping < sprig && all(center == camera.selected.xyz) {
             // A clipped side can comprise two quads. Mark only its outer
             // boundaries so the shared cut never appears in the outline.
             let edges = flags >> 4u;
@@ -532,11 +545,21 @@ fn fragment(in: VertexOut) -> OpaquePixel {
                 if in.tile.x == 0. {
                     glow = leaf_transmission(s.albedo, in.ray, face, in.exposure, 0.);
                 }
-            } else if in.tile.z == f32(model) {
+            } else if in.tile.z == f32(model) || in.tile.z == f32(accent) {
                 s = Surface(in.light, vec3f(0.), 0.);
                 light = vec3f(1.);
+            } else if in.tile.z >= 2. && !plant && in.tile.x == 3. {
+                s = bark(in.pattern, footprint);
             } else if in.tile.z >= 2. && !plant {
                 s = cedar(in.pattern, in.tile.x == 1., footprint);
+            } else if in.tile.y == 5. {
+                s = sun_crystal(in.pattern, face, ray, footprint);
+            } else if in.tile.y == 6. {
+                s = brickwork(in.pattern, in.tile.x == 1., footprint);
+            } else if in.tile.y == 9. {
+                s = moss(in.pattern, footprint);
+            } else if in.tile.y == 16. {
+                s = cactus(in.pattern, face, footprint);
             } else if in.tile.z == 1. && foliage_row(in.tile.y) {
                 s = canopy(in.pattern, in.tile.y, footprint);
                 glow = leaf_transmission(s.albedo, in.ray, face, in.exposure, 1.12);
@@ -552,16 +575,11 @@ fn fragment(in: VertexOut) -> OpaquePixel {
                 let at = (in.tile.xy + clamp(in.uv, vec2f(0.002), vec2f(0.998))) * 16.;
                 let texel = textureSampleLevel(atlas, pixels, at / vec2f(textureDimensions(atlas)), 0.);
                 if texel.a < 0.5 { discard; }
-                var relief = vec3f(0.);
-                if !plant {
-                    let uv = at / vec2f(textureDimensions(surface_atlas));
-                    relief = (255. * textureSampleLevel(surface_atlas, pixels, uv, 0.).rgb - 128.) / 127.;
-                }
                 // Lift green foliage to straw or olive with the instance's
                 // model tint. Retain the red berries and brown stems.
                 var albedo = texel.rgb;
                 if in.tile.z == f32(dry_cutout) { albedo.r = max(albedo.r, albedo.g); }
-                s = Surface(albedo, vec3f(relief.xy, 0.), relief.z);
+                s = Surface(albedo, vec3f(0.), 0.);
             }
             var gradient = (cross(dy, area) * dot(px, s.gradient)
                           + cross(area, dx) * dot(py, s.gradient)) / area2;

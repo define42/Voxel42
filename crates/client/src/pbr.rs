@@ -40,7 +40,8 @@ pub const fn get(block: Block) -> Material {
         },
         Block::BRICK => dielectric(0.79, 0.038, 0.32, 0.09),
         Block::SOIL => dielectric(0.96, 0.025, 0.16, 0.04),
-        Block::MOSS => dielectric(0.90, 0.023, 0.14, 0.08),
+        // Dry tips stay matte. Damp hollows catch a broader sky reflection.
+        Block::MOSS => dielectric(0.90, 0.023, 0.14, 0.48),
         Block::SAND => dielectric(0.86, 0.038, 0.12, 0.09),
         Block::SNOW => dielectric(0.79, 0.022, 0.09, 0.47),
         Block::DRY_GRASS => dielectric(0.94, 0.025, 0.14, 0.06),

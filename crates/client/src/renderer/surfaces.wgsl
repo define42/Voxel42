@@ -6,7 +6,7 @@ struct Field {
     slope: vec3f,
 }
 
-// The first 32x32 texels hold noise corners packed by texture::cache_grain.
+// The first 32x32 texels hold noise corners packed by texture::surface_atlas.
 fn grain_noise(p: vec2f) -> vec3f {
     let corners = textureLoad(surface_atlas, vec2i(floor(p)) & vec2i(31), 0);
     return interpolate_noise(fract(p), corners.xy, corners.zw);

@@ -49,19 +49,32 @@ try {
   const materials = {
     grass: 1, slate: 2, cedar: 3, soil: 7, sand: 10, snow: 107, dryGrass: 108, mud: 109, sandstone: 114,
     amber: 4, red: 8, needles: 110, broadleaf: 111, acacia: 113,
+    brick: 6, moss: 9, cactus: 112, crystal: 5,
   };
   const capture = async clip => "data:image/png;base64," + (await page.screenshot({ clip })).toString("base64");
+  const changedPixels = (before, after) => page.evaluate(async images => {
+    const [a, b] = await Promise.all(images.map(window.pixels));
+    const changedChannel = i => Math.abs(a.data[i] - b.data[i]) > 4;
+    let changed = 0;
+    for (let i = 0; i < a.data.length; i += 4) {
+      if (changedChannel(i) || changedChannel(i + 1) || changedChannel(i + 2)) changed++;
+    }
+    return changed;
+  }, [before, after]);
+  const top = () => capture({ x: 0, y: 0, width: 320, height: 160 });
   for (const [name, id] of Object.entries(materials)) {
     await page.evaluate(id => window.show(id), id);
-    const src = await capture({ x: 0, y: 0, width: 320, height: 160 });
-    const result = await page.evaluate(async ({ src, cells }) => {
+    const src = await top();
+    const result = await page.evaluate(async ({ src, name }) => {
       const { data, width } = await window.pixels(src);
+      const cells = name === "cedar" ? 48 : 16;
       const inside = [], edges = [], seam = [], nearby = [];
       // Project X = 0 from eye X = 0.5. Pitch stops just short of vertical,
       // so the pixels per block change slightly from row to row.
       const pitch = 1.54, focal = 320 / Math.tan(34 * Math.PI / 180);
+      const scaleAt = y => (focal * Math.sin(pitch) - (320 - y - 0.5) * Math.cos(pitch)) / 1.62;
       for (let y = 16; y < 152; y++) {
-        const scale = (focal * Math.sin(pitch) - (320 - y - 0.5) * Math.cos(pitch)) / 1.62;
+        const scale = scaleAt(y);
         const boundary = 320 - 0.5 * scale;
         for (let x = 70; x < 280; x++) {
           const i = (y * width + x) * 4;
@@ -78,29 +91,59 @@ try {
         }
       }
       const mean = values => values.reduce((a, b) => a + b, 0) / values.length;
+      if (name === "brick") {
+        // The middle of two successive courses projects to rows 82 and
+        // 153. Joints alternate between X = -1/8 and X = +1/8, so the
+        // red channel should be lower on opposite sides in those rows.
+        const clay = (x, y) => {
+          const column = Math.floor(320 + (x - 0.5) * scaleAt(y));
+          const red = [];
+          for (let j = y - 6; j <= y + 6; j++) red.push(data[(j * width + column) * 4]);
+          return mean(red);
+        };
+        if (clay(0.125, 82) - clay(-0.125, 82) < 12 || clay(-0.125, 153) - clay(0.125, 153) < 12) {
+          throw Error("Brick mortar no longer staggers across X = 0");
+        }
+      }
       return { inside: mean(inside), edges: mean(edges), seam: mean(seam), nearby: mean(nearby) };
-    }, { src, cells: name === "cedar" ? 48 : 16 });
+    }, { src, name });
     const { inside, edges, seam, nearby } = result;
     console.log(name, ...[inside, edges, seam, nearby].map(x => x.toFixed(2)));
     // The old shader averages under 0.05 inside cells. Allow natural
     // variation near the wrap, but reject an isolated hard line there.
     assert.ok(inside > 0.25 && inside > 0.45 * edges, name + " still changes mostly at grid edges");
-    assert.ok(seam < 2 * nearby + 0.75, name + " has a visible seam at X = 0");
+    // Each cactus has a separate radial cap, even when planted side by side.
+    if (name !== "cactus") {
+      assert.ok(seam < 2 * nearby + 0.75, name + " has a visible seam at X = 0");
+    }
+    if (name === "crystal") {
+      // The old two-radians-per-second pulse is equal at 0 and π/2 s.
+      // Moving glints should change pixels even with that pulse matched.
+      await page.evaluate(() => {
+        game.resize(48, 48);
+        for (let i = 0; i < 16; i++) game.frame(Math.PI / 32, 0, 0, false, false);
+        game.resize(640, 640);
+        game.frame(0, 0, 0, false, false);
+      });
+      const glints = await changedPixels(src, await top());
+      console.log("Crystal highlights changed", glints, "pixels");
+      assert.ok(glints > 10, "Crystal glints are static");
+    }
   }
 
   // Look north across the river at a row of south-facing blocks. At both
   // azimuths the sun is behind the row. Slate controls for changes in haze.
   const row = ["red", "amber", "slate", "slate", "broadleaf", "acacia", "needles"];
-  await page.evaluate(({ ids, slate }) => {
+  await page.evaluate(ids => {
     game.look(0, game.pose()[4]);
     game.set_volumetrics(false);
-    window.placeRow = (y, z, stone = false) => {
-      game.apply_batch(ids.flatMap((id, i) => [i - 3, y, z, stone ? slate : id]).map(BigInt));
+    window.placeRow = (y, z, material) => {
+      game.apply_batch(ids.flatMap((id, i) => [i - 3, y, z, material ?? id]).map(BigInt));
       game.frame(0, 0, 0, false, false);
       return game.stats()[2];
     };
     window.placeRow(7, 4);
-  }, { ids: row.map(name => materials[name]), slate: materials.slate });
+  }, row.map(name => materials[name]));
   async function wall(azimuth, ticks = 0) {
     await page.evaluate(({ azimuth, ticks }) => {
       game.set_sun(azimuth, 25);
@@ -138,16 +181,50 @@ try {
     assert.ok(motion > control.motion + 0.5, name + " no longer moves in the wind");
   }
   // Substituting slate leaves the solid faces unchanged. The only extra
-  // triangles should come from sprigs on the near row, never the distant one.
-  const extra = await page.evaluate(() => {
+  // triangles should come from details on the near row, never the distant one.
+  const extra = await page.evaluate(({ slate, moss, cactus }) => {
     if (game.stats()[3]) throw Error("Terrain still streaming during triangle comparison");
-    const near = game.stats()[2] - window.placeRow(7, 4, true);
-    const far = window.placeRow(18, -15) - window.placeRow(18, -15, true);
-    return { near, far };
+    function count(y, z) {
+      const leaves = window.placeRow(y, z);
+      const strands = window.placeRow(y, z, moss);
+      const spines = window.placeRow(y, z, cactus);
+      const base = window.placeRow(y, z, slate);
+      return { leaves: leaves - base, strands: strands - base, spines: spines - base };
+    }
+    return { near: count(7, 4), far: count(18, -15) };
+  }, materials);
+  console.log("Additional triangles", extra);
+  for (const name of Object.keys(extra.near)) {
+    assert.ok(extra.near[name] > 0, "No nearby " + name);
+    assert.equal(extra.far[name], 0, "Distant blocks still submit " + name);
+  }
+
+  // Face the tree at the crossing. Replacing the trunk with sawn timber
+  // changes its finish even though both have ID 3 and zero grain offsets.
+  const log = await page.evaluate(() => {
+    game.visit(5n, 10n);
+    game.look(Math.PI / 2 - game.pose()[3], game.pose()[4]);
+    game.set_sun(249, 25);
+    game.frame(0, 0, 0, false, false);
+    return [game.target_info()[0], ...game.propose(-1, 0, 0, 0)];
   });
-  console.log("Additional sprig triangles", extra);
-  assert.ok(extra.near > 0, "No 3D leaves on nearby blocks");
-  assert.equal(extra.far, 0, "Distant leaves still submit 3D sprigs");
+  assert.deepEqual(log, [3, 10n, 7n, 10n, 0n]);
+  const trunk = () => capture({ x: 282, y: 296, width: 76, height: 68 });
+  const bark = await trunk();
+  await page.evaluate(() => {
+    game.apply_batch([10n, 7n, 10n, 3n]);
+    game.frame(0, 0, 0, false, false);
+  });
+  const timber = await trunk();
+  const changed = await changedPixels(bark, timber);
+  console.log("Replacing bark with timber changed", changed, "pixels");
+  assert.ok(changed > 1000, "An identical saved timber edit did not replace the bark");
+  await page.evaluate(() => {
+    game.apply(10n, 7n, 10n, 0);
+    game.apply(10n, 7n, 10n, 3);
+    game.frame(0, 0, 0, false, false);
+  });
+  assert.ok(timber === await trunk(), "Placing timber in a mined trunk restored bark");
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

@@ -159,7 +159,9 @@ impl World {
 
     fn tree(&mut self, root: I64Vec3, height: i64, red: bool) {
         for h in 0..height {
-            self.set(root + I64Vec3::Y * h, Block::WOOD);
+            let p = root + I64Vec3::Y * h;
+            self.set(p, Block::WOOD);
+            self.branch(p, root);
         }
         let top = root + I64Vec3::Y * height;
         for (dx, dy, dz) in [(-2, -1, 0), (2, 0, 1), (0, 0, -2), (0, 2, 0)] {
@@ -183,6 +185,17 @@ mod tests {
     use super::*;
     use crate::player::Player;
     use glam::Vec3;
+
+    #[test]
+    fn island_trunks_have_bark_and_bridge_timbers_do_not() {
+        let world = World::islands();
+        let trunk = i64vec3(20, 20, -39);
+        let bridge = i64vec3(3, 4, 0);
+        assert_eq!(world.get(trunk), Block::WOOD);
+        assert_eq!(world.get(bridge), Block::WOOD);
+        assert_eq!(world.tree_grain(trunk), Some(0));
+        assert_eq!(world.tree_grain(bridge), None);
+    }
 
     #[test]
     fn bridge_connects_spawn_island_to_the_garden() {

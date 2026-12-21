@@ -206,8 +206,8 @@ const MOSS: [u32; 6] = [0x174953, 0x185f5a, 0x24735a, 0x338763, 0x47a976, 0x70bf
 const CRYSTAL: [u32; 6] = [0x147c91, 0x14b3bb, 0x0fdfd2, 0x43f4d0, 0x91fff0, 0xf1fff8];
 const WOOD: [u32; 5] = [0x512d39, 0x69393b, 0x7e4037, 0x925339, 0xad673d];
 
-// Stagger each course by half a brick. Keep the recessed mortar in the same
-// place in both the pigment and the relief, including across tile boundaries.
+// Stagger each course by half a brick. The toolbar icons and
+// low-cost reflection samples keep the same proportions as the shader.
 fn brick_cell(x: usize, y: usize) -> Option<(usize, usize)> {
     let col = (x + (y / 4) * 4) % 8;
     let row = y % 4;
@@ -215,7 +215,7 @@ fn brick_cell(x: usize, y: usize) -> Option<(usize, usize)> {
 }
 
 // Stagger the spines on raised ribs. The cap gathers those ribs around
-// a bright new growth point, with the same contours in its normal map.
+// a bright new growth point.
 fn cactus(x: usize, y: usize, side: bool) -> usize {
     if side {
         return match (x % 4, (y + 3 * (x / 4)) % 8) {
@@ -297,79 +297,11 @@ fn texels(x: usize, y: usize) -> [(Block, [u32; 3]); Block::MATERIAL_COUNT - 1] 
     ]
 }
 
-// Signed tile-space height derivatives and roughness offset. Each shape
-// reuses the same tile, projected into its own face plane by the shader.
-fn surface(block: Block, x: usize, y: usize) -> [i16; 3] {
-    let side = x / SIZE == 1;
-    let x = x % SIZE;
-    match block {
-        Block::BRICK => match brick_cell(x, y) {
-            None => [0, 0, 110],
-            Some((u, v)) => {
-                let bevel = |n, end| match n {
-                    0 => 85,
-                    n if n == end => -85,
-                    _ => 0,
-                };
-                [bevel(u, 6), bevel(v, 2), -25]
-            }
-        },
-        Block::CRYSTAL => {
-            // Four planar facets meet at the bright diagonal ridge. Use a
-            // steeper bevel around the perimeter and polish the narrow crest.
-            let u = (2 * x) as i16 - (SIZE - 1) as i16;
-            let v = (2 * y) as i16 - (SIZE - 1) as i16;
-            let rim = (SIZE - 3) as i16;
-            if FACETS[y][x] == b'5' {
-                [0, 0, -100]
-            } else if u.abs().max(v.abs()) >= rim {
-                let bevel = |n: i16| if n.abs() >= rim { -85 * n.signum() } else { 0 };
-                [bevel(u), bevel(v), 64]
-            } else {
-                let ridge = -57 * (u + v + 1).signum();
-                let cut = -24 * (u - v).signum();
-                [ridge + cut, ridge - cut, 0]
-            }
-        }
-        Block::MOSS | Block::CACTUS => {
-            // Take central differences within this tile, wrapping each edge.
-            let height = |x: usize, y: usize| {
-                let (x, y) = (x % SIZE, y % SIZE);
-                if block == Block::CACTUS {
-                    cactus(x, y, side) as i16
-                } else {
-                    i16::from(FOLIAGE[y][x] - b'0')
-                }
-            };
-            [
-                14 * (height(x + 1, y) - height(x + SIZE - 1, y)),
-                14 * (height(x, y + 1) - height(x, y + SIZE - 1)),
-                50 - 20 * height(x, y),
-            ]
-        }
-        _ => [0; 3],
-    }
-}
-
-/// RGBA8 companion to the solid rows of the color atlas. A byte value of 128
-/// means zero slope or unchanged roughness. Continuous fields use WGSL detail.
+/// The first 32×32 texels cache a repeating noise lattice. Pack each
+/// cell's four corners into one fetch. Creature maps use the full width
+/// of the same texture and follow these 32 rows.
 pub fn surface_atlas() -> Vec<u8> {
-    let mut image = Vec::with_capacity(Block::MATERIAL_COUNT * SIZE * WIDTH * 4);
-    for row in 0..Block::MATERIAL_COUNT {
-        let block = solid_at(row);
-        for y in 0..SIZE {
-            for x in 0..WIDTH {
-                let [du, dv, roughness] = surface(block, x, y).map(|v| (128 + v) as u8);
-                image.extend_from_slice(&[du, dv, roughness, 255]);
-            }
-        }
-    }
-    image
-}
-
-/// Air and continuous grass never sample their relief tiles. Reuse those
-/// two rows for a periodic lattice, packing all four corners into one fetch.
-pub fn cache_grain(image: &mut [u8]) {
+    let mut image = vec![0; WIDTH * 32 * 4];
     // Match hash() in voxel.wgsl at integer grid points.
     fn sample(x: usize, y: usize) -> u8 {
         let a = ((x % 32) as f32 * 0.1031).fract();
@@ -390,6 +322,7 @@ pub fn cache_grain(image: &mut [u8]) {
             ]);
         }
     }
+    image
 }
 
 /// Each material occupies one row of three RGBA8 tiles (top, side, bottom).
@@ -473,10 +406,10 @@ mod tests {
     }
 
     #[test]
-    fn grain_corners_match_across_the_wrap_without_overwriting_relief() {
-        let mut detail = surface_atlas();
-        let original = detail.clone();
-        cache_grain(&mut detail);
+    fn grain_corners_match_across_the_wrap() {
+        let detail = surface_atlas();
+        assert_eq!(detail.len(), WIDTH * 32 * 4);
+        assert!(detail.iter().any(|&v| v > 200));
         let pixels = detail.as_chunks::<4>().0;
         let at = |x: usize, y: usize| pixels[(y % 32) * WIDTH + x % 32];
         for y in 0..32 {
@@ -487,67 +420,31 @@ mod tests {
                 assert_eq!(diagonal, at(x + 1, y + 1)[0]);
             }
         }
-        for row in 0..Block::MATERIAL_COUNT {
-            if solid_at(row).mapping() == Mapping::Individual && !solid_at(row).is_air() {
-                let range = row * WIDTH * SIZE * 4..(row + 1) * WIDTH * SIZE * 4;
-                assert_eq!(detail[range.clone()], original[range]);
+    }
+
+    #[test]
+    fn all_solid_shapes_have_procedural_coordinates() {
+        for row in 1..Block::MATERIAL_COUNT {
+            let block = solid_at(row);
+            assert_eq!(atlas_row(block) as usize, row);
+            for shape in voxel42_world::Shape::ALL {
+                let piece = block.with_shape(shape).unwrap();
+                assert_ne!(piece.mapping(), Mapping::Individual);
+                assert_eq!(atlas_row(piece) as usize, row);
             }
         }
     }
 
     #[test]
-    fn surface_tiles_align_with_individually_mapped_solids() {
-        let detail = surface_atlas();
-        let row_bytes = WIDTH * SIZE * 4;
-        assert_eq!(detail.len(), Block::MATERIAL_COUNT * row_bytes);
-        for (index, row) in detail.chunks_exact(row_bytes).enumerate() {
-            let block = solid_at(index);
-            assert_eq!(atlas_row(block) as usize, index);
-            let pixels = row.as_chunks::<4>().0;
-            let has_detail = pixels.iter().any(|p| p[..3] != [128; 3]);
-            assert_eq!(
-                has_detail,
-                !block.is_air() && block.mapping() == Mapping::Individual
-            );
-            assert!(pixels.iter().all(|p| p[3] == 255 && !p.contains(&0)));
-            for line in pixels.as_chunks::<WIDTH>().0 {
-                let tiles = line.as_chunks::<SIZE>().0;
-                assert_eq!(tiles[0], tiles[2]);
-                assert_eq!(tiles[0] != tiles[1], block == Block::CACTUS);
-            }
-        }
-    }
-
-    #[test]
-    fn brick_bevels_follow_staggered_mortar() {
+    fn brick_icon_retains_staggered_mortar_for_the_toolbar() {
         let color = atlas();
-        let detail = surface_atlas();
         for y in 0..SIZE {
             for x in 0..SIZE {
                 let i = ((usize::from(Block::BRICK.id()) * SIZE + y) * WIDTH + x) * 4;
                 let mortar = color[i..i + 3] == [0x77, 0x44, 0x53];
-                assert_eq!(mortar, detail[i + 2] > 128);
-                if mortar {
-                    assert_eq!(&detail[i..i + 2], &[128, 128]);
-                }
+                assert_eq!(mortar, brick_cell(x, y).is_none());
             }
         }
-        for (x, y) in [(0, 0), (4, 4)] {
-            assert!(surface(Block::BRICK, x, y + 1)[0] > 0);
-            assert!(surface(Block::BRICK, x + 6, y + 1)[0] < 0);
-            assert!(surface(Block::BRICK, x + 3, y)[1] > 0);
-            assert!(surface(Block::BRICK, x + 3, y + 2)[1] < 0);
-        }
-    }
-
-    #[test]
-    fn crystal_planes_share_a_slope_and_moss_wraps_at_the_seams() {
-        let crystal = |x, y| surface(Block::CRYSTAL, x, y);
-        assert_eq!(crystal(5, 3), crystal(6, 3));
-        assert!(crystal(5, 3)[0] > 0 && crystal(9, 11)[0] < 0);
-        assert!(crystal(8, 7)[2] < crystal(5, 3)[2]);
-        let [du, dv, _] = surface(Block::MOSS, 0, 0);
-        assert!(du > 0 && dv < 0);
     }
 
     #[test]

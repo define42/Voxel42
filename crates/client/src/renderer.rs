@@ -365,7 +365,6 @@ impl Renderer {
         });
         // Creature maps share the terrain detail texture and sampler.
         let mut detail = texture::surface_atlas();
-        texture::cache_grain(&mut detail);
         texture::skins::append(&mut detail);
         let detail = device.create_texture_with_data(
             &queue,

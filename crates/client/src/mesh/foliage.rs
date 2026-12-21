@@ -7,13 +7,16 @@ use super::{
 use glam::{IVec3, Vec3, vec3};
 use voxel42_world::Block;
 
+mod fringe;
 mod sprig;
+
+pub(super) use fringe::decorate;
 
 const CUTOUT: i8 = 26;
 const DRY_CUTOUT: i8 = 28;
 const APPEARANCES: usize = Block::PLANTS.len() + plant::VARIANTS.len();
 const GARDEN: usize = 4 * APPEARANCES;
-const _: () = assert!(GARDEN + sprig::COUNT <= u8::MAX as usize + 1);
+const _: () = assert!(GARDEN + sprig::COUNT + fringe::COUNT <= u8::MAX as usize + 1);
 const _: () = assert!(voxel42_world::SIDE == 16);
 const LODS: usize = 3;
 const NEAR: f32 = 10.;
@@ -21,8 +24,8 @@ const MEDIUM: f32 = 28.;
 
 #[derive(Clone, Copy)]
 pub struct Plant {
-    // Sixteenths of a block. Crown sprigs root just inside their solid
-    // cell, so flooring this position always gives the owner.
+    // Sixteenths of a block. Surface details root just inside their
+    // solid cell, so flooring this position always gives the owner.
     local: [u8; 3],
     variant: u8,
 }
@@ -47,7 +50,7 @@ impl Plant {
     }
 
     /// Return the model, camera-relative origin and local light sample.
-    /// A sprig can reach into an adjacent chunk, but its anchor and its
+    /// A detail can reach into an adjacent chunk, but its anchor and its
     /// one-cell lighting margin belong to the chunk containing the solid.
     pub fn visible(self, view: &View, base: Vec3, eye: Vec3) -> Option<(usize, Vec3, IVec3)> {
         let local = self.offset();
@@ -61,7 +64,11 @@ impl Plant {
                 return None;
             }
             let i = variant - GARDEN;
-            light += NORMALS[i % NORMALS.len()];
+            light += if i < sprig::COUNT {
+                NORMALS[i % NORMALS.len()]
+            } else {
+                fringe::normal(i - sprig::COUNT)
+            };
             (p - 0.5, GARDEN * LODS + i)
         };
         view.visible_at(Bounds::cube(1.), corner)?;
@@ -83,7 +90,9 @@ impl Plant {
 }
 
 pub fn models() -> impl Iterator<Item = Vec<Vertex>> {
-    garden_models().chain(sprig::models())
+    garden_models()
+        .chain(sprig::models())
+        .chain(fringe::models())
 }
 
 fn garden_models() -> impl Iterator<Item = Vec<Vertex>> {

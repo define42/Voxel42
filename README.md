@@ -188,11 +188,23 @@ The client calculates light from the blocks in view and their neighbors. It stor
 
 ### Material finishes
 
+All **18 solid materials** now have procedural surfaces on WebGPU and WebGL 2. Existing worlds pick up the finishes automatically. Toolbar icons keep their pixel art.
+
 Build a low wall of slate, add a ramp at one end and follow the turquoise vein around the corner. Up close you can see thin layers of rock and tiny mineral flecks. Step back and the fine grain fades so the layers stay readable.
 
 ![Nine in-game walls and ramps showing slate, sandstone, cedar, grass, dry grass, soil, sand, snow and mud](docs/surfaces.jpg)
 
-The [surface shader](crates/client/src/renderer/surfaces.wgsl) draws these nine finishes from the position on each face. Sand has wind ripples, sandstone has bands of sediment, snow has ice crystals and mud has smooth wet patches. Grass and dry grass meet the soil along an uneven fringe. Cedar fibres follow the beam and [growth rings connect across blocks](#building-with-connected-cedar). Existing builds pick up the new finishes automatically. Toolbar icons keep their pixel art.
+The [surface shader](crates/client/src/renderer/surfaces.wgsl) draws these nine finishes from the position on each face. Sand has wind ripples, sandstone has bands of sediment, snow has ice crystals and mud has smooth wet patches. Grass and dry grass meet the soil along an uneven fringe. Cedar fibres follow the beam and [growth rings connect across blocks](#building-with-connected-cedar).
+
+![The same tree with natural bark and with placed cedar, above close views of clay brick, sun crystal, moss and flowering cacti](docs/finishes.jpg)
+
+- **Cedar** grows with ridged bark, knots, cracks and patches of moss. Mine a trunk and place cedar with **3** in the gap to see the smoother timber. Cut ends show growth rings in both cases.
+- **Clay brick** forms staggered rows with recessed mortar. Build a wall with **6** to see how the rounded edges, firing colours and cracks vary from brick to brick.
+- **Sun crystal** has polished facets and fine fractures. Walk around a crystal to see the inner layer shift as highlights travel across it. The [crystal shader](crates/client/src/renderer/crystal.wgsl) simulates depth while the block stays opaque.
+- **Moss** has soft fibres and damp patches. Loose strands hang from exposed faces and sway in the wind.
+- **Cacti** have vertical ribs lined with gold spines. Look for pink blossoms on some upright tips in the [desert](http://localhost:8080/?seed=42&x=96&z=96).
+
+The [3D strands, spines and blossoms](crates/client/src/mesh/foliage/fringe.rs) fade out between 11 and 18 blocks away. Mining the block removes them too. They have no separate collision or saved state. Sloped cactus pieces keep only the [surface detail](crates/client/src/renderer/finishes.wgsl).
 
 Lay a path of slate beside grass and cedar. Look along the path toward the low sun, then walk around it. The warm highlight travels across the slate, follows the rings in the wood and spreads into a faint sheen on the grass. Place a sun crystal to see the light catch its polished facets. Press **F3** and aim at a nearby block to inspect its base roughness and metallic value.
 
@@ -287,7 +299,7 @@ Select **3** and place one upright cedar block where you want the centre of the 
 | Connected | Cedar | Face neighbours with matching orientation share grain across cubes, slopes and chunk boundaries. Turn or roll the next piece to start a separate beam. |
 | Continuous | Grass, dry grass, slate, soil, sand, snow, mud and sandstone | Colour patches, soil detail and rock veins follow the terrain through neighbouring blocks and sloping faces. |
 | Continuous | Green, amber, red and acacia leaves, pine needles | Leaf patterns and wind follow the crown across block and chunk boundaries. |
-| Individual | Clay brick, sun crystal, cactus and moss | Each piece carries its own 16×16 tile. |
+| Continuous | Clay brick, sun crystal, moss and cactus | Mortar, facets and moss continue across adjoining faces. Cactus ribs run up the stem and each cut end has its own radial pattern. |
 
 Extending a trunk keeps its original centre. When a new piece joins two separate builds, the smaller group takes the larger group's grain. A directly adjoining generated tree keeps its own grain. To bound work during a merge, groups larger than 4,096 pieces keep their existing centres. This limit only affects joining separate groups. You can keep extending a single trunk.
 

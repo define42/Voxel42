@@ -28,6 +28,7 @@ pub struct Vertex {
     position: [f32; 3],
     // UV in twelfths in the low nibbles, sky and direct sun visibility
     // in the high nibbles. Then face + 4 * mapping and atlas row.
+    // Face 3 distinguishes natural bark from a sawn side (face 1).
     // Negative rows are sky (-1) and explorer fabric (-3), water (-4),
     // and creatures (-5).
     material: [i8; 4],
@@ -215,11 +216,16 @@ pub fn build_chunk(
         }
         // Preserve the per-cell tint only on individual tiles. Procedural
         // materials get their variation from the shared field instead.
+        let tree = if block == Block::WOOD {
+            world.tree_grain(p)
+        } else {
+            None
+        };
         let (mapping, grain, tint) = match block.mapping() {
             Mapping::Individual => (0, [0; 2], 0.96 + (noise(p) % 11) as f32 * 0.008),
-            Mapping::Continuous => (1, [0; 2], 1.),
+            Mapping::Continuous => (1, [0, i16::from(block.orientation())], 1.),
             Mapping::Connected => {
-                let g = world.grain(p);
+                let g = tree.unwrap_or_else(|| world.grain(p));
                 (
                     2 + block.orientation() as i8,
                     [g as i16, (g >> 16) as i16],
@@ -284,6 +290,7 @@ pub fn build_chunk(
                 };
                 ((1 - local_y) as i8, tex_v.cross(normal), tex_v)
             };
+            let col = if col == 1 && tree.is_some() { 3 } else { col };
             let cap = bent.then(|| slope::cap_heights(block));
             let quad = std::array::from_fn(|index| {
                 let (i, j) = CORNERS[index];
@@ -341,6 +348,16 @@ pub fn build_chunk(
             && let Some(sprig) = foliage::Plant::sprig(local, block, exposed, noise(p))
         {
             plants.push(sprig);
+        }
+        if exposed != 0 && matches!(material, Block::MOSS | Block::CACTUS) {
+            foliage::decorate(
+                &mut plants,
+                local,
+                block,
+                exposed,
+                noise(p),
+                neighbors.get(local - IVec3::Y),
+            );
         }
     }
     (vertices, plants, water)
