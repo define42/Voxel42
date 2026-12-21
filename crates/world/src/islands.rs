@@ -100,6 +100,14 @@ impl World {
         world.outcrop(i64vec3(8, 5, 5));
         world.outcrop(i64vec3(-4, 5, 8));
         world.outcrop(i64vec3(11, 4, -5));
+        let turf: Vec<_> = world
+            .chunks()
+            .flat_map(|key| world.blocks(key))
+            .filter_map(|(p, block)| (block == Block::GRASS).then_some(p))
+            .collect();
+        for p in turf {
+            world.wild_plant(p);
+        }
         world
     }
 

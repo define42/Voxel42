@@ -4,7 +4,7 @@
   --line: 1px solid #fff4;
   --gold: #ffd476;
   --pad: clamp(16px, 2.4vw, 36px);
-  --slot: clamp(42px, 6vw, 68px);
+  --slot: clamp(42px, 5.25vw, 68px);
   font: 600 14px/1.35 system-ui, sans-serif;
   color: #fffaf0;
   background: #211e33;
@@ -45,17 +45,29 @@ button svg, #hint svg { width: 22px; height: 22px; fill: none; stroke: currentCo
 #inventory { padding-bottom: env(safe-area-inset-bottom) }
 #message { bottom: 36%; background: var(--glass); padding: 7px 15px; border-radius: 7px; white-space: nowrap }
 #message:empty { display: none }
+#plant-target { position: absolute; bottom: calc(50% + 28px); left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 7px; padding: 6px 12px; background: var(--glass); border: var(--line); border-radius: 8px; white-space: nowrap; font-size: 13px }
+#plant-target b { color: var(--gold) }
+#plant-target b::before { content: "·"; margin-right: 7px; color: #fffa }
+/* Keep the canopy visible when aiming at a stem. */
+@media (pointer: fine) and (min-width: 501px) and (min-height: 560px) {
+  #plant-target { top: 57%; bottom: auto }
+  #message:has(+ #plant-target:not([hidden])) { bottom: 30% }
+}
 #material, #hint { text-shadow: 0 2px 4px #151127, 0 0 10px #17102eab }
 #choice { display: flex; justify-content: center; align-items: center; gap: 7px; margin-bottom: 8px; white-space: nowrap }
 #material { font-weight: 700; font-size: 15px; letter-spacing: .3px }
 #choice button { display: flex; gap: 7px; padding: 0 9px; height: 32px; font-size: 13px; border-radius: 8px }
 #choice kbd { color: var(--gold); padding: 0 4px; font-size: 11px }
+#plant-tip { display: flex; align-items: center; height: 32px; gap: 7px; font-size: 13px; padding: 0 9px; border: var(--line); border-radius: 8px; background: var(--glass) }
 #flip-slope[aria-pressed=true] { color: var(--gold); border-color: var(--gold) }
 #slots { position: relative; width: fit-content; margin-inline: auto; gap: 5px; background: #171628be; padding: 6px; border: var(--line); border-radius: 14px; box-shadow: 0 4px 12px #10092540; pointer-events: auto }
 #slots button { position: relative; width: var(--slot); height: var(--slot); padding: 0; border-radius: 8px; background: #48465a99; border-color: #fff2 }
 #slots button:hover { background: #7773849e }
 #slots [aria-pressed=true] { background: #92733f92; border-color: #ffe3a2; box-shadow: inset 0 0 0 2px #ffc660, 0 0 9px #f7b25852 }
 #slots canvas { width: 69%; margin-top: 6%; image-rendering: pixelated; filter: drop-shadow(0 3px 1px #16102570) }
+#slots .plant canvas { width: 78% }
+#slots .plant b { position: absolute; right: 2px; bottom: 2px; background: #171628ed; color: var(--gold); border-radius: 4px; padding: 1px 4px; font: 800 11px/1.2 system-ui; font-variant-numeric: tabular-nums }
+#slots .plant b:empty { display: none }
 #slots small { position: absolute; left: 7px; top: 3px; font-size: 11px; font-weight: 700; color: #fffc; text-shadow: 1px 1px 3px #19142a }
 #help { left: var(--pad); bottom: var(--pad); gap: 10px; padding: 0 10px 0 15px }
 kbd { border: var(--line); border-bottom-width: 2px; padding: 1px 5px; border-radius: 4px; font: 600 12px/1.35 system-ui }
@@ -76,10 +88,13 @@ label { display: flex; align-items: center; justify-content: space-between; marg
 input { accent-color: var(--gold); width: 40% }
 select { width: 40%; min-width: 9.5em; font: inherit; color: var(--gold); background: #312d45; border: var(--line); border-radius: 6px; padding: 5px 8px }
 #touch, #touch-guide { display: none }
-@media (max-width: 870px) {
+@media (max-width: 970px) {
   #hint { display: none }
   #compass canvas { width: 220px }
-  :root { --slot: clamp(38px, 8.5vw, 57px) }
+}
+@media (max-width: 800px) {
+  #help { display: none }
+  :root { --slot: clamp(38px, 7vw, 48px) }
 }
 @media (max-width: 700px), (max-height: 500px) {
   #brand { gap: 8px }
@@ -87,29 +102,55 @@ select { width: 40%; min-width: 9.5em; font: inherit; color: var(--gold); backgr
   #brand svg { width: 100px }
   #tools { gap: 6px }
   #tools button { height: 36px; width: 36px; border-radius: 8px }
-  #compass, #help { display: none }
+  #compass { display: none }
   #material { font-size: 13px }
   #choice { margin-bottom: 5px; gap: 5px }
-  #choice button { font-size: 12px; padding: 0 6px; gap: 3px }
+  #choice button, #plant-tip { font-size: 12px; padding: 0 6px; gap: 3px }
   #slots small { left: 5px; top: 2px; font-size: 9px }
+  #slots .plant b { font-size: 10px; padding-inline: 3px }
+}
+@media (max-width: 500px), (max-height: 500px) {
+  #message { bottom: calc(50% + 28px); max-width: 95vw; white-space: normal; width: max-content; font-size: 13px }
+  #message:not(:empty) + #plant-target { display: none }
+}
+/* On narrow screens the six building blocks and four plants each get a row. */
+@media (max-width: 500px), (pointer: coarse) and (orientation: landscape) and (max-width: 739px) {
+  :root { --slot: clamp(40px, 13.4vw, 56px) }
+  #inventory { width: calc(100vw - 12px) }
+  #slots { width: calc(6 * var(--slot) + 39px); flex-wrap: wrap; justify-content: center }
 }
 @media (pointer: coarse) {
   #touch, #touch-guide { display: block }
-  #hint, #help, #slots small, #guide dl, #guide dl+p, #choice kbd { display: none }
+  #hint, #help, #slots small, #guide dl, #guide dl+p, #choice kbd, #plant-target kbd { display: none }
+  /* Phone controls occupy the area below the crosshair on shorter screens. */
+  #stats[hidden] ~ #plant-target { bottom: 74% }
   #slots canvas { margin-top: 0 }
-  #touch > * { position: absolute; pointer-events: auto; touch-action: none; bottom: calc(var(--slot) + 82px); border: var(--line); background: var(--glass) }
+  #touch > * { position: absolute; pointer-events: auto; touch-action: none; bottom: calc(var(--slot) + 82px + env(safe-area-inset-bottom)); border: var(--line); background: var(--glass) }
   #stick { left: var(--pad); width: 100px; height: 100px; border-radius: 50%; background: #22203940 }
   #stick i { position: absolute; inset: 27px; background: #fff8; border-radius: 50%; pointer-events: none }
   #touch button { right: var(--pad); width: 66px; height: 44px; font-size: 13px }
   #touch #jump { margin-bottom: 54px; font-size: 24px }
   #touch #mine { right: calc(var(--pad) + 74px) }
 }
-@media (pointer: coarse) and (orientation: landscape) and (min-width: 560px) {
-  #touch > * { bottom: var(--pad) }
-  :root { --slot: clamp(34px, 5.4vw, 50px) }
+@media (pointer: coarse) and (min-height: 800px) {
+  #stats[hidden] ~ #plant-target { top: calc(50% + 32px); bottom: auto }
+}
+@media (pointer: coarse) and (max-width: 500px) {
+  #touch > * { bottom: calc(2 * var(--slot) + 86px + env(safe-area-inset-bottom)) }
+  #hud:has(#cycle-rise:not([hidden])) #touch > * { bottom: calc(2 * var(--slot) + 108px + env(safe-area-inset-bottom)) }
+}
+@media (pointer: coarse) and (orientation: landscape) and (min-width: 501px) {
+  #touch > * { bottom: calc(var(--pad) + env(safe-area-inset-bottom)) }
+  #inventory { left: calc(50% - 20px); width: auto }
+  :root { --slot: min(5.2vw, 52px) }
+}
+@media (pointer: coarse) and (orientation: landscape) and (min-width: 501px) and (max-width: 739px) {
+  :root { --slot: min(40px, calc((100vw - 300px) / 6), calc(25dvh - 38px)); --pad: 10px }
+  #choice { gap: 3px }
+  #choice button { padding: 0 4px }
 }
 @media (max-width: 380px) {
-  :root { --slot: 13vw; --pad: 10px }
+  :root { --pad: 10px }
   dialog { padding: 16px }
 }
 #online, #stats { position: absolute; top: calc(var(--pad) + 52px); padding: 6px 11px; background: var(--glass); border: var(--line); border-radius: 9px }
@@ -128,6 +169,5 @@ select { width: 40%; min-width: 9.5em; font: inherit; color: var(--gold); backgr
   #choice { flex-wrap: wrap }
   #choice:has(#cycle-rise:not([hidden])) #material { flex-basis: 100% }
   #choice kbd { display: none }
-  #hud:has(#cycle-rise:not([hidden])) #touch > * { bottom: calc(var(--slot) + 99px) }
   #stats { top: calc(var(--pad) + 96px); font-size: 11px }
 }

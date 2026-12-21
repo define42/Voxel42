@@ -73,17 +73,29 @@ impl Block {
     pub const MOSS: Self = Self(9);
     pub const SAND: Self = Self(10);
 
+    // Independent vegetation follows the existing ten shape ranges. The
+    // state stores the growth stage and only the upright pose is valid.
+    pub const FLOWER: Self = Self(101);
+    pub const MUSHROOM: Self = Self(102);
+    pub const BUSH: Self = Self(103);
+    pub const CROP: Self = Self(104);
+    pub const PLANTS: [Self; 4] = [Self::FLOWER, Self::MUSHROOM, Self::BUSH, Self::CROP];
+
     // Each shape has a fixed range of ten material IDs. Air is always zero.
     const MATERIALS: u16 = 10;
     pub const MATERIAL_COUNT: usize = Self::MATERIALS as usize + 1;
-    pub const COUNT: usize = Self::MATERIALS as usize * Shape::ALL.len() + 1;
-    pub const PALETTE: [Self; 6] = [
+    pub const COUNT: usize = Self::MATERIALS as usize * Shape::ALL.len() + 1 + Self::PLANTS.len();
+    pub const PALETTE: [Self; 10] = [
         Self::GRASS,
         Self::STONE,
         Self::WOOD,
         Self::AMBER,
         Self::CRYSTAL,
         Self::BRICK,
+        Self::FLOWER,
+        Self::MUSHROOM,
+        Self::BUSH,
+        Self::CROP,
     ];
 
     const STATE_SHIFT: u32 = 16;
@@ -93,6 +105,7 @@ impl Block {
     pub const fn new(id: u16, state: u8, orientation: u8) -> Option<Self> {
         if state > Self::FIELD_MASK as u8
             || orientation >= 24
+            || (Self(id as u32).is_plant() && (state > 3 || orientation != 0))
             || (id == 0 && (state != 0 || orientation != 0))
         {
             return None;
@@ -149,11 +162,14 @@ impl Block {
     }
 
     pub fn is_editable(self) -> bool {
+        if self.is_plant() {
+            return self.state() == 0;
+        }
         self.is_air() || Self::PALETTE.contains(&self.material())
     }
 
     pub const fn shape(self) -> Shape {
-        if self.id() <= Self::MATERIALS || !self.is_known() {
+        if self.id() <= Self::MATERIALS || self.id() >= Self::FLOWER.id() {
             return Shape::Cube;
         }
         Shape::ALL[((self.id() - 1) / Self::MATERIALS) as usize]
@@ -165,7 +181,7 @@ impl Block {
     }
 
     pub const fn with_shape(self, shape: Shape) -> Option<Self> {
-        if self.is_air() || !self.is_known() {
+        if self.is_air() || !self.is_known() || (self.is_plant() && !matches!(shape, Shape::Cube)) {
             return None;
         }
         let id = self.material().id() + shape as u16 * Self::MATERIALS;
@@ -181,7 +197,7 @@ impl Block {
     /// Binary thickness mask in NW, NE, SE, SW order, before scaling.
     pub fn heights(self) -> [u8; 4] {
         let mut corners = match self.shape().profile() {
-            Shape::Cube => return [u8::from(!self.is_air()); 4],
+            Shape::Cube => return [u8::from(self.is_solid()); 4],
             Shape::Ramp => [1, 1, 0, 0],
             Shape::Inner => [1, 1, 1, 0],
             Shape::Outer => [0, 1, 0, 0],
@@ -205,7 +221,7 @@ impl Block {
     /// Select a terrain piece from its four shared corner heights. Alternating
     /// high and low corners are saddles, which no single piece can represent.
     pub fn from_heights(material: Self, heights: [u8; 4]) -> Option<Self> {
-        if !material.is_known() || material.is_air() {
+        if !material.is_known() || !material.is_solid() {
             return None;
         }
         let shape = match heights {
@@ -228,7 +244,7 @@ impl Block {
     /// Choose a half-rise piece from corner thicknesses in half blocks.
     /// Inverted pieces hang down from the top of their cell.
     pub fn from_shallow(material: Self, thickness: [u8; 4], inverted: bool) -> Option<Self> {
-        if !material.is_known() || material.is_air() {
+        if !material.is_known() || !material.is_solid() {
             return None;
         }
         let base = *thickness.iter().min()?;
@@ -260,7 +276,7 @@ impl Block {
         let shape = self.shape();
         shape.scale(match shape.profile() {
             Shape::Cube => {
-                if self.is_air() {
+                if !self.is_solid() {
                     0.
                 } else {
                     1.
@@ -380,7 +396,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(ids.len() + 1, Block::COUNT);
+        assert_eq!(ids.len() + 1 + Block::PLANTS.len(), Block::COUNT);
     }
 
     #[test]

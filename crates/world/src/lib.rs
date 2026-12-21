@@ -4,6 +4,7 @@ mod islands;
 mod material;
 pub mod player;
 mod terrain;
+mod vegetation;
 
 use glam::{I64Vec2, I64Vec3, Vec3Swizzles};
 use std::collections::{HashMap, HashSet};
@@ -38,6 +39,7 @@ pub struct World {
     columns: HashMap<I64Vec2, Vec<I64Vec3>>,
     seed: Option<u32>,
     edits: HashMap<I64Vec2, HashMap<I64Vec3, Block>>,
+    growth: vegetation::Growth,
     // Only off-axis wood needs extra coordinates. Player offsets survive
     // eviction. Generated branches belong to their resident terrain column.
     grains: HashMap<I64Vec3, u32>,
@@ -64,7 +66,7 @@ impl World {
     }
 
     pub fn solid(&self, p: I64Vec3) -> bool {
-        self.get(p) != Block::AIR
+        self.get(p).is_solid()
     }
 
     pub fn set(&mut self, p: I64Vec3, block: Block) {
@@ -164,9 +166,10 @@ impl World {
         } else {
             self.grains.remove(&p);
         }
-        self.edits.entry(column).or_default().insert(p, block);
+        let previous = self.edits.entry(column).or_default().insert(p, block);
+        self.growth.track(p, previous, block);
         if self.seed.is_some() {
-            if p.y <= FLOOR && (block.is_air() || block.shape() != Shape::Cube) {
+            if p.y <= FLOOR && (!block.is_solid() || block.shape() != Shape::Cube) {
                 for axis in I64Vec3::AXES {
                     for neighbor in [chunk_of(p - axis), chunk_of(p + axis)] {
                         if neighbor != key && deep(neighbor) {
@@ -181,6 +184,13 @@ impl World {
             if !self.is_loaded(column) {
                 return;
             }
+        }
+        // A save from before wild plants existed can replace their ground
+        // after generation (Ember Isles or a late multiplayer snapshot).
+        // Match wild_plant's ground check, preserving explicit plant edits.
+        let above = p + I64Vec3::Y;
+        if self.get(above).is_plant() && self.edited(above).is_none() {
+            self.set(above, Block::AIR);
         }
         self.set(p, block);
     }

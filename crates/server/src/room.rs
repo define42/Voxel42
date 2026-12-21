@@ -87,8 +87,8 @@ fn snapshot(db: &Connection) -> rusqlite::Result<Vec<Edit>> {
         .collect()
 }
 
-// Connecting two existing timbers can change several grain offsets. Commit
-// the placement and all corrections together before publishing any of them.
+// One transaction covers all growth stages due this tick, or a placement
+// and its related changes (e.g. joined timber or uprooted plants).
 fn save(db: &mut Connection, changes: &[(I64Vec3, Block, u32)]) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
     {
@@ -247,6 +247,38 @@ impl Room {
         }
     }
 
+    pub fn advance_growth(&mut self, elapsed_seconds: u64) -> rusqlite::Result<()> {
+        let changes = self.world.advance_growth(elapsed_seconds);
+        if !changes.is_empty() {
+            self.commit(changes, None)?;
+        }
+        Ok(())
+    }
+
+    // Both game edits and server growth must commit before changing the
+    // in-memory world or notifying observers. Only player edits play sounds.
+    fn commit(
+        &mut self,
+        changes: Vec<(I64Vec3, Block, u32)>,
+        action: Option<(u32, I64Vec3)>,
+    ) -> rusqlite::Result<()> {
+        save(&mut self.db, &changes)?;
+        for (cell, block, grain) in changes {
+            self.world.set_saved_edit(cell, block, grain);
+            let sender = action.and_then(|(id, target)| (cell == target).then_some(id));
+            self.interest.edit(
+                &self.peers,
+                sender,
+                Edit {
+                    cell,
+                    value: block.raw(),
+                    grain,
+                },
+            );
+        }
+        Ok(())
+    }
+
     pub fn apply(&mut self, id: u32, action: Action) -> Result<(), &'static str> {
         // This is a cooperative world. Clients simulate their own movement;
         // the server checks all terrain changes against current geometry.
@@ -290,20 +322,10 @@ impl Room {
         let (sp, cp) = pitch.sin_cos();
         let dir = Vec3::new(sy * cp, sp, -cy * cp);
         let hit = raycast(&self.world, eye, dir, REACH).ok_or("Aim at a nearby block")?;
-        // A ray can pass through the empty half of a ramp. Its cell is
-        // still occupied, even when it adjoins the actual target face.
-        if hit.normal == I64Vec3::ZERO
-            || (!block.is_air() && self.world.solid(target))
-            || target
-                != if block == Block::AIR {
-                    hit.block
-                } else {
-                    hit.block + hit.normal
-                }
-        {
+        if self.world.edit_target(hit, block) != Some(target) {
             return Err("Block changed. Try again.");
         }
-        if block != Block::AIR
+        if block.is_solid()
             && self
                 .peers
                 .values()
@@ -312,23 +334,14 @@ impl Room {
             return Err("A player is in the way");
         }
 
+        let previous = self.world.get(target);
         let changes = self.world.plan_edit(target, block);
-        save(&mut self.db, &changes).map_err(|error| {
+        self.commit(changes, Some((id, target))).map_err(|error| {
             eprintln!("Cannot save block: {error}");
             "Server could not save the edit"
         })?;
-        for (cell, block, grain) in changes {
-            self.world.set_saved_edit(cell, block, grain);
-            // Only the requested edit gets an acknowledgement and sound.
-            self.interest.edit(
-                &self.peers,
-                (cell == target).then_some(id),
-                Edit {
-                    cell,
-                    value: block.raw(),
-                    grain,
-                },
-            );
+        if block.is_air() && previous.is_mature() {
+            self.interest.harvest(id, previous.id());
         }
         Ok(())
     }

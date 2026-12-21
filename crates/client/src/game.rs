@@ -24,6 +24,7 @@ pub struct Game {
     yaw: f32,
     pitch: f32,
     time: f32,
+    target_plant: u32,
 }
 
 #[wasm_bindgen]
@@ -79,6 +80,7 @@ pub async fn start(
         yaw: 0.,
         pitch: 0.,
         time: 0.,
+        target_plant: 0,
     };
     game.set_distance(distance);
     game.respawn();
@@ -86,6 +88,20 @@ pub async fn start(
 }
 
 impl Game {
+    fn commit_local(&mut self, changes: Vec<(I64Vec3, Block, u32)>) -> Vec<i64> {
+        let edits: Vec<_> = changes
+            .into_iter()
+            .flat_map(|(cell, b, grain)| {
+                let record = i64::from(b.raw()) | (i64::from(grain) << 32);
+                [cell.x, cell.y, cell.z, record]
+            })
+            .collect();
+        if !edits.is_empty() {
+            self.apply_batch(&edits);
+        }
+        edits
+    }
+
     fn direction(&self) -> Vec3 {
         let (sy, cy) = self.yaw.sin_cos();
         let (sp, cp) = self.pitch.sin_cos();
@@ -233,23 +249,33 @@ impl Game {
     /// Convert a hotbar action into [x, y, z, packed block] before saving or sending it.
     pub fn propose(&self, slot: i32, state: u32, orientation: u32, shape: u32) -> Option<Vec<i64>> {
         let hit = self.target()?;
-        let (p, block) = if slot == -1 {
-            (hit.block, Block::AIR)
+        let block = if slot == -1 {
+            Block::AIR
         } else {
             let kind = Block::PALETTE.get(usize::try_from(slot).ok()?)?;
-            let block = Block::new(
+            Block::new(
                 kind.id(),
                 state.try_into().ok()?,
                 orientation.try_into().ok()?,
             )?
-            .with_shape(*Shape::ALL.get(shape as usize)?)?;
-            let p = hit.block + hit.normal;
-            if self.player.overlaps_block(p, block) || self.world.solid(p) {
-                return None;
-            }
-            (p, block)
+            .with_shape(*Shape::ALL.get(shape as usize)?)?
         };
-        in_bounds(p).then(|| vec![p.x, p.y, p.z, i64::from(block.raw())])
+        let p = self.world.edit_target(hit, block)?;
+        if self.player.overlaps_block(p, block) {
+            return None;
+        }
+        Some(vec![p.x, p.y, p.z, i64::from(block.raw())])
+    }
+
+    /// The plant under the crosshair during the last rendered frame.
+    pub fn target_plant(&self) -> u32 {
+        self.target_plant
+    }
+
+    /// Solo worlds advance while open. Online clients only apply server updates.
+    pub fn grow(&mut self, seconds: u32) -> Vec<i64> {
+        let changes = self.world.advance_growth(u64::from(seconds));
+        self.commit_local(changes)
     }
 
     /// Local placement. Return the complete batch to persist in one transaction.
@@ -259,17 +285,8 @@ impl Game {
         let Some((block, _)) = decode_edit(p, i64::from(value)) else {
             return Vec::new();
         };
-        let edits: Vec<_> = self
-            .world
-            .plan_edit(p, block)
-            .into_iter()
-            .flat_map(|(cell, b, grain)| {
-                let record = i64::from(b.raw()) | (i64::from(grain) << 32);
-                [cell.x, cell.y, cell.z, record]
-            })
-            .collect();
-        self.apply_batch(&edits);
-        edits
+        let changes = self.world.plan_edit(p, block);
+        self.commit_local(changes)
     }
 
     /// Apply a subscription snapshot or live changes in order. Only the final
@@ -322,12 +339,13 @@ impl Game {
             self.respawn();
         }
         self.stream_terrain(false);
-        self.renderer.draw(
-            self.player.eye(),
-            self.direction(),
-            self.time,
-            self.target().map(|h| h.block),
-        )?;
+        let selected = self.target().map(|hit| hit.block);
+        self.target_plant = selected
+            .map(|p| self.world.get(p))
+            .filter(|b| b.is_plant())
+            .map_or(0, Block::raw);
+        self.renderer
+            .draw(self.player.eye(), self.direction(), self.time, selected)?;
         Ok(self.player.grounded)
     }
 }

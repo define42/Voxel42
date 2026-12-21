@@ -66,7 +66,7 @@ impl World {
         }
     }
 
-    fn edited(&self, p: I64Vec3) -> Option<Block> {
+    pub(super) fn edited(&self, p: I64Vec3) -> Option<Block> {
         self.edits.get(&chunk_of(p).xz())?.get(&p).copied()
     }
 
@@ -75,7 +75,21 @@ impl World {
     /// the complete change atomically before making it visible.
     pub fn plan_edit(&self, p: I64Vec3, block: Block) -> Vec<(I64Vec3, Block, u32)> {
         let mut edits = vec![(p, block, 0)];
-        if block.mapping() != Mapping::Connected || !in_bounds(p) {
+        if !in_bounds(p) {
+            return Vec::new();
+        }
+        // Removing the ground also uproots its plant in the same save batch.
+        if !block.supports_plant() {
+            let above = p + I64Vec3::Y;
+            if self
+                .edited(above)
+                .unwrap_or_else(|| self.get(above))
+                .is_plant()
+            {
+                edits.push((above, Block::AIR, 0));
+            }
+        }
+        if block.mapping() != Mapping::Connected {
             return edits;
         }
         let mut groups: Vec<Group> = Vec::new();

@@ -103,7 +103,7 @@ impl Player {
     }
 
     pub fn overlaps_block(&self, cell: I64Vec3, block: Block) -> bool {
-        if block.is_air() || !self.overlaps(cell) {
+        if !block.is_solid() || !self.overlaps(cell) {
             return false;
         }
         let feet = self.feet.relative_to(cell);
@@ -187,7 +187,7 @@ impl Player {
             for y in lo..=hi {
                 let cell = column.with_y(y);
                 let block = world.get(self.feet.block + cell);
-                if block.is_air() {
+                if !block.is_solid() {
                     continue;
                 }
                 let base = cell.as_vec3();
@@ -239,7 +239,7 @@ impl Player {
             for y in lo..=hi {
                 let cell = column.with_y(y);
                 let block = world.get(self.feet.block + cell);
-                if block.is_air() {
+                if !block.is_solid() {
                     continue;
                 }
                 let [bottom, top] = interval(block, start - cell.as_vec3());
@@ -275,6 +275,32 @@ pub struct Hit {
 /// varies linearly on each triangle. An outer corner can peak between two
 /// clear endpoints, so also check its diagonal ridge.
 fn hit_face(block: Block, entry: I64Vec3, a: Vec3, b: Vec3) -> Option<I64Vec3> {
+    if block.is_plant() {
+        // Only the occupied part of a plant is selectable. A ray beside a
+        // seedling can still reach its supporting soil or the wall behind it.
+        let r = block.plant_radius();
+        let lo = Vec3::new(0.5 - r, 0., 0.5 - r);
+        let hi = Vec3::new(0.5 + r, block.plant_height(), 0.5 + r);
+        let (mut begin, mut end) = (0.0_f32, 1.0_f32);
+        let mut normal = entry;
+        for i in 0..3 {
+            let d = b[i] - a[i];
+            if d.abs() < EPS {
+                if a[i] < lo[i] || a[i] > hi[i] {
+                    return None;
+                }
+                continue;
+            }
+            let t0 = (lo[i] - a[i]) / d;
+            let t1 = (hi[i] - a[i]) / d;
+            if t0.min(t1) > begin {
+                begin = t0.min(t1);
+                normal = I64Vec3::AXES[i] * if d > 0. { -1 } else { 1 };
+            }
+            end = end.min(t0.max(t1));
+        }
+        return (begin <= end).then_some(normal);
+    }
     let inside = |p: Vec3| {
         let depth = if block.inverted() { 1. - p.y } else { p.y };
         depth <= block.thickness(p.x.clamp(0., 1.), p.z.clamp(0., 1.))

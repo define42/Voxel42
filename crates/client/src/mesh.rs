@@ -9,8 +9,11 @@ pub mod view;
 
 // Side intersections can fall at half, quarter or third tile coordinates.
 const UV_SCALE: i8 = 12;
+// Mappings 2..=25 are reserved for all 24 orientations of connected cedar.
+const GARDEN: i8 = 26;
 // A folded cap, a flat base, and at most two quads on each side when
-// inverted pieces cross. Cubes need at most six faces and two plant quads.
+// inverted pieces cross. Cubes need at most six faces and two grass quads.
+// An independent plant occupies its own cell with three cutout quads.
 const MAX_QUADS: u32 = 2 + 1 + 4 * 2;
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -18,7 +21,7 @@ const MAX_QUADS: u32 = 2 + 1 + 4 * 2;
 pub struct Vertex {
     position: [f32; 3],
     // UV in twelfths, face + 4 * mapping, atlas row. Negative rows
-    // are sky (-1), plants (-2), and explorer fabric (-3).
+    // are sky (-1), decorative grass (-2), and explorer fabric (-3).
     material: [i8; 4],
     // RGB lighting. Last byte holds XYZ high corner bits (0..2), downward
     // face (bit 3), and clipped side edges (bits 4..7).
@@ -99,14 +102,14 @@ impl<'a> Neighbors<'a> {
     }
 
     fn solid(&self, local: IVec3) -> bool {
-        !self.get(local).is_air()
+        self.get(local).is_solid()
     }
 
     // Only the occupied end of a slope darkens an adjacent corner.
     fn occludes(&self, cell: IVec3, corner: IVec3) -> u8 {
         let block = self.get(cell);
         if block.shape() == Shape::Cube {
-            return u8::from(!block.is_air());
+            return u8::from(block.is_solid());
         }
         let p = (corner - cell).as_vec3();
         let bottom = block.bottom_height(p.x, p.z);
@@ -133,6 +136,11 @@ pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
     let neighbors = Neighbors::new(world, key);
     for (p, block) in world.blocks(key) {
         let n = noise(p);
+        let local = (p - key * SIDE).as_ivec3();
+        if block.is_plant() {
+            garden(&mut vertices, local.as_vec3(), block, n);
+            continue;
+        }
         // Preserve the per-cell tint only on individual tiles. Procedural
         // materials get their variation from the shared field instead.
         let (mapping, grain, tint) = match block.mapping() {
@@ -147,13 +155,19 @@ pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
                 )
             }
         };
-        let local = (p - key * SIDE).as_ivec3();
         let material = block.material();
         let row = texture::atlas_row(material);
         let slope = block.shape() != Shape::Cube;
         for normal in NORMALS {
             let outer = local + normal;
-            let neighbor = neighbors.get(outer);
+            // A plant occupies the cell but cannot clip another mesh or
+            // darken the ground below it. Keep the actual cell for blades.
+            let occupant = neighbors.get(outer);
+            let neighbor = if occupant.is_plant() {
+                Block::AIR
+            } else {
+                occupant
+            };
             let top = normal.y == 1;
             // Only a flat cap against a flat base seals a vertical seam.
             // Inversion moves the bent surface to the underside.
@@ -239,15 +253,68 @@ pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
                 continue;
             }
             side.emit(&mut vertices, quad, slope && material == Block::GRASS);
-            if !slope && top && col == 0 && material == Block::GRASS && n % 5 < 3 {
-                plants(&mut vertices, center, n, light);
+            if occupant.is_air()
+                && !slope
+                && top
+                && col == 0
+                && material == Block::GRASS
+                && n % 5 < 3
+            {
+                blades(&mut vertices, center, n, light);
             }
         }
     }
     vertices
 }
 
-fn plants(vertices: &mut Vec<Vertex>, base: Vec3, n: u32, light: Vec3) {
+// Crossed upright cutouts give a full silhouette at ground level. A third
+// slice through the flower, cap or leaves keeps it visible from overhead.
+// All vertices stay inside the same cell and hit box used for harvesting.
+fn garden(vertices: &mut Vec<Vertex>, local: Vec3, block: Block, n: u32) {
+    let center = local + vec3(0.5, 0., 0.5);
+    let r = block.plant_radius();
+    let h = block.plant_height();
+    let row = texture::atlas_row(block);
+    let mut slice = |column, offset: Vec3, u: Vec3, v: Vec3, light| {
+        vertices.extend(CORNERS.map(|(i, j)| {
+            // Sum local offsets first. Subtracting a half-height from a
+            // rounded position can put stem bases one ULP below the cell.
+            let delta = offset + u * i as f32 + v * j as f32;
+            Vertex::new(
+                center + delta,
+                [(i > 0) as i8, (j < 0) as i8, GARDEN * 4 + column, row],
+                light,
+            )
+        }));
+    };
+    let tint = 0.96 + (n % 11) as f32 * 0.008;
+    let rise = Vec3::Y * (h * 0.5);
+    for (column, axis, shade) in [(0, Vec3::X, 1.), (2, Vec3::Z, 0.92)] {
+        slice(
+            column,
+            rise,
+            axis * r,
+            rise,
+            vec3(1.05, 1., 0.96) * tint * shade,
+        );
+    }
+    let (width, height) = match (block.kind(), block.state()) {
+        (Block::FLOWER, 3) => (0.82, 0.77),
+        (Block::MUSHROOM, _) => (1., 0.76),
+        (Block::BUSH, 1..=3) => (1., 0.64),
+        (Block::CROP, 1..=3) => (0.95, 0.72),
+        _ => (0.65, 0.61),
+    };
+    slice(
+        1,
+        Vec3::Y * (h * height),
+        Vec3::X * (r * width),
+        Vec3::NEG_Z * (r * width),
+        face_light(IVec3::Y) * tint,
+    );
+}
+
+fn blades(vertices: &mut Vec<Vertex>, base: Vec3, n: u32, light: Vec3) {
     let h = 0.3 + (n % 7) as f32 * 0.065;
     let offset = vec3((n % 13) as f32 - 6., 0., (n % 17) as f32 - 8.) * 0.03;
     for z in [1., -1.] {
@@ -271,6 +338,59 @@ mod tests {
         let mut world = World::default();
         world.set(I64Vec3::ZERO, block);
         build(&world, I64Vec3::ZERO)
+    }
+
+    #[test]
+    fn plant_slices_stay_in_the_selectable_volume_at_every_stage() {
+        for kind in Block::PLANTS {
+            for stage in 0..=3 {
+                let b = Block::new(kind.id(), stage, 0).unwrap();
+                for y in 0..SIDE {
+                    let p = i64vec3(15, y, 0);
+                    let mut world = World::default();
+                    world.set(p, b);
+                    let vertices = build(&world, I64Vec3::ZERO);
+                    assert_eq!(vertices.len(), 12);
+                    let mut seen = [false; 3];
+                    for v in vertices {
+                        assert_eq!(v.material[2] / 4, GARDEN);
+                        assert_eq!(v.material[3], texture::atlas_row(b));
+                        seen[v.face() as usize] = true;
+                        // The selection shader derives the owning cell by flooring.
+                        let pos = Vec3::from_array(v.position);
+                        assert_eq!(pos.floor(), p.as_vec3());
+                        let local = pos - p.as_vec3() - vec3(0.5, 0., 0.5);
+                        assert!(local.x.abs().max(local.z.abs()) <= b.plant_radius() + 1e-5);
+                        assert!(local.y <= b.plant_height() + 1e-5);
+                    }
+                    assert!(seen.into_iter().all(|s| s));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plants_across_a_seam_replace_blades_without_hiding_or_shading_ground() {
+        let p = (0..SIDE)
+            .map(|x| i64vec3(x, SIDE - 1, 0))
+            .find(|&p| noise(p) % 5 < 3)
+            .unwrap();
+        let mut world = World::default();
+        world.set(p, Block::GRASS);
+        let before = build(&world, I64Vec3::ZERO);
+        assert_eq!(before.len(), 24 + 8);
+        let flower = Block::new(Block::FLOWER.id(), 3, 0).unwrap();
+        // Directly above, at an AO corner, and along the shadow ray.
+        for cell in [p + I64Vec3::Y, p + i64vec3(1, 1, 1), p + i64vec3(0, 2, -2)] {
+            world.set(cell, flower);
+        }
+        let after = build(&world, I64Vec3::ZERO);
+        assert_eq!(after.len(), 24);
+        let solid: Vec<_> = before.into_iter().filter(|v| v.material[3] > 0).collect();
+        assert_eq!(
+            bytemuck::cast_slice::<Vertex, u8>(&solid),
+            bytemuck::cast_slice::<Vertex, u8>(&after)
+        );
     }
 
     #[test]

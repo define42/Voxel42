@@ -109,6 +109,7 @@ async function boot() {
   }
   const room = session?.attach(game, {
     notify, edited,
+    harvest(id) { notify(bar.harvest(id)); },
     count(n) {
       el("population").textContent = n + " online";
       el("online").hidden = false;
@@ -124,12 +125,16 @@ async function boot() {
     if (disconnected) return;
     const slot = place ? bar.active : -1;
     const point = game.propose(slot, 0, bar.orientation, bar.shape);
-    if (!point) return notify("Aim at a nearby block");
+    if (!point) return notify(slot >= 6 ? "Plant on clear, level grass or soil" : "Aim at a nearby block");
     const [x, y, z, value] = point;
     const cell = [x, y, z, Number(value)];
     if (room) return room.edit(cell, distance.valueAsNumber);
+    const target = place ? null : game.target_info();
     const batch = game.apply(...cell);
     edited(cell[3]);
+    if (target && target[0] >= 101 && target[0] <= 104 && target[1] === 3) {
+      notify(bar.harvest(target[0]));
+    }
     save?.putBatch(batch).catch(noSave);
   }
 
@@ -222,7 +227,7 @@ async function boot() {
     if (key === "Space" || key.startsWith("Arrow")) event.preventDefault();
     if (event.repeat) return;
     keys.add(key);
-    if (/^Digit[1-6]$/.test(key)) bar.select(+key.slice(-1) - 1);
+    if (/^Digit[0-9]$/.test(key)) bar.select((+key.slice(-1) + 9) % 10);
     if (key === "KeyQ" || key === "KeyE") edit(key === "KeyE");
     if (key === "KeyB") bar.changeShape();
     if (key === "KeyV") bar.changeRise();
@@ -300,12 +305,19 @@ async function boot() {
   };
 
   let last = performance.now(), lastStep = 0, grounded = false;
+  let growthClock = last, plant = 0;
   const axis = (plus, minus) => Number(keys.has(plus)) - Number(keys.has(minus));
   function frame(now) {
     if (disconnected) return;
     const dt = Math.min((now - last) / 1000, 0.1);
     last = now;
     room?.move(now, distance.valueAsNumber);
+    if (!room && now - growthClock >= 1000) {
+      const elapsed = Math.floor((now - growthClock) / 1000);
+      growthClock += elapsed * 1000;
+      const changes = game.grow(elapsed);
+      if (changes.length) save?.putBatch(changes).catch(noSave);
+    }
     if (!panel.open) {
       const forward = axis("KeyW","KeyS") + vertical;
       const strafe = axis("KeyD","KeyA") + horizontal;
@@ -317,6 +329,11 @@ async function boot() {
       if (grounded && (forward || strafe) && now - lastStep > (sprint ? 230 : 350)) {
         sound.play("step");
         lastStep = now;
+      }
+      const target = game.target_plant();
+      if (plant !== target) {
+        plant = target;
+        bar.target(plant & 0xffff, (plant >>> 16) & 31);
       }
       performancePanel.update(now);
       heading(game.heading());

@@ -12,6 +12,9 @@ struct Camera {
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var pixels: sampler;
 
+// Shared with mesh::GARDEN, after the 24 cedar orientations.
+const garden = 26;
+
 struct VertexOut {
     @builtin(position) clip: vec4f,
     @location(0) uv: vec2f,
@@ -46,7 +49,7 @@ fn to_wood(d: vec3f, orientation: i32) -> vec3f {
 fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) light: vec4f,
           @location(3) origin: vec3f, @location(4) grain: vec2i) -> VertexOut {
     let uv = vec2f(material.xy) / 12.;
-    // Only solid blocks encode their mapping in the high bits of the face.
+    // Only editable cells encode their mapping in the high bits of the face.
     let mapping = select(0, material.z / 4, material.w > 0);
     let tile = vec2f(f32(material.z - mapping * 4), f32(material.w));
     var p = pos;
@@ -64,7 +67,7 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
         let cell = floor(pos) - high;
         let center = origin + cell + 0.5;
         let delta = pos - cell;
-        if mapping > 0 {
+        if mapping > 0 && mapping != garden {
             // Wrap the owning cell before adding the fractional corner. This
             // keeps interpolation local even at a 255 -> 0 world seam.
             let phase = fract((origin + cell + camera.phase.xyz) / 256.) * 256.;
@@ -142,20 +145,13 @@ fn sky(ray: vec3f) -> vec3f {
     return color;
 }
 
-fn plant(uv: vec2f, kind: f32) -> vec3f {
+fn blades(uv: vec2f, kind: f32) -> vec3f {
     let pixel = floor(uv * 16.);
     let height = 15.-pixel.y;
     let x = pixel.x-8.;
-    let bloom = kind < 3.;
-    let petals = abs(x) + abs(height-11.);
-    if bloom && petals < 3.5 && abs(x) < 3. {
-        if petals < 1.5 { return vec3f(1.,0.62,0.09); }
-        return select(vec3f(1.,0.36,0.1),vec3f(1.,0.94,0.64),kind==0.);
-    }
     let stalk = floor(x - sign(x)*height*0.33);
     let blade = hash(vec2f(stalk,kind));
-    if !(bloom && x==0. && height<10.) &&
-       (height > blade*12. || abs(stalk) > 5. || blade < 0.37) { discard; }
+    if height > blade*12. || abs(stalk) > 5. || blade < 0.37 { discard; }
     return mix(vec3f(0.065,0.32,0.24), vec3f(0.66,0.86,0.33), blade*0.4+height*0.054);
 }
 
@@ -249,21 +245,25 @@ fn fragment(in: VertexOut) -> @location(0) vec4f {
             let grain = textureSampleLevel(atlas,pixels,texel/vec2f(textureDimensions(atlas)),0.).r;
             color = in.light * (0.73 + grain*0.50);
         } else if in.tile.y == -2. {
-            color = plant(in.uv,in.tile.x) * in.light;
+            color = blades(in.uv,in.tile.x) * in.light;
         } else {
-            if in.tile.z >= 2. {
+            let cutout = in.tile.z == f32(garden);
+            if in.tile.z >= 2. && !cutout {
                 color = cedar(in.pattern, in.tile.x == 1.) * in.light;
             } else if in.tile.z == 1. {
                 color = ground(in.pattern, in.tile.xy, in.uv) * in.light;
             } else {
-                let at = (in.tile.xy + clamp(in.uv,vec2f(0.002),vec2f(0.998))) * 16.;
-                let uv = at / vec2f(textureDimensions(atlas));
-                color = textureSampleLevel(atlas,pixels,uv,0.).rgb * in.light;
+                let at = (in.tile.xy + clamp(in.uv, vec2f(0.002), vec2f(0.998))) * 16.;
+                let texel = textureSampleLevel(atlas, pixels, at / vec2f(textureDimensions(atlas)), 0.);
+                if texel.a < 0.5 { discard; }
+                color = texel.rgb * in.light;
             }
             if in.tile.y == 5. { color *= 1.0+0.1*sin(camera.eye_time.w*2.); }
             if in.edge.x > -0.5 {
+                // A selected plant glows only on the visible silhouette.
                 let outline = any(abs(in.edge - 0.5) > vec3f(0.478));
-                color = mix(color,vec3f(1.,0.96,0.71),select(0.08,0.87,outline));
+                let glow = select(select(0.08, 0.87, outline), 0.24, cutout);
+                color = mix(color, vec3f(1.,0.96,0.71), glow);
             }
         }
         let haze = mix(vec3f(0.67,0.47,0.74), peach, clamp(dot(ray,sun),0.,1.));

@@ -4,7 +4,7 @@ use super::{Action, Edit, Kind};
 use glam::{I64Vec2, I64Vec3};
 use voxel42_world::{in_bounds, player::Position};
 
-const VERSION: u8 = 7;
+const VERSION: u8 = 8;
 const MIN_RADIUS: u8 = 2;
 pub const MAX_RADIUS: u8 = 8;
 
@@ -149,6 +149,11 @@ pub(super) fn edit(out: &mut Vec<u8>, id: u32, edit: &Edit) {
     write_edit(out, edit);
 }
 
+pub fn harvest(out: &mut Vec<u8>, plant: u16) {
+    out.push(9);
+    out.extend(plant.to_le_bytes());
+}
+
 pub fn error(out: &mut Vec<u8>, message: &str) {
     let len = message.floor_char_boundary(usize::from(u16::MAX));
     out.push(6);
@@ -166,13 +171,13 @@ mod tests {
 
     #[test]
     fn handshake_requires_version_radius_and_complete_optional_visit() {
-        let short = hello(&[1, 7, 2]).unwrap();
+        let short = hello(&[1, 8, 2]).unwrap();
         assert_eq!(short.radius, 2);
         assert_eq!(short.visit, None);
-        for invalid in [[1, 6, 4], [2, 7, 4], [1, 7, 1], [1, 7, 9]] {
+        for invalid in [[1, 7, 4], [2, 8, 4], [1, 8, 1], [1, 8, 9]] {
             assert!(hello(&invalid).is_none());
         }
-        let mut bytes = vec![1, 7, 8];
+        let mut bytes = vec![1, 8, 8];
         bytes.extend(FAR.to_le_bytes());
         bytes.extend((-HORIZONTAL_LIMIT).to_le_bytes());
         for n in 0..bytes.len() {
@@ -272,7 +277,7 @@ mod tests {
             grain: 0,
         };
         let mut start = welcome(42, u32::MAX, true, 256);
-        assert_eq!(start, [17, 7, 42, 0, 0, 0, 255, 255, 255, 255, 1, 0, 1]);
+        assert_eq!(start, [17, 8, 42, 0, 0, 0, 255, 255, 255, 255, 1, 0, 1]);
         snapshot(&mut start, &change);
         assert_eq!(start.len(), 42);
         assert_eq!(start[13], 4);
@@ -284,9 +289,13 @@ mod tests {
         edit(&mut updates, 42, &change);
         leave(&mut updates, 7);
         error(&mut updates, "é");
+        harvest(&mut updates, 104);
         assert_eq!(updates[..8], [18, 255, 0, 5, 42, 0, 0, 0]);
         assert_eq!(updates[8..36], start[14..]);
-        assert_eq!(updates[36..], [3, 7, 0, 0, 0, 6, 2, 0, 0xc3, 0xa9]);
+        assert_eq!(
+            updates[36..],
+            [3, 7, 0, 0, 0, 6, 2, 0, 0xc3, 0xa9, 9, 104, 0]
+        );
 
         let timber = Edit {
             grain: 0xffff_0001,

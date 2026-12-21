@@ -168,6 +168,9 @@ function play(socket, game, id, population, callbacks) {
             cells.push(message);
             if (message.id === id) callbacks.edited(message.cell[3]);
             break;
+          case "harvest":
+            callbacks.harvest(message.id);
+            break;
           case "error":
             callbacks.notify(message.message);
             break;

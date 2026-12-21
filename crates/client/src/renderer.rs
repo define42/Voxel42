@@ -7,7 +7,7 @@ use crate::{
 };
 use glam::{I64Vec2, I64Vec3, Mat4, Vec3, i64vec3};
 use std::collections::{HashMap, HashSet};
-use voxel42_world::{Block, SIDE, World, chunk_of, player::Position};
+use voxel42_world::{SIDE, World, chunk_of, player::Position};
 use web_sys::HtmlCanvasElement;
 use wgpu::{
     util::{BufferInitDescriptor, DeviceExt},
@@ -212,7 +212,7 @@ impl Renderer {
             &queue,
             &image(
                 3 * tile,
-                Block::MATERIAL_COUNT as u32 * tile,
+                texture::ROWS as u32 * tile,
                 TextureFormat::Rgba8Unorm,
                 TextureUsages::TEXTURE_BINDING,
             ),

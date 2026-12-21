@@ -246,6 +246,12 @@ impl Interest {
         }
     }
 
+    pub fn harvest(&mut self, id: u32, plant: u16) {
+        if let Some(observer) = self.observers.get_mut(&id) {
+            wire::harvest(&mut observer.pending, plant);
+        }
+    }
+
     pub fn error(&mut self, id: u32, reason: &str) {
         if let Some(observer) = self.observers.get_mut(&id) {
             wire::error(&mut observer.pending, reason);

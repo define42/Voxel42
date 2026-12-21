@@ -39,9 +39,19 @@ enum Command {
 // One owner orders snapshots, database commits and movement. A socket waits
 // for its command before submitting another. Slow network writes are separate.
 fn run_room(mut room: Room, rx: mpsc::Receiver<Command>) {
-    let mut next = Instant::now() + TICK;
+    let mut growth_clock = Instant::now();
+    let mut next = growth_clock + TICK;
     loop {
         if Instant::now() >= next {
+            // Advance in whole seconds, retaining the fractional remainder.
+            // Plant growth continues between visits while the server is up.
+            let elapsed = growth_clock.elapsed().as_secs();
+            if elapsed != 0 {
+                growth_clock += Duration::from_secs(elapsed);
+                if let Err(error) = room.advance_growth(elapsed) {
+                    eprintln!("Cannot save plant growth: {error}");
+                }
+            }
             room.flush();
             next += TICK;
             if next <= Instant::now() {

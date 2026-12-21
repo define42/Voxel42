@@ -1,14 +1,22 @@
 //! Pixel art shared by the world renderer and block icons.
+mod garden;
+
 use voxel42_world::Block;
 
 pub const SIZE: usize = 16;
 const WIDTH: usize = 3 * SIZE;
-const _: () = assert!(Block::MATERIAL_COUNT <= i8::MAX as usize + 1);
+// Group the four garden stages by maturity, with full-size icons first.
+pub const ROWS: usize = Block::MATERIAL_COUNT + 4 * Block::PLANTS.len();
+const _: () = assert!(ROWS <= i8::MAX as usize + 1);
 
 /// GPU rows are small signed indices. Unknown block IDs share the stone
-/// texture, leaving negative rows free for sky, plants and explorers.
+/// texture, leaving negative rows free for sky, blades and explorers.
 pub fn atlas_row(block: Block) -> i8 {
-    if block.is_known() {
+    if block.is_plant() {
+        let species = usize::from(block.id() - Block::FLOWER.id());
+        let stage = usize::from(3 - block.state());
+        (Block::MATERIAL_COUNT + stage * Block::PLANTS.len() + species) as i8
+    } else if block.is_known() {
         block.material().id() as i8
     } else {
         Block::STONE.id() as i8
@@ -190,9 +198,9 @@ fn texels(x: usize, y: usize) -> [(Block, [u32; 3]); Block::MATERIAL_COUNT - 1] 
 }
 
 /// Each material occupies one row of three RGBA8 tiles (top, side, bottom).
-/// The air row is left transparent.
+/// The air row is transparent. Cutout sprites follow the solid materials.
 pub fn atlas() -> Vec<u8> {
-    let mut image = vec![0; WIDTH * SIZE * Block::MATERIAL_COUNT * 4];
+    let mut image = vec![0; WIDTH * SIZE * ROWS * 4];
     for y in 0..SIZE {
         for x in 0..SIZE {
             for (block, faces) in texels(x, y) {
@@ -205,6 +213,17 @@ pub fn atlas() -> Vec<u8> {
             }
         }
     }
+    for kind in Block::PLANTS {
+        for stage in 0..=3 {
+            let block = Block::new(kind.id(), stage, 0).unwrap();
+            let start = atlas_row(block) as usize * SIZE * WIDTH * 4;
+            let row = &mut image[start..start + SIZE * WIDTH * 4];
+            for (i, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let x = i % WIDTH;
+                *pixel = garden::pixel(block, x / SIZE, x % SIZE, i / WIDTH);
+            }
+        }
+    }
     image
 }
 
@@ -213,12 +232,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_air_is_transparent() {
+    fn garden_and_air_allow_transparency_but_solid_tiles_do_not() {
         let image = atlas();
         let row_bytes = WIDTH * SIZE * 4;
-        assert_eq!(image.len(), Block::MATERIAL_COUNT * row_bytes);
+        assert_eq!(image.len(), ROWS * row_bytes);
         assert!(image[..row_bytes].iter().all(|&v| v == 0));
-        assert!(image[row_bytes + 3..].iter().step_by(4).all(|&a| a == 255));
+        assert!(
+            image[row_bytes + 3..Block::MATERIAL_COUNT * row_bytes]
+                .iter()
+                .step_by(4)
+                .all(|&a| a == 255)
+        );
+        for (i, kind) in Block::PLANTS.into_iter().enumerate() {
+            for stage in 0..=3 {
+                let block = Block::new(kind.id(), stage, 0).unwrap();
+                let row = atlas_row(block) as usize;
+                assert_eq!(row, 11 + i + usize::from(3 - stage) * 4);
+                for column in 0..3 {
+                    let opaque = (0..SIZE)
+                        .map(|y| {
+                            let first = row * row_bytes + 4 * (y * WIDTH + column * SIZE);
+                            image[first + 3..first + SIZE * 4]
+                                .iter()
+                                .step_by(4)
+                                .filter(|&&a| a == 255)
+                                .count()
+                        })
+                        .sum::<usize>();
+                    assert!((1..SIZE * SIZE).contains(&opaque));
+                }
+            }
+        }
     }
 
     #[test]

@@ -58,6 +58,17 @@ node tools/coordinates.mjs http://localhost:8080
 
 In a disposable Chromium profile the test checks that seeds and Ember Isles have separate saves and that editing the same cell replaces its value. It reads a cedar block with state 31 and orientation 23 from IndexedDB at Y = 32,767, verifies the values through F3, removes the block, reloads the world and checks its neighbor. It then generates a shaft in memory and targets the block at Y = −32,768. Finally it uses the toolbar to place an east-facing grass ramp, reloads the page, inspects the saved orientation and mines it. It then places a flipped upper amber leaf ramp and checks its ID, orientation and shape after another reload. The Rust suite also writes all 65,536 heights in a column and checks each cell after unloading and regenerating the column.
 
+## Growing and harvesting plants
+
+With the same browser dependencies and `make run` active, run both renderers from a second terminal.
+
+```sh
+node tools/vegetation.mjs http://localhost:8080
+node tools/vegetation.mjs http://localhost:8080 --webgpu
+```
+
+The test uses the toolbar to plant all four species and advances the browser clock through each growth stage. It checks IndexedDB after every stage, reloads a growing wheat plant, verifies that early removal earns nothing and harvests each mature plant without disturbing the ground. Screenshots go to `dist/garden/`. The Rust server tests cover saved growth, multiplayer updates and harvest credit.
+
 ## Connected materials
 
 With the browser test dependencies above and `make run` active, run these checks from a second terminal.

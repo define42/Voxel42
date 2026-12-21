@@ -302,6 +302,195 @@ fn failed_write_never_publishes_or_mutates_a_cell() {
     assert!(snapshot(&room.db).unwrap().is_empty());
 }
 
+// Look straight down at the centre of a small plant, or at the ground
+// beneath it. Build the bed above generated terrain to avoid wild plants.
+const BED: I64Vec3 = i64vec3(0, 24, 8);
+
+fn garden(block: Block) -> Action {
+    Action {
+        block: BED + I64Vec3::Y,
+        feet: [0.5, 0., 0.5],
+        yaw: 0.,
+        radius: 4,
+        kind: Kind::Edit {
+            pitch: -FRAC_PI_2,
+            cell: BED,
+            value: block.raw(),
+        },
+    }
+}
+
+#[test]
+fn growth_survives_restart_and_only_the_harvester_gets_credit() {
+    let path = std::env::temp_dir().join(format!("voxel42-plants-{}.sqlite3", std::process::id()));
+    let crop = |stage| Block::new(Block::CROP.id(), stage, 0).unwrap();
+    let plant = |stage| Edit {
+        cell: BED,
+        value: crop(stage).raw(),
+        grain: 0,
+    };
+    {
+        let mut room = Room::open(&path, 42).unwrap();
+        room.commit(vec![(BED - I64Vec3::Y, Block::GRASS, 0)], None)
+            .unwrap();
+        let mut farmer = room.join(wire::Hello::default());
+        let mut neighbor = room.join(wire::Hello::default());
+        room.apply(farmer.id, garden(Block::CROP)).unwrap();
+        room.flush();
+        batch(&mut farmer);
+        batch(&mut neighbor);
+
+        room.advance_growth(14).unwrap();
+        room.flush();
+        assert!(farmer.events.is_empty() && neighbor.events.is_empty());
+        room.advance_growth(1).unwrap();
+        room.flush();
+        let mut update = wire::batch(2);
+        wire::snapshot(&mut update, &plant(1));
+        assert_eq!(batch(&mut farmer), update);
+        assert_eq!(batch(&mut neighbor), update);
+        assert!(snapshot(&room.db).unwrap().contains(&plant(1)));
+    }
+
+    let mut room = Room::open(&path, 888).unwrap();
+    // Nothing is loaded and no players are online yet.
+    room.advance_growth(15).unwrap();
+    let mut farmer = room.join(wire::Hello::default());
+    assert!(welcome_cells(&farmer).contains(&plant(2)));
+    let mut neighbor = room.join(wire::Hello::default());
+    room.advance_growth(15).unwrap();
+    assert_eq!(room.world.get(BED), crop(3));
+    room.flush();
+    batch(&mut farmer);
+    batch(&mut neighbor);
+
+    let old = room.peers[&farmer.id].feet.block;
+    room.apply(farmer.id, garden(Block::AIR)).unwrap();
+    room.flush();
+    let mut change = wire::batch(2);
+    wire::edit(
+        &mut change,
+        farmer.id,
+        &Edit {
+            cell: BED,
+            value: 0,
+            grain: 0,
+        },
+    );
+    let mut reward = change.clone();
+    wire::harvest(&mut reward, Block::CROP.id());
+    assert_eq!(batch(&mut farmer), reward);
+    let peer = &room.peers[&farmer.id];
+    wire::player(&mut change, farmer.id, peer.feet, peer.yaw, Some(old));
+    assert_eq!(batch(&mut neighbor), change);
+    assert!(room.apply(neighbor.id, garden(Block::AIR)).is_err());
+    assert_eq!(room.world.get(BED - I64Vec3::Y), Block::GRASS);
+    assert!(
+        snapshot(&room.db)
+            .unwrap()
+            .iter()
+            .any(|e| e.cell == BED && e.value == 0)
+    );
+    drop(room);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn planting_checks_support_and_removing_a_seedling_gives_no_credit() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    let mut a = room.join(wire::Hello::default());
+    room.world.set_edit(BED - I64Vec3::Y, Block::STONE);
+    assert!(room.apply(a.id, garden(Block::BUSH)).is_err());
+    room.world.set_edit(BED - I64Vec3::Y, Block::SOIL);
+    for kind in [Block::FLOWER, Block::MUSHROOM, Block::BUSH, Block::CROP] {
+        for state in 1..=3 {
+            let forged = Block::new(kind.id(), state, 0).unwrap();
+            assert_eq!(room.apply(a.id, garden(forged)), Err("Invalid block"));
+        }
+        room.apply(a.id, garden(kind)).unwrap();
+        assert!(room.apply(a.id, garden(kind)).is_err());
+        room.flush();
+        batch(&mut a);
+        room.apply(a.id, garden(Block::AIR)).unwrap();
+        room.flush();
+        let mut expected = wire::batch(1);
+        wire::edit(
+            &mut expected,
+            a.id,
+            &Edit {
+                cell: BED,
+                value: 0,
+                grain: 0,
+            },
+        );
+        assert_eq!(batch(&mut a), expected);
+    }
+    room.advance_growth(45).unwrap();
+    room.flush();
+    assert!(a.events.is_empty());
+    assert!(room.world.get(BED).is_air());
+}
+
+#[test]
+fn removing_the_bed_uproots_the_plant_without_a_harvest() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    let mut player = room.join(wire::Hello::default());
+    let ground = BED - I64Vec3::Y;
+    room.world.set_edit(ground, Block::GRASS);
+    room.apply(player.id, garden(Block::MUSHROOM)).unwrap();
+    room.advance_growth(45).unwrap();
+    room.flush();
+    batch(&mut player);
+    assert!(room.world.get(BED).is_mature());
+
+    // Aim beside the cap to hit the underlying grass directly.
+    let mut remove = garden(Block::AIR);
+    remove.feet[0] = 0.05;
+    if let Kind::Edit { cell, .. } = &mut remove.kind {
+        *cell = ground;
+    }
+    room.apply(player.id, remove).unwrap();
+    room.flush();
+    let air = |cell| Edit {
+        cell,
+        value: 0,
+        grain: 0,
+    };
+    let mut expected = wire::batch(1);
+    wire::edit(&mut expected, player.id, &air(ground));
+    wire::snapshot(&mut expected, &air(BED));
+    assert_eq!(batch(&mut player), expected);
+    let saved = snapshot(&room.db).unwrap();
+    assert!(saved.contains(&air(ground)) && saved.contains(&air(BED)));
+}
+
+#[test]
+fn failed_writes_cannot_publish_growth_or_award_a_harvest() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    let mut a = room.join(wire::Hello::default());
+    room.world.set_edit(BED - I64Vec3::Y, Block::GRASS);
+    room.apply(a.id, garden(Block::FLOWER)).unwrap();
+    room.flush();
+    batch(&mut a);
+    room.db.execute_batch("PRAGMA query_only=ON;").unwrap();
+    assert!(room.advance_growth(15).is_err());
+    room.flush();
+    assert!(a.events.is_empty());
+    assert_eq!(room.world.get(BED), Block::FLOWER);
+    room.db.execute_batch("PRAGMA query_only=OFF;").unwrap();
+    room.advance_growth(1).unwrap();
+    assert_eq!(room.world.get(BED).state(), 1);
+    room.advance_growth(15).unwrap();
+    room.advance_growth(15).unwrap();
+    room.flush();
+    batch(&mut a);
+    room.db.execute_batch("PRAGMA query_only=ON;").unwrap();
+    assert!(room.apply(a.id, garden(Block::AIR)).is_err());
+    room.flush();
+    assert!(a.events.is_empty());
+    assert!(room.world.get(BED).is_mature());
+}
+
 #[test]
 fn joined_wood_commits_all_offsets_before_publishing_one_edit() {
     let mut room = Room::open(":memory:", 42).unwrap();

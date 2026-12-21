@@ -103,6 +103,15 @@ impl World {
                 }
             }
         });
+        for (i, &(height, _, top)) in surface.iter().enumerate() {
+            if top == Block::GRASS {
+                self.wild_plant(i64vec3(
+                    origin.x + i as i64 % SIDE,
+                    height,
+                    origin.y + i as i64 / SIDE,
+                ));
+            }
+        }
         // Player edits take precedence over terrain and decorations, even if a
         // change targets a high, otherwise empty chunk or removes a tree.
         if let Some(edits) = self.edits.remove(&column) {
@@ -310,7 +319,8 @@ mod tests {
 
     #[test]
     fn seeded_landscape_v3_is_reproducible() {
-        // Packed fingerprints include slope orientation and decorations.
+        // Keep the original landscape fingerprint independent of the new
+        // wild-plant layer. Vegetation has separate regeneration tests.
         for (seed, column, expected) in [
             (42, i64vec2(0, 0), 0x0762_5bd7_2364_53da),
             (u32::MAX, i64vec2(-62_500, 62_499), 0x2b76_1661_b0cd_0694),
@@ -323,9 +333,11 @@ mod tests {
                 for z in 0..SIDE {
                     for x in 0..SIDE {
                         let p = i64vec3(column.x * SIDE + x, y, column.y * SIDE + z);
+                        let block = world.get(p);
+                        let terrain = if block.is_plant() { Block::AIR } else { block };
                         signature = signature
                             .wrapping_mul(31)
-                            .wrapping_add(u64::from(world.get(p).raw()));
+                            .wrapping_add(u64::from(terrain.raw()));
                     }
                 }
             }

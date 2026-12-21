@@ -1,5 +1,17 @@
 // Reuse the exact texels applied to the world geometry for the inventory.
-const names = ["Meadow grass", "Slate", "Cedar", "Amber leaves", "Sun crystal", "Clay brick"];
+const blocks = ["Meadow grass", "Slate", "Cedar", "Amber leaves", "Sun crystal", "Clay brick"];
+const plants = ["Wildflower", "Mushroom", "Berry bush", "Wheat"];
+const names = [...blocks, ...plants];
+const stages = ["Planted", "Sprout", "Growing", "Mature"];
+const firstPlantId = 101;
+
+// Each plant has a transparent mature sprite in the first column of the atlas.
+function plantIcon(tile, species) {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 16;
+  canvas.getContext("2d").drawImage(tile, 0, (11 + species) * 16, 16, 16, 0, 0, 16, 16);
+  return canvas;
+}
 
 // The four corners of each preview are ordered back, right, front, left.
 // Show the low edge toward the camera so the inclination is always visible.
@@ -48,6 +60,11 @@ export function inventory(atlas, sound) {
   const flipSlope = document.querySelector("#flip-slope");
   const cycleShape = document.querySelector("#cycle-shape");
   const turnSlope = document.querySelector("#turn-slope");
+  const plantTip = document.querySelector("#plant-tip");
+  const plantTarget = document.querySelector("#plant-target");
+  const build = document.querySelector("#build");
+  const mine = document.querySelector("#mine");
+  const counts = plants.map(() => 0);
   const tile = document.createElement("canvas");
   tile.width = 3 * 16;
   tile.height = atlas.length / (4 * tile.width);
@@ -57,13 +74,20 @@ export function inventory(atlas, sound) {
     slot.title = name;
     slot.setAttribute("aria-label", name);
     const key = document.createElement("small");
-    key.textContent = i + 1;
-    slot.append(icon(tile, i + 1, 0), key);
+    key.textContent = (i + 1) % 10;
+    if (i < blocks.length) {
+      slot.append(icon(tile, i + 1, 0), key);
+    } else {
+      slot.className = "plant";
+      const count = document.createElement("b");
+      slot.append(plantIcon(tile, i - blocks.length), key, count);
+    }
     bar.append(slot);
     slot.onclick = () => select(i);
     return slot;
   });
   let active, lastIcon = 0;
+  const planting = () => active >= blocks.length;
   const isSlope = () => shape.selectedIndex !== 0;
   const isShallow = () => isSlope() && rise.selectedIndex !== 0;
   const flipped = () => isShallow() && inverted.checked;
@@ -71,29 +95,33 @@ export function inventory(atlas, sound) {
   const shapeId = () => isSlope() ? shape.selectedIndex + 3 * rise.selectedIndex : 0;
   const orientation = () => 4 * facing.selectedIndex + (isSlope() ? Number(flipped()) * 2 : roll.selectedIndex);
   function updateLabel() {
-    material.textContent = names[active] + (!isSlope() && orientation() ? " · " + facing.value + " " + roll.value : "");
+    material.textContent = names[active] + (!planting() && !isSlope() && orientation() ? " · " + facing.value + " " + roll.value : "");
+    plantTip.hidden = !planting();
+    build.textContent = planting() ? "Plant" : "Place";
+    cycleShape.hidden = planting();
     cycleShape.firstElementChild.textContent = shape.value;
-    cycleRise.hidden = !isSlope();
+    cycleRise.hidden = planting() || !isSlope();
     cycleRise.firstElementChild.textContent = ["45°", "Lower", "Upper"][rise.selectedIndex];
-    flipSlope.hidden = !isShallow();
+    flipSlope.hidden = planting() || !isShallow();
     flipSlope.setAttribute("aria-pressed", flipped());
     flipSlope.firstElementChild.textContent = flipped() ? "Flipped" : "Flip";
-    turnSlope.hidden = !isSlope();
+    turnSlope.hidden = planting() || !isSlope();
     turnSlope.firstElementChild.textContent = facing.value;
   }
   function updateShape() {
     const preview = shapeId() * 2 + Number(flipped());
     if (lastIcon !== preview) {
       lastIcon = preview;
-      buttons.forEach((b, i) => b.firstElementChild.replaceWith(
+      buttons.slice(0, blocks.length).forEach((b, i) => b.firstElementChild.replaceWith(
         icon(tile, i + 1, shape.selectedIndex, isSlope() ? rise.selectedIndex : 0, flipped())
       ));
     }
-    rise.closest("label").hidden = !isSlope();
-    inverted.closest("label").hidden = !isShallow();
+    shape.closest("label").hidden = facing.closest("label").hidden = planting();
+    rise.closest("label").hidden = planting() || !isSlope();
+    inverted.closest("label").hidden = planting() || !isShallow();
     const corner = shape.selectedIndex > 1;
     document.querySelector("#facing-label").textContent = isSlope() ? "Thick end (G)" : "Block facing (G)";
-    roll.closest("label").hidden = isSlope();
+    roll.closest("label").hidden = planting() || isSlope();
     if (isSlope() && facing.selectedIndex >= 4) facing.selectedIndex = 0;
     for (let i = 0; i < 4; i++) {
       facing.options[i].textContent = corner ? directions[2*i+1] : ["North", "East", "South", "West"][i];
@@ -104,6 +132,7 @@ export function inventory(atlas, sound) {
   shape.onchange = rise.onchange = inverted.onchange = updateShape;
   facing.onchange = roll.onchange = updateLabel;
   function cycle(control) {
+    if (planting()) return;
     const count = control === facing && isSlope() ? 4 : control.length;
     control.selectedIndex = (control.selectedIndex + 1) % count;
     if (control === shape || control === rise) updateShape();
@@ -112,6 +141,7 @@ export function inventory(atlas, sound) {
   }
   cycleShape.onclick = () => cycle(shape);
   cycleRise.onclick = () => {
+    if (planting()) return;
     if (!isSlope()) {
       shape.selectedIndex = 1;
       rise.selectedIndex = 0;
@@ -120,6 +150,7 @@ export function inventory(atlas, sound) {
   };
   turnSlope.onclick = () => cycle(facing);
   flipSlope.onclick = () => {
+    if (planting()) return;
     inverted.checked = !inverted.checked;
     updateShape();
     sound.play("select");
@@ -129,16 +160,35 @@ export function inventory(atlas, sound) {
     if (active === next) return;
     if (active !== undefined) sound.play("select");
     active = next;
-    updateLabel();
+    updateShape();
     buttons.forEach((b, i) => b.setAttribute("aria-pressed", i === active));
   }
   select(0);
-  updateShape();
   return {
     select,
     get active() { return active; },
-    get orientation() { return orientation(); },
-    get shape() { return shapeId(); },
+    get orientation() { return planting() ? 0 : orientation(); },
+    get shape() { return planting() ? 0 : shapeId(); },
+    target(id, stage) {
+      const name = plants[id - firstPlantId];
+      const ready = name && stage === 3;
+      mine.textContent = ready ? "Harvest" : name ? "Remove" : "Break";
+      plantTarget.hidden = !name;
+      if (!name) return;
+      plantTarget.querySelector("span").textContent = name;
+      plantTarget.querySelector("b").textContent = ready ? "Harvest" : stages[stage] + " · " + (stage + 1) + "/4";
+      plantTarget.querySelector("kbd").hidden = !ready;
+    },
+    harvest(id) {
+      const species = id - firstPlantId;
+      const name = plants[species];
+      const count = ++counts[species];
+      const slot = buttons[blocks.length + species];
+      slot.querySelector("b").textContent = count > 99 ? "99+" : count;
+      slot.title = name + " · " + count + " harvested this session";
+      slot.setAttribute("aria-description", count + " harvested this session");
+      return "+1 " + name + " · " + count + " harvested";
+    },
     changeRise: cycleRise.onclick,
     changeShape: cycleShape.onclick,
     face: turnSlope.onclick,
@@ -195,7 +245,10 @@ export function monitor(game, radius) {
       if (target) {
         const [id, state, orientation, shape] = target;
         inspection.push("ID " + id + " · State " + state + " · Orientation " + orientation);
-        if (shape) {
+        const plant = plants[id - firstPlantId];
+        if (plant) {
+          inspection.push(plant + " · " + stages[state] + " · " + (state + 1) + "/4");
+        } else if (shape) {
           const profile = (shape-1) % 3 + 1;
           const rise = Math.floor((shape-1) / 3);
           const suffix = rise ? " · " + rises[rise].textContent + (orientation % 4 === 2 ? " · flipped" : "") : "";
