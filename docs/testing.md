@@ -46,6 +46,8 @@ The test starts a temporary server on a free loopback port with its own database
 
 A third browser places and removes a 45° ramp, both 45° corners, and lower and upper amber leaf ramps. It leaves a flipped upper outer corner in place. All three browsers verify each edit. The players disconnect and the test restarts the server with a different default seed and the same database. Fresh clients verify the stored seed, reload the bridge and flipped corner, then walk across in opposite directions. A player visits the hill at X = 5, Z = −1 and walks from Y = 6 to Y = 9 without jumping. Two further visits mine neighboring columns at X = 2⁵³ and X = 2⁵³ + 1. The players at spawn must receive neither distant avatars nor their edits. A returning visitor must load both distant changes, then recover the bridge and nearby players on return to spawn. Changing view distance while standing still also updates the subscription. A visitor at X = 5, Z = 16 cuts two neighboring clumps of wild long grass. Both other players must see the same individual removals, and only the cutter receives harvest credit. The test cleans up its own database. It simulates the return visit with a restart, without waiting overnight.
 
+The local test also keeps a multiplayer tab open across two deployments on the same address. It changes only the contents of `wire.js`, keeping its size and timestamp identical. With Chromium's cache enabled, a normal reload must load the changed module, fetch all client code from the same build and rejoin the world.
+
 The browser test above uses local HTTP and WS. To exercise HTTPS and WSS, run the server with the [certificate settings](hosting.md#configuration) and a disposable database.
 
 ## Coordinate and browser save tests

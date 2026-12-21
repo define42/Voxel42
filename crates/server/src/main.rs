@@ -1,15 +1,14 @@
 //! Serve the browser client and one shared world on the same origin.
 mod room;
+mod web;
 
 use axum::{
-    Router,
     extract::{
-        Request, State, WebSocketUpgrade,
+        State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode, header},
-    middleware::{self, Next},
-    response::{IntoResponse, Redirect, Response},
+    response::{IntoResponse, Response},
     routing::get,
 };
 use axum_server::tls_rustls::RustlsConfig;
@@ -25,7 +24,6 @@ use tokio::{
     sync::{Semaphore, oneshot},
     time::{Instant, interval, timeout},
 };
-use tower_http::services::ServeDir;
 
 const TICK: Duration = Duration::from_millis(50);
 
@@ -191,19 +189,12 @@ async fn play(server: &Server, socket: &mut WebSocket, session: Session) {
     }
 }
 
-async fn multiplayer_default(request: Request, next: Next) -> Response {
-    if request.uri().path() == "/" && request.uri().query().is_none() {
-        return Redirect::temporary("/?multiplayer").into_response();
-    }
-    next.run(request).await
-}
-
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let addr: SocketAddr = env::var("VOXEL42_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:8080".into())
         .parse()?;
-    let web = env::var("VOXEL42_WEB").unwrap_or_else(|_| "web".into());
+    let web_dir = env::var("VOXEL42_WEB").unwrap_or_else(|_| "web".into());
     let path = env::var("VOXEL42_DB").unwrap_or_else(|_| "voxel42-v5.sqlite3".into());
     let seed = env::var("VOXEL42_SEED")
         .unwrap_or_else(|_| "42".into())
@@ -214,6 +205,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("Supply both VOXEL42_CERT and VOXEL42_KEY to enable TLS".into()),
     };
     let limit = player_limit(env::var("VOXEL42_MAX_PLAYERS").ok().as_deref())?;
+    let site = web::site(web_dir.as_ref())
+        .map_err(|error| format!("Cannot load Voxel42 client from {web_dir}: {error}"))?;
     let room = Room::open(&path, seed)?;
     let (commands, rx) = mpsc::channel();
     let worker = thread::Builder::new()
@@ -223,11 +216,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         room: commands.clone(),
         capacity: Arc::new(Semaphore::new(limit)),
     };
-    let app = Router::new()
-        .route("/ws", get(upgrade))
-        .fallback_service(ServeDir::new(web))
-        .layer(middleware::from_fn(multiplayer_default))
-        .with_state(server)
+    let app = site
+        .route("/ws", get(upgrade).with_state(server))
         .into_make_service();
 
     // Container runtimes signal PID 1 with SIGTERM. Stop accepting requests

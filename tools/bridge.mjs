@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -241,6 +241,34 @@ export async function testBridge(url, restart, extraArgs = []) {
   } finally { await browser.close(); }
 }
 
+// Keep the same tab, URL and real browser cache across two deployments.
+// Request interception would disable Chromium's HTTP cache.
+async function testReload(url, deploy) {
+  const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] });
+  try {
+    const page = await browser.newPage({ viewport: { width: 640, height: 400 } });
+    async function check(response, build) {
+      assert.equal(response.headers()["cache-control"], "no-store");
+      await page.waitForSelector("#hud:visible");
+      assert.equal(await page.textContent("#population"), "1 online");
+      assert.equal(await page.evaluate(() => window.testBuild), build);
+      const base = await page.evaluate(() => document.baseURI);
+      const urls = await page.evaluate(() => performance.getEntriesByType("resource").map(r => r.name));
+      for (const file of ["main.js", "room.js", "wire.js", "pkg/voxel42.js", "pkg/voxel42_bg.wasm", "style.css"]) {
+        assert.ok(urls.includes(new URL(file, base).href), file + " did not use the current build");
+      }
+      return base;
+    }
+    await deploy("a");
+    const first = await check(await page.goto(url), "a");
+    await deploy("b");
+    const second = await check(await page.reload(), "b");
+    assert.notEqual(first, second);
+    assert.equal(page.url(), url);
+    console.log("Normal reload picked up the updated wire module and rejoined in the same tab.");
+  } finally { await browser.close(); }
+}
+
 async function localTest() {
   const dir = await mkdtemp("target/bridge-");
   const listener = createServer().listen(0, "127.0.0.1");
@@ -248,9 +276,9 @@ async function localTest() {
   const addr = "127.0.0.1:" + listener.address().port;
   await new Promise(resolve => listener.close(resolve));
   let server;
-  async function start(seed) {
+  async function start(seed, web = "web") {
     server = spawn("target/release/voxel42-server", [], {
-      env: { VOXEL42_ADDR: addr, VOXEL42_DB: dir + "/world.sqlite3", VOXEL42_SEED: seed },
+      env: { VOXEL42_ADDR: addr, VOXEL42_DB: dir + "/world.sqlite3", VOXEL42_SEED: seed, VOXEL42_WEB: web },
       stdio: ["ignore", "pipe", "inherit"],
     });
     let started = false;
@@ -261,10 +289,22 @@ async function localTest() {
     if (server?.kill()) await once(server, "exit");
   }
   try {
+    const url = "http://" + addr + "/?multiplayer&backend=webgl&distance=2";
     await start("42");
-    await testBridge("http://" + addr + "/?multiplayer&backend=webgl&distance=2", async () => {
+    await testBridge(url, async () => {
       await stop();
       await start("1234");
+    });
+    const web = dir + "/web";
+    await cp("web", web, { recursive: true });
+    const wire = web + "/wire.js";
+    const source = await readFile(wire, "utf8");
+    await testReload(url, async build => {
+      await stop();
+      // Only this transitive import changes. Keep the size and timestamp equal.
+      await writeFile(wire, source + '\nwindow.testBuild = "' + build + '";\n');
+      await utimes(wire, 1700000000, 1700000000);
+      await start("42", web);
     });
   } finally {
     await stop();

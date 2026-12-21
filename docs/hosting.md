@@ -51,6 +51,10 @@ The browser generates base terrain. On join it receives saved edits in its view 
 - Single-player saves use the new IndexedDB database `voxel42-blocks-v5`. The browser does not import previous edits.
 - To revisit a previous world, keep its database and matching release together. Back up persistent data with the server stopped.
 
+After a deployment, press **F5** or select **Rejoin world** in the existing tab. The Rust server sends a fresh page on each visit. At startup it computes a version from the contents of the web directory. The page uses that version in the URLs for JavaScript, WebAssembly, CSS and images, so the browser can reuse files from the same build.
+
+If you manage `VOXEL42_WEB` yourself, stop the server before replacing the files and restart it once the build is complete. Let any reverse proxy honor the server's `Cache-Control` headers.
+
 The server validates [planting and harvesting](../README.md#growing-and-harvesting-plants) and advances unfinished plants every 15 seconds, including in unloaded columns. The plant ID and stage fit in `edits.value`. Wild plants need no database rows until someone changes them. Cutting one clump of long grass saves air in the plant cell so it stays clear. The client generates the 3D geometry and wind animation locally. Growth and removals reach nearby players through ordinary edits and snapshots. Only the player who harvests a mature plant receives the harvest confirmation. Session counts stay in the browser. After a restart, growth resumes from the last stage committed to SQLite.
 
 The server assigns [cedar grain](../README.md#building-with-connected-cedar) when it accepts a placement. It saves all affected offsets in `edits.grain` in one transaction. Clients watching a changed cell receive the new value, including any grain corrections to existing pieces. Nonzero offsets add four bytes to that cell's snapshot or edit record. Removing a block clears its offset. Generated branches need no database records.
