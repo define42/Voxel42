@@ -198,7 +198,11 @@ pub fn build_chunk(
             continue;
         }
         if block.is_plant() {
-            plants.push(foliage::Plant::new(local, block));
+            plants.push(foliage::Plant::new(
+                local,
+                block,
+                neighbors.get(local - IVec3::Y),
+            ));
             continue;
         }
         // Preserve the per-cell tint only on individual tiles. Procedural
@@ -314,7 +318,11 @@ pub fn build_chunk(
                 slope::cap(&mut vertices, block, quad, heights);
                 continue;
             }
-            side.emit(&mut vertices, quad, slope && material == Block::GRASS);
+            side.emit(
+                &mut vertices,
+                quad,
+                slope && matches!(material, Block::GRASS | Block::DRY_GRASS),
+            );
         }
     }
     (vertices, plants, water)
@@ -497,6 +505,27 @@ mod tests {
             bytemuck::cast_slice::<Vertex, u8>(&before),
             bytemuck::cast_slice::<Vertex, u8>(&build(&world, I64Vec3::ZERO))
         );
+    }
+
+    #[test]
+    fn plants_take_their_appearance_from_ground_in_the_chunk_below() {
+        let p = i64vec3(3, SIDE, 5);
+        let mut world = World::default();
+        for (kind, ground) in plant::VARIANTS {
+            let mature = Block::new(kind.id(), 3, 0).unwrap();
+            world.set(p - I64Vec3::Y, ground);
+            world.set(p, mature);
+            let lights = LightMap::build(&world, I64Vec3::Y);
+            let (_, plants, _) = build_chunk(&world, I64Vec3::Y, &lights);
+            let [instance] = plants.as_slice() else {
+                panic!("expected one plant");
+            };
+            let expected = foliage::Plant::new(IVec3::ZERO, mature, ground);
+            let usual = foliage::Plant::new(IVec3::ZERO, mature, Block::GRASS);
+            assert_eq!(instance.model(0.), expected.model(0.));
+            assert_ne!(instance.model(0.), usual.model(0.));
+            assert_eq!(world.get(p), mature);
+        }
     }
 
     #[test]

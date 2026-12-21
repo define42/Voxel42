@@ -244,6 +244,33 @@ impl Game {
         self.player.feet.block.to_array().to_vec()
     }
 
+    /// Return the unedited landscape at the player's exact horizontal cell.
+    pub fn climate(&self) -> Option<Vec<i32>> {
+        let p = self.player.feet.block;
+        let c = voxel42_world::climate(self.world.seed()?, I64Vec2::new(p.x, p.z));
+        Some(vec![
+            c.biome as i32,
+            c.temperature as i32,
+            c.humidity as i32,
+            c.elevation as i32,
+            c.continentalness as i32,
+            c.erosion as i32,
+        ])
+    }
+
+    /// Flatten [biome, X, Z] triples without narrowing world coordinates.
+    pub fn biome_sites(&self) -> Vec<i64> {
+        let Some(seed) = self.world.seed() else {
+            return Vec::new();
+        };
+        crate::biomes::destinations(seed)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, site)| site.map(|p| [i as i64, p.x, p.y]))
+            .flatten()
+            .collect()
+    }
+
     pub fn pose(&self) -> Vec<f32> {
         let p = self.player.feet.offset;
         vec![p.x, p.y, p.z, self.yaw, self.pitch]

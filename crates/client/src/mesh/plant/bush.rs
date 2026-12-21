@@ -1,5 +1,65 @@
 use super::*;
 
+// Dry-country berry bushes have open, thorny forks and narrow olive leaves.
+// Preserve the pale buds and red fruit that signal when to harvest.
+pub(super) fn scrub(m: &mut Model, stage: u8) {
+    let fork = vec3(-0.027, 0.235, 0.011);
+    let sides = if m.simplified { 3 } else { 5 };
+    m.tube(Vec3::ZERO, fork, 0.048, 0.026, sides, 0x815338);
+    let shoots = if stage == 0 { 1 } else { 4 };
+    for i in 0..shoots {
+        let dir = radial(angle(i, 3) + 0.25);
+        let side = dir.cross(Vec3::Y);
+        let start = fork * (1. - i as f32 * 0.14);
+        let (reach, height) = [(0.064, 0.635), (0.29, 0.425), (0.245, 0.524), (0.26, 0.375)][i];
+        let end = dir * reach + Vec3::Y * height;
+        m.tube(start, end, 0.031, 0.014, sides, 0x98633c);
+        let spine = end + dir * 0.072 + Vec3::Y * 0.141;
+        if m.simplified && i != 0 {
+            m.leaf(end, spine, 0.026, 0xe7bd7a);
+        } else {
+            m.tube(end, spine, 0.014, 0.0015, 3, 0xe7bd7a);
+        }
+        for sign in [-1., 1.] {
+            let across = side * sign;
+            let tip = end + dir * 0.09 + across * 0.177 + Vec3::Y * (0.065 + sign * 0.04);
+            let color = if sign < 0. { 0x929833 } else { 0xb4bf48 };
+            m.leaf(end, tip, 0.053, color);
+            if !m.simplified {
+                let joint = start.lerp(end, 0.56 + sign * 0.16);
+                let thorn = joint + across * 0.113 + Vec3::Y * 0.057;
+                m.tube(joint, thorn, 0.017, 0.0015, 3, 0xe4c383);
+                m.leaf(joint, joint + across * 0.155 + dir * 0.106, 0.047, 0x78873a);
+                m.leaf(
+                    end,
+                    end - dir * 0.105 + across * 0.083 + Vec3::Y * 0.10,
+                    0.034,
+                    color,
+                );
+            }
+        }
+        if i != 0 && stage >= 2 {
+            let berry = end + dir * 0.044;
+            let (r, color) = if stage == 3 {
+                (0.063, 0xf13b26)
+            } else {
+                (0.038, 0xffe7a5)
+            };
+            if m.simplified {
+                m.diamond(berry, Vec3::splat(r), 3, color);
+            } else {
+                m.orb(berry, Vec3::splat(r), 6, color);
+                m.orb(
+                    berry + (side - Vec3::Y) * r,
+                    Vec3::splat(0.82 * r),
+                    4,
+                    color,
+                );
+            }
+        }
+    }
+}
+
 // Three offset fruiting branches surround an upright shoot. Darker inner
 // foliage carries the volume, with folded leaves defining the silhouette.
 pub(super) fn model(m: &mut Model, stage: u8) {

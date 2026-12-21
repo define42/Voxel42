@@ -166,6 +166,15 @@ dialog input[type=checkbox] { width: 17px; height: 17px; margin-right: 0 }
 #lighting label { margin-top: 8px; min-height: 28px }
 #lighting select { width: 52%; min-width: 0 }
 #seed { border: var(--line); padding: 8px; color: inherit; border-radius: 6px; background: var(--glass); width: 54%; user-select: text }
+#explore { border-bottom: var(--line); padding-bottom: 16px; margin-bottom: 6px }
+#explore h2 { font-size: 15px; color: var(--gold); margin: 0 0 5px }
+#biome-sites { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px }
+#biome-sites button { height: 49px; justify-items: start; font-size: 13px; padding: 6px 10px; border-left: 4px solid var(--biome) }
+#biome-sites small { color: #cbc6db; white-space: pre; font: 11px monospace }
+@media (max-width: 339px) {
+  #biome-sites button { font-size: 12px; padding-inline: 5px }
+  #biome-sites small { font-size: 10px }
+}
 #open-world { display: grid; gap: 16px }
 #open-world button { background: var(--gold); color: #231d34 }
 #host-guide { margin: 8px 0 }

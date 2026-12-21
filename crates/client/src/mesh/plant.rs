@@ -14,6 +14,21 @@ mod wheat;
 const ROOT: Vec3 = vec3(0.5, 0., 0.5);
 const MAPPING: i8 = 27;
 
+// Ground-dependent appearances reuse the plant's growth, harvest and
+// collision data. Store them once after the ordinary garden models.
+pub(super) const VARIANTS: [(Block, Block); 3] = [
+    (Block::LONG_GRASS, Block::MUD),
+    (Block::LONG_GRASS, Block::DRY_GRASS),
+    (Block::BUSH, Block::DRY_GRASS),
+];
+
+pub(super) fn appearances() -> impl Iterator<Item = (Block, Block)> {
+    Block::PLANTS
+        .into_iter()
+        .map(|kind| (kind, Block::GRASS))
+        .chain(VARIANTS)
+}
+
 struct Model {
     vertices: Vec<Vertex>,
     scale: Vec3,
@@ -24,7 +39,7 @@ struct Model {
 
 /// Called once per species, stage and detail level, independently of the
 /// number of plants on screen. Rotation and wind are applied per instance.
-pub(crate) fn build(b: Block, simplified: bool) -> Vec<Vertex> {
+pub(super) fn build(b: Block, ground: Block, simplified: bool) -> Vec<Vertex> {
     let full = Block::new(b.id(), 3, 0).unwrap();
     let w = b.plant_radius() / full.plant_radius();
     let mut m = Model {
@@ -38,9 +53,11 @@ pub(crate) fn build(b: Block, simplified: bool) -> Vec<Vertex> {
     match b.kind() {
         Block::FLOWER => flower::model(&mut m, stage),
         Block::MUSHROOM => mushroom::model(&mut m, stage),
+        Block::BUSH if ground == Block::DRY_GRASS => bush::scrub(&mut m, stage),
         Block::BUSH => bush::model(&mut m, stage),
         Block::CROP => wheat::model(&mut m, stage),
-        Block::LONG_GRASS => grass::model(&mut m, stage),
+        Block::LONG_GRASS if ground == Block::MUD => grass::reeds(&mut m, stage),
+        Block::LONG_GRASS => grass::model(&mut m, stage, ground == Block::DRY_GRASS),
         _ => unreachable!("expected a plant"),
     }
     m.vertices
@@ -174,11 +191,11 @@ mod tests {
 
     #[test]
     fn both_levels_stay_rooted_and_inside_the_hit_box_at_any_yaw() {
-        for kind in Block::PLANTS {
+        for (kind, ground) in appearances() {
             for stage in 0..=3 {
                 let b = Block::new(kind.id(), stage, 0).unwrap();
                 for simplified in [false, true] {
-                    let vertices = build(b, simplified);
+                    let vertices = build(b, ground, simplified);
                     let mut top = 0f32;
                     let mut bottom = 1f32;
                     for v in vertices {
@@ -198,11 +215,11 @@ mod tests {
 
     #[test]
     fn every_quad_draws_two_triangles_within_the_model_budget() {
-        for kind in Block::PLANTS {
+        for (kind, ground) in appearances() {
             for stage in 0..=3 {
                 let b = Block::new(kind.id(), stage, 0).unwrap();
-                let near = build(b, false);
-                let medium = build(b, true);
+                let near = build(b, ground, false);
+                let medium = build(b, ground, true);
                 let grass = kind == Block::LONG_GRASS;
                 assert!(near.len() <= 4 * if grass { 35 } else { 350 });
                 assert!(medium.len() <= 4 * if grass { 12 } else { 40 });

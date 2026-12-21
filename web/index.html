@@ -42,7 +42,7 @@
       <div id="choice" aria-live="polite">
         <span id="material"></span>
         <span id="water-tip" hidden>Pour <kbd>E</kbd> · Scoop <kbd>Q</kbd></span>
-        <span id="plant-tip" hidden>Plant on flat grass or soil <kbd>E</kbd></span>
+        <span id="plant-tip" hidden>Plant on flat grass, dry grass, mud or soil <kbd>E</kbd></span>
         <button id="cycle-shape" title="Change block shape (B)"><span>Cube</span><kbd>B</kbd></button>
         <button id="cycle-rise" title="Cycle through 45°, lower and upper 26.6° pieces (V)" hidden><span></span><kbd>V</kbd></button>
         <button id="turn-slope" title="Rotate slope (G)" hidden><span></span><kbd>G</kbd></button>
@@ -112,9 +112,14 @@
         <label>Bloom<input id="bloom" type="checkbox" checked></label>
       </details>
       <label>Look sensitivity <input type="range" min="0.5" max="2" step="0.1" value="1" id="sensitivity"></label>
-      <label>Performance stats (F3)<input id="metrics" type="checkbox"></label>
+      <label>Performance and climate (F3)<input id="metrics" type="checkbox"></label>
     </section>
     <section id="choose" hidden>
+      <div id="explore" hidden>
+        <h2>Explore this seed</h2>
+        <p>Choose a biome to travel there. Press R to return to spawn.</p>
+        <div id="biome-sites"></div>
+      </div>
       <p>Each seed has a separate local save. Enter the same seed to return to a world.</p>
       <form id="open-world">
         <label>World seed <input id="seed" type="number" min="0" max="4294967295" step="1" required></label>
@@ -146,12 +151,12 @@
         <dt>Return to spawn</dt><dd>R</dd>
         <dt>Release mouse</dt><dd>Esc</dd>
         <dt>Game menu</dt><dd>M</dd>
-        <dt>Performance stats</dt><dd>F3</dd>
+        <dt>Stats and climate</dt><dd>F3</dd>
       </dl>
       <p>Click the world or drag to look around. Aim at a nearby block to edit it. For a gentle slope, place a lower piece followed by an upper piece facing the same way.</p>
       <p id="touch-guide">Use the left stick to move and swipe to look. In water, hold ↑ to rise and ↓ to dive. Tap a material and choose a shape above the toolbar. Tap 45° to cycle through lower and upper pieces, then tap Flip to build an underside. Aim and tap Place or Break.</p>
       <p>Choose the water spring to pour onto a surface or scoop a source. Removing the spring drains its flow. With other tools you can build and mine through the water.</p>
-      <p>Plant wildflowers, mushrooms, berry bushes, wheat or long grass on flat grass or soil. Seeds are unlimited. Plants grow one stage every 15 seconds and mature in 45 seconds. Aim at a mature plant and choose Harvest. Each clump of long grass can be cut separately, leaving the ground intact. The toolbar counts your harvests this session.</p>
+      <p>Plant wildflowers, mushrooms, berry bushes, wheat or long grass on flat grass, dry grass, mud or soil. Seeds are unlimited. Plants grow one stage every 15 seconds and mature in 45 seconds. Aim at a mature plant and choose Harvest. Each clump of long grass can be cut separately, leaving the ground intact. The toolbar counts your harvests this session.</p>
       <button id="done">Back to game</button>
     </section>
   </dialog>

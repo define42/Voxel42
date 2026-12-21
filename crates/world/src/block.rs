@@ -92,10 +92,21 @@ impl Block {
         Self::LONG_GRASS,
     ];
 
-    // Each shape has a fixed range of ten material IDs. Air is always zero.
-    const MATERIALS: u16 = 10;
-    pub const MATERIAL_COUNT: usize = Self::MATERIALS as usize + 1;
-    pub const COUNT: usize = Self::WATER.id() as usize + 1;
+    // Keep the original ten shapes at IDs 1–100. Each shape in the
+    // second range has eight terrain materials, starting after water.
+    pub const SNOW: Self = Self(107);
+    pub const DRY_GRASS: Self = Self(108);
+    pub const MUD: Self = Self(109);
+    pub const NEEDLES: Self = Self(110);
+    pub const LEAVES: Self = Self(111);
+    pub const CACTUS: Self = Self(112);
+    pub const ACACIA: Self = Self(113);
+    pub const SANDSTONE: Self = Self(114);
+    const MATERIALS: u16 = Self::SAND.id();
+    const BIOME_MATERIALS: u16 = Self::SANDSTONE.id() - Self::SNOW.id() + 1;
+    pub const MATERIAL_COUNT: usize = (Self::MATERIALS + Self::BIOME_MATERIALS) as usize + 1;
+    pub const COUNT: usize =
+        Self::SNOW.id() as usize + Self::BIOME_MATERIALS as usize * Shape::ALL.len();
     pub const PALETTE: [Self; 12] = [
         Self::GRASS,
         Self::STONE,
@@ -186,15 +197,26 @@ impl Block {
     }
 
     pub const fn shape(self) -> Shape {
-        if self.id() <= Self::MATERIALS || self.id() >= Self::FLOWER.id() {
-            return Shape::Cube;
+        if self.id() >= Self::SNOW.id() && self.is_known() {
+            Shape::ALL[((self.id() - Self::SNOW.id()) / Self::BIOME_MATERIALS) as usize]
+        } else if self.id() > Self::MATERIALS && self.id() < Self::FLOWER.id() {
+            Shape::ALL[((self.id() - 1) / Self::MATERIALS) as usize]
+        } else {
+            Shape::Cube
         }
-        Shape::ALL[((self.id() - 1) / Self::MATERIALS) as usize]
+    }
+
+    const fn shape_stride(self) -> u16 {
+        if self.id() >= Self::SNOW.id() {
+            Self::BIOME_MATERIALS
+        } else {
+            Self::MATERIALS
+        }
     }
 
     /// Base cube for texture and inventory lookups. Preserve unknown IDs.
     pub const fn material(self) -> Self {
-        Self((self.id() - self.shape() as u16 * Self::MATERIALS) as u32)
+        Self((self.id() - self.shape() as u16 * self.shape_stride()) as u32)
     }
 
     pub const fn with_shape(self, shape: Shape) -> Option<Self> {
@@ -202,7 +224,7 @@ impl Block {
         {
             return None;
         }
-        let id = self.material().id() + shape as u16 * Self::MATERIALS;
+        let id = self.material().id() + shape as u16 * self.shape_stride();
         Self::new(id, self.state(), self.orientation())
     }
 
@@ -377,10 +399,15 @@ mod tests {
     #[test]
     fn shapes_have_unique_ids_and_match_their_rotated_surface() {
         let mut ids = HashSet::new();
-        for id in 1..=Block::MATERIALS {
+        for id in (1..=Block::MATERIALS).chain(Block::SNOW.id()..=Block::SANDSTONE.id()) {
             for shape in Shape::ALL {
                 let base = Block::new(id, 31, 0).unwrap();
                 let block = base.with_shape(shape).unwrap();
+                assert!(block.is_known() && block.is_solid());
+                assert_eq!(
+                    block.id(),
+                    id + shape as u16 * if id <= 10 { 10 } else { 8 }
+                );
                 assert!(ids.insert(block.id()));
                 assert_eq!(block.shape(), shape);
                 assert_eq!(block.material(), base.kind());

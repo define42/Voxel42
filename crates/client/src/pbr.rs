@@ -42,6 +42,14 @@ pub const fn get(block: Block) -> Material {
         Block::SOIL => dielectric(0.96, 0.025, 0.16, 0.04),
         Block::MOSS => dielectric(0.90, 0.023, 0.14, 0.08),
         Block::SAND => dielectric(0.86, 0.038, 0.12, 0.09),
+        Block::SNOW => dielectric(0.79, 0.022, 0.09, 0.47),
+        Block::DRY_GRASS => dielectric(0.94, 0.025, 0.14, 0.06),
+        Block::MUD => dielectric(0.53, 0.030, 0.19, 0.32),
+        Block::NEEDLES => dielectric(0.73, 0.034, 0.21, 0.10),
+        Block::LEAVES => dielectric(0.49, 0.039, 0.23, 0.14),
+        Block::CACTUS => dielectric(0.58, 0.036, 0.36, 0.12),
+        Block::ACACIA => dielectric(0.78, 0.032, 0.17, 0.08),
+        Block::SANDSTONE => dielectric(0.83, 0.041, 0.20, 0.10),
         Block::FLOWER => dielectric(0.68, 0.030, 0., 0.),
         Block::MUSHROOM => dielectric(0.56, 0.037, 0., 0.),
         Block::BUSH => dielectric(0.61, 0.035, 0., 0.),
@@ -56,7 +64,7 @@ pub const fn get(block: Block) -> Material {
 pub fn table() -> [[[f32; 4]; 2]; texture::ROWS] {
     std::array::from_fn(|row| {
         let block = if row < Block::MATERIAL_COUNT {
-            Block::new(row as u16, 0, 0).unwrap()
+            texture::solid_at(row)
         } else if row == texture::WATER_ROW {
             Block::WATER
         } else {

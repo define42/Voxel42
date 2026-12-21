@@ -23,7 +23,8 @@ struct Material {
     surface: vec4f,  // perceptual roughness, metallic, dielectric F0, relief
     emission: vec4f, // RGB emission and roughness variation
 }
-@group(0) @binding(3) var<uniform> materials: array<Material, 32>;
+const material_rows = 40;
+@group(0) @binding(3) var<uniform> materials: array<Material, material_rows>;
 @group(0) @binding(4) var surface_atlas: texture_2d<f32>;
 @group(0) @binding(5) var shadow_map: texture_depth_2d;
 @group(0) @binding(6) var shadow_filter: sampler_comparison;
@@ -32,6 +33,7 @@ struct Material {
 // Plant templates follow the 24 cedar orientations.
 const cutout = 26;
 const model = 27;
+const dry_cutout = 28;
 
 struct VertexOut {
     @builtin(position) clip: vec4f,
@@ -249,10 +251,40 @@ fn ground(p: vec3f, tile: vec2f, uv: vec2f) -> Surface {
     if tile.y == 10. {
         return Surface(mix(vec3f(0.76, 0.45, 0.28), vec3f(1., 0.89, 0.59), shade), relief, finish);
     }
-    if tile.y == 1. && tile.x < 2. {
+    if tile.y == 11. {
+        // Wind-packed snow has a soft blue cast and sparse glossy crystals.
+        let drift = mix(vec3f(0.67, 0.79, 0.92), vec3f(0.99, 1., 1.), shade);
+        if grit > 0.984 { return Surface(vec3f(1.), relief, -1.); }
+        return Surface(drift, db + 0.09 * df, 0.24 * finish);
+    }
+    if tile.y == 13. {
+        // Smooth, dark puddles collect in the low points of the mud.
+        let wet = 1. - smoothstep(0.32, 0.48, broad + 0.13 * (fine - 0.5));
+        let clay = mix(vec3f(0.24, 0.16, 0.20), vec3f(0.58, 0.41, 0.32), shade);
+        return Surface(clay * (1. - 0.22 * wet), relief * (1. - 0.92 * wet),
+                       mix(0.65 + 0.3 * finish, -1., wet));
+    }
+    if tile.y == 18. {
+        // The beds of sandstone ripple through the cliff. The 256-block
+        // coordinate wrap spans a whole number of layers in every axis.
+        let strata = vec3f(0.0625, 1.5, 0.03125);
+        let layer = fract(dot(q, strata) + 0.52 * broad + 0.04 * fine);
+        let seam = abs(layer - 0.5);
+        let tint = 0.66 * shade + 0.34 * floor(4. * layer) / 3.;
+        let rock = mix(vec3f(0.59, 0.26, 0.20), vec3f(1., 0.76, 0.53), tint);
+        let bevel = sign(layer - 0.5) * (strata + 0.52 * db + 0.04 * df);
+        if seam < 0.065 { return Surface(rock * 0.81, relief + 0.6 * bevel, 0.86); }
+        return Surface(rock, relief, finish);
+    }
+    if (tile.y == 1. || tile.y == 12.) && tile.x < 2. {
         // Side UVs measure the distance below the actual sloping turf edge.
         let depth = select(floor(16. * uv.y), 0., tile.x == 0.);
         let fringe = floor(2. + 3. * broad + 2. * fine + grit);
+        if tile.y == 12. && depth <= fringe {
+            let straw = mix(vec3f(0.52, 0.40, 0.15), vec3f(1., 0.90, 0.52), shade);
+            let edge = select(straw * (1. - 0.052 * depth), vec3f(0.53, 0.38, 0.18), depth == fringe);
+            return Surface(edge, relief, finish);
+        }
         if depth < fringe {
             var grass = mix(vec3f(0.12, 0.53, 0.41), vec3f(0.53, 0.90, 0.62), shade);
             grass += vec3f(0.23, 0.04, -0.12) * smoothstep(0.57, 0.9, shade);
@@ -550,7 +582,11 @@ fn fragment(in: VertexOut) -> OpaquePixel {
                     let uv = at / vec2f(textureDimensions(surface_atlas));
                     relief = (255. * textureSampleLevel(surface_atlas, pixels, uv, 0.).rgb - 128.) / 127.;
                 }
-                s = Surface(texel.rgb, vec3f(relief.xy, 0.), relief.z);
+                // Lift green foliage to straw or olive with the instance's
+                // model tint. Retain the red berries and brown stems.
+                var albedo = texel.rgb;
+                if in.tile.z == f32(dry_cutout) { albedo.r = max(albedo.r, albedo.g); }
+                s = Surface(albedo, vec3f(relief.xy, 0.), relief.z);
             }
             let gradient = (cross(dy, area) * dot(px, s.gradient)
                           + cross(area, dx) * dot(py, s.gradient)) / area2;

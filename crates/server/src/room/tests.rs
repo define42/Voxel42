@@ -1,6 +1,6 @@
 use super::*;
 use glam::i64vec3;
-use voxel42_world::{HORIZONTAL_LIMIT, MAX_Y, MIN_Y, Shape};
+use voxel42_world::{Biome, HORIZONTAL_LIMIT, MAX_Y, MIN_Y, Shape, climate};
 
 fn travel(block: I64Vec3, radius: u8) -> Action {
     Action {
@@ -230,6 +230,9 @@ fn malformed_and_unavailable_block_values_are_rejected() {
     for bad in [
         Block::SOIL.raw(), // terrain outside the palette
         Block::SAND.with_shape(Shape::Outer).unwrap().raw(),
+        Block::SNOW.raw(),
+        Block::CACTUS.raw(),
+        Block::SANDSTONE.with_shape(Shape::HighOuter).unwrap().raw(),
         Block::WATER.raw(),           // only the generator creates still water
         Block::WATER.raw() | 2 << 16, // only the solver creates flowing water
         Block::SPRING.raw() | 4 << 21,
@@ -516,6 +519,50 @@ fn growth_survives_restart_and_only_the_harvester_gets_credit() {
             .iter()
             .any(|e| e.cell == BED && e.value == 0)
     );
+    drop(room);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn mining_generated_snow_saves_only_the_removed_cell() {
+    let path = std::env::temp_dir().join(format!("voxel42-snow-{}.sqlite3", std::process::id()));
+    let site = I64Vec2::new(3584, 1026);
+    let region = climate(42, site);
+    assert_eq!(region.biome, Biome::Snowlands);
+    let cell = i64vec3(site.x, region.elevation, site.y);
+    let visit = wire::Hello {
+        visit: Some(site),
+        radius: 2,
+    };
+    let mined = Edit {
+        cell,
+        value: Block::AIR.raw(),
+        grain: 0,
+    };
+    {
+        let mut room = Room::open(&path, 42).unwrap();
+        let miner = room.join(visit);
+        room.load_near(cell);
+        assert_eq!(room.world.get(cell), Block::SNOW);
+        assert!(welcome_cells(&miner).is_empty());
+        let dig = Action {
+            kind: Kind::Edit {
+                pitch: -FRAC_PI_2,
+                cell,
+                value: mined.value,
+            },
+            ..travel(cell + I64Vec3::Y, visit.radius)
+        };
+        room.apply(miner.id, dig).unwrap();
+        assert_eq!(snapshot(&room.db).unwrap(), std::slice::from_ref(&mined));
+    }
+    let mut room = Room::open(&path, 999).unwrap();
+    let visitor = room.join(visit);
+    assert_eq!(room.seed, 42);
+    assert_eq!(welcome_cells(&visitor), [mined]);
+    room.load_near(cell);
+    assert_eq!(room.world.get(cell), Block::AIR);
+    assert_eq!(room.world.get(cell - I64Vec3::Z), Block::SNOW);
     drop(room);
     std::fs::remove_file(path).unwrap();
 }

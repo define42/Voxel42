@@ -12,9 +12,11 @@ make load-test PLAYERS=128 DURATION=15
 make load-test PLAYERS=256 DURATION=15
 ```
 
-[The simulator](../tools/load.mjs) moves each player 12 times a second. One player per group alternates between placing and mining a cedar block once a second. There are up to 32 groups. In the first scenario groups are about 256 blocks apart. In the second, everyone can see each other. At 64, 128 and 256 players each group has eight members. Both scenarios verify visibility, relative movement baselines, edit ordering, audience and acknowledgement counts.
+[The simulator](../tools/load.mjs) moves each player 12 times a second. One player per group alternates between placing and mining a cedar block once a second. There are up to 32 groups. In the first scenario groups are at least 240 blocks apart. The first ten groups cover all ten biomes. In the second, everyone can see each other. At 64, 128 and 256 players each group has eight members. Both scenarios verify visibility, relative movement baselines, edit ordering, audience and acknowledgement counts.
 
 CPU measures the server process only, with 100% equal to one logical CPU. Memory is the server's resident size at the end of each run. Outbound Mbps counts binary application payload, excluding transport headers. Edit p95 is the time by which 95% of edit acknowledgements reached the sender. The test uses loopback WebSockets, a fresh world and repeated edits at the same sites. It excludes browser rendering, TLS, internet latency, and large save histories. A passing run establishes correct delivery under that workload. Check latency, CPU and bandwidth before increasing a public server's limit.
+
+On protocol 13, a 256-player run with 32 builders acknowledged 480 edits in each 15-second scenario. All visibility checks passed and no clients disconnected unexpectedly.
 
 ### Historical measurements on protocol 10
 
@@ -46,7 +48,7 @@ The test starts a temporary server on a free loopback port with its own database
 
 A third browser places and removes a 45° ramp, both 45° corners, and lower and upper amber leaf ramps. It leaves a flipped upper outer corner in place. All three browsers verify each edit. The players disconnect and the test restarts the server with a different default seed and the same database. Fresh clients verify the stored seed, reload the bridge and flipped corner, then walk across in opposite directions. A player visits the hill at X = 5, Z = −1 and walks from Y = 6 to Y = 9 without jumping. Two further visits mine neighboring columns at X = 2⁵³ and X = 2⁵³ + 1. The players at spawn must receive neither distant avatars nor their edits. A returning visitor must load both distant changes, then recover the bridge and nearby players on return to spawn. Changing view distance while standing still also updates the subscription. A visitor at X = 5, Z = 16 cuts two neighboring clumps of wild long grass. Both other players must see the same individual removals, and only the cutter receives harvest credit. The test cleans up its own database. It simulates the return visit with a restart, without waiting overnight.
 
-The test checks the time in **F3** on two clients after a server restart. One simulates a 60-second delay while loading WebAssembly. Both browsers must account for the delay and then agree on the next server sample while idle. The time selector stays locked in multiplayer.
+The test checks the time in **F3** on two clients after a server restart. One simulates a 60-second delay while loading WebAssembly. Both browsers must account for the delay and then agree on the next server sample while idle. Both players see the same meadow climate at spawn. The time selector stays locked and the single-player biome shortcuts stay hidden in multiplayer.
 
 Two players also test water across a chunk boundary. One pours a spring from the toolbar, both verify the same flow, then a server restart reloads the spring and its stream from SQLite. Scooping the source must drain the water for both players.
 
@@ -63,6 +65,19 @@ node tools/coordinates.mjs http://localhost:8080
 ```
 
 In a disposable Chromium profile the test checks that seeds and Ember Isles have separate saves and that editing the same cell replaces its value. It reads a cedar block with state 31 and orientation 23 from IndexedDB at Y = 32,767, verifies the values through F3, removes the block, reloads the world and checks its neighbor. It then generates a shaft in memory and targets the block at Y = −32,768. Finally it uses the toolbar to place an east-facing grass ramp, reloads the page, inspects the saved orientation and mines it. It then places a flipped upper amber leaf ramp and checks its ID, orientation and shape after another reload. The Rust suite also writes all 65,536 heights in a column and checks each cell after unloading and regenerating the column.
+
+## Biomes and climate
+
+Start `make run` after installing the [browser test dependencies](#browser-bridge-test). Run the [biome test](../tools/biomes.mjs) on both graphics backends.
+
+```sh
+node tools/biomes.mjs http://localhost:8080
+node tools/biomes.mjs http://localhost:8080 --webgpu
+```
+
+The test visits all ten destinations in seed 42 without adding blocks, waits for streaming to finish, checks the biome, climate indices, position and triangle count, and captures each view in `dist/biomes/`. It verifies the menu coordinates on a 320-pixel-wide screen, travels to the desert, returns to spawn and checks that Ember Isles hides the picker.
+
+The Rust tests check climate ranges, the surface at chunk boundaries beyond 2⁵³, representative terrain and vegetation, stable column signatures, and a cross-column pine branch after mining and eviction. They also cut wild reeds, golden grass and a thorn bush and verify that the ground stays intact after a reload. The server test mines natural snow, restarts with a different default seed and verifies that the saved seed and single removal take precedence.
 
 ## Growing and harvesting plants
 
@@ -116,7 +131,7 @@ With volumetric lighting, HDR and the low northern sun preset, the mean of the t
 
 The [shader](../crates/client/src/voxel.wgsl) reconstructs each triangle's normal from camera-relative position derivatives. Gradients in the same coordinates as the pigment perturb that normal and fade as the projected detail gets smaller. This keeps rotated grain and clipped faces aligned. The shader combines the existing diffuse light with GGX highlights, Smith visibility, Schlick Fresnel and a sky approximation in linear color space. Sky and direct sun visibility occupy the upper four bits of the two existing UV bytes. The vertex shader blends day and night colors without a second terrain pass.
 
-The [registry](../crates/client/src/pbr.rs) uploads two four-component vectors per atlas row (1,024 bytes total). An additional 48×176 RGBA8 texture stores height gradients and roughness offsets for tiled materials (33 KiB). Both are generated locally. Rust tests check the shader's table layout, block and plant lookups, clipped UVs, visibility, emission and texture data.
+The [registry](../crates/client/src/pbr.rs) uploads two four-component vectors per atlas row (1,280 bytes total). An additional 48×304 RGBA8 texture stores height gradients and roughness offsets for tiled materials (57 KiB). Both are generated locally. Rust tests check the shader's table layout, block and plant lookups, clipped UVs, visibility, emission and texture data.
 
 ## Sunlight and shadows
 
@@ -228,14 +243,14 @@ The rasterizer skips back faces on solid terrain and explorers. Both sides of pl
 
 The renderer combines four packed vertices per face with one shared index buffer. It skips buried faces, culls distant meshes and meshes outside the camera frustum, and submits visible geometry front to back. The client prioritizes nearby terrain and keeps an extra border of CPU blocks for lighting and face checks. On a block edit it rebuilds only meshes that can be affected.
 
-The client builds one shared template per species, growth stage and level of detail. It draws visible plants in batches using GPU instancing. Each resident plant adds four bytes to its chunk's list of instances. Camera movement changes the draw lists without rebuilding terrain.
+The client builds one shared template per plant appearance, growth stage and level of detail. It draws visible plants in batches using GPU instancing. Each resident plant adds four bytes to its chunk's list of instances. Camera movement changes the draw lists without rebuilding terrain.
 
-| Distance to cell center | Plant geometry | Triangles per long grass clump |
+| Distance to cell center | Plant geometry | Triangles per meadow grass clump |
 | --- | --- | ---: |
 | Under 10 blocks | Detailed 3D model | 66 at maturity |
 | 10 to under 28 blocks | Simplified 3D model | 24 |
 | 28 blocks and beyond | Three textured cutouts | 6 |
 
-The targeting and collision rules use the same world data at every distance. The Rust suite checks all 60 combinations of species, stage and detail level, including selection bounds and transitions at both distances.
+The targeting and collision rules use the same world data at every distance. The Rust suite checks all 96 combinations of appearance, stage and detail level, including selection bounds and transitions at both distances.
 
 For interactive testing, use **F3** and change the radius in the game menu. The overlay displays a rolling mean frame time, so it can differ from the median in the table.

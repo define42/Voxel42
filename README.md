@@ -6,7 +6,7 @@ Voxel42 is an open-source 3D voxel sandbox for modern browsers, built with Rust,
 
 ## Play Sunfall Rift
 
-Two players start on opposite banks of a river. Swim across or build a bridge together. Beyond the river, the game generates hills, lakes, forests and rocky outcrops as you explore. The same seed and generator version recreate the same terrain.
+Two players start on opposite banks of a river. Swim across or build a bridge together. Beyond the river, explore [ten biomes](#exploring-biomes) from desert dunes to snow-covered mountain ridges. The same seed and generator version recreate the same terrain.
 
 ![A second player stands on the opposite bank of a cedar bridge built in a multiplayer world](docs/sunfall-rift.jpg)
 
@@ -30,7 +30,7 @@ make multiplayer   # Shared world, with a Rust server and SQLite
 
 Open [localhost:8080](http://localhost:8080/) and click the world to look around. Press **Ctrl+C** in the terminal to stop the server. If the port is busy, run `make run PORT=9000` and open [localhost:9000](http://localhost:9000/).
 
-For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42-v6.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
+For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42-v7.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
 
 The multiplayer server defaults to **1,024 simultaneous players**. To change the limit, start it with `VOXEL42_MAX_PLAYERS=64 make multiplayer`. The online counter shows the whole world. Each browser only receives nearby players and terrain changes. Use the [load test](docs/testing.md#multiplayer-load-test) to check capacity on your hardware.
 
@@ -67,11 +67,36 @@ Start a new multiplayer demo using the [deployment template](.do/deploy.template
 - Block and chunk addresses use signed 64-bit integers. You can travel to ±9,223,372,036,854,774,783 on X and Z. The engine reserves a small margin at the integer limits for nearby terrain. Player motion and rendering use local offsets to preserve precision.
 - Add `x` and `z` to a seeded world URL to start on its surface. Try [a location beyond 2⁵³](http://localhost:8080/?seed=42&x=9007199254740993&z=-9007199254740995&stats) or use `/?multiplayer&x=9007199254740993&z=-9007199254740995` on your server. **R** returns to the original spawn.
 
+### Exploring biomes
+
+In a seeded single-player world, press **M → Worlds** and choose a biome under **Explore this seed**. You arrive on the highest solid block at that location, sometimes in the treetops. **R** takes you back to the river. The picker searches around spawn and lists the biomes it finds. In multiplayer, explore on foot or share the same starting coordinates in a server link.
+
+![Ten views of seed 42, from flower meadows and pine forests to snow-covered ridges, wetlands and a sandy coast](docs/biomes.jpg)
+
+With `make run` active, open any of these locations in seed 42.
+
+| Biome | X, Z | What to look for |
+| --- | --- | --- |
+| Meadows | [−125, 44](http://localhost:8080/?seed=42&x=-125&z=44) | Open grassland, wildflowers and scattered amber trees |
+| Autumn forest | [0, −96](http://localhost:8080/?seed=42&x=0&z=-96) | Overlapping red and amber crowns with mushrooms beneath |
+| Pine forest | [−143, 139](http://localhost:8080/?seed=42&x=-143&z=139) | Dark, tiered evergreen branches |
+| Desert | [96, 96](http://localhost:8080/?seed=42&x=96&z=96) | Dunes, layered sandstone and branching cacti |
+| Savanna | [−47, −103](http://localhost:8080/?seed=42&x=-47&z=-103) | Broad acacia canopies, golden grass and thorn bushes |
+| Mountains | [216, −71](http://localhost:8080/?seed=42&x=216&z=-71) | Steep stone ridges and snowy peaks |
+| Snowlands | [−168, 176](http://localhost:8080/?seed=42&x=-168&z=176) | Snowfields and white-capped pines |
+| Wetlands | [−48, 144](http://localhost:8080/?seed=42&x=-48&z=144) | Shallow channels, willow trees, mud and reeds |
+| Tropical forest | [187, −161](http://localhost:8080/?seed=42&x=187&z=-161) | Tall green crowns, hanging vines and thick undergrowth |
+| Coast | [1, −436](http://localhost:8080/?seed=42&x=1&z=-436) | Sandy beaches, palms and rocky headlands |
+
+Press **F3** to inspect the original terrain under your feet. Elevation is the top terrain cell's Y before trees, water and player edits. Temperature, humidity, continentalness and erosion are indices from 0 to 100. Higher continentalness favors inland terrain. Low erosion allows sharper ridges, and higher elevations cool the local climate.
+
+The [generator](crates/world/src/terrain/climate.rs) blends these fields across chunk boundaries and keeps the river crossing clear on every seed. The browser and server use the same Rust code and integer coordinates. The database only needs the seed, version and player changes to reconstruct the landscape. Weather is planned for 7.9.2.
+
 ### Pre-production compatibility policy
 
 Voxel42 supports only the current save format, terrain generator and multiplayer protocol during development. Breaking changes can require a fresh world. We keep version checks and skip automatic migrations.
 
-**Water starts fresh worlds with terrain generator 5, save format 6 and multiplayer protocol 12.** Deploy the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. Previous SQLite files and IndexedDB databases stay separate. If you set `VOXEL42_DB`, point it to a new file.
+**Biomes start fresh worlds with terrain generator 6, save format 7 and multiplayer protocol 13.** Deploy the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. Previous SQLite files and IndexedDB databases stay separate. If you set `VOXEL42_DB`, point it to a new file.
 
 ### Lighting a shelter
 
@@ -143,7 +168,7 @@ Look straight down to see the shallows, then lower your viewing angle to see the
 
 ### Growing and harvesting plants
 
-Select **7** for wildflowers, **8** for mushrooms, **9** for berry bushes, **0** for wheat or **−** (minus) for long grass. Aim at a clear, flat patch of grass or soil and press **E**, right-click or tap **Plant**. Seeds are unlimited.
+Select **7** for wildflowers, **8** for mushrooms, **9** for berry bushes, **0** for wheat or **−** (minus) for long grass. Aim at a clear, flat patch of grass, dry grass, soil or mud and press **E**, right-click or tap **Plant**. Seeds are unlimited.
 
 ![Five 3D plants growing side by side in Sunfall Rift, from a wildflower on the left to long grass on the right](docs/vegetation.png)
 
@@ -151,7 +176,7 @@ Plants grow through four stages, advancing every 15 seconds. After **45 seconds*
 
 **Cut one clump at a time.** Aim at the blades until you see **Long grass**, then press **Q** or left-click. Each clump occupies one cell above the ground. Its neighbors stay in place and the cut patch stays clear after reloading. Select **−** and press **E** to replant it.
 
-You can walk through all five plants. Long grass, wildflowers, mushrooms and berry bushes grow naturally in seeded worlds and Ember Isles. Players plant all wheat. Nearby plants have individual 3D blades, petals, caps, berries and ears of wheat. The wind moves the stems while their roots stay fixed.
+You can walk through all five plants. Long grass, wildflowers, mushrooms and berry bushes grow naturally in seeded worlds and Ember Isles. Players plant all wheat. Nearby plants have individual 3D blades, petals, caps, berries and ears of wheat. The wind moves the stems while their roots stay fixed. Long grass grows as reeds on mud and golden blades on dry grass. Berry bushes on dry grass have thorny branches. These plants keep their usual harvest counts and growth stages.
 
 Solo plants grow while the world is open. Multiplayer plants grow while the server runs, even when everyone is away. Saves keep the last completed stage. Reloading a solo world or restarting the server starts a fresh 15-second interval for any unfinished stage.
 
@@ -164,14 +189,14 @@ Select **3** and place one upright cedar block where you want the centre of the 
 | Material mapping | Blocks | Effect |
 | --- | --- | --- |
 | Connected | Cedar | Face neighbours with matching orientation share grain across cubes, slopes and chunk boundaries. Turn or roll the next piece to start a separate beam. |
-| Continuous | Grass, slate, soil and sand | Colour patches, soil detail and rock veins follow the terrain through neighbouring blocks and sloping faces. |
-| Individual | Clay brick, sun crystal, amber and red leaves, moss | Each piece carries its own 16×16 tile. |
+| Continuous | Grass, dry grass, slate, soil, sand, snow, mud and sandstone | Colour patches, soil detail and rock veins follow the terrain through neighbouring blocks and sloping faces. |
+| Individual | Clay brick, sun crystal, leaves, pine needles, cactus and moss | Each piece carries its own 16×16 tile. |
 
 Extending a trunk keeps its original centre. When a new piece joins two separate builds, the smaller group takes the larger group's grain. A directly adjoining generated tree keeps its own grain. To bound work during a merge, groups larger than 4,096 pieces keep their existing centres. This limit only affects joining separate groups. You can keep extending a single trunk.
 
 ### Building and walking on slopes
 
-Open the [hill near the crossing](http://localhost:8080/?seed=42&x=5&z=-1&stats) and hold **W** to walk up three levels without jumping. Seeded grass and sand hills use shared corner heights to join slopes across chunk boundaries. Steep cliffs and saddle points with opposite high corners keep their cube edges. The original Ember Isles map keeps its authored terrain.
+Open the [hill near the crossing](http://localhost:8080/?seed=42&x=5&z=-1&stats) and hold **W** to walk up three levels without jumping. Seeded hills use shared corner heights to join slopes across chunk boundaries. Steep cliffs and saddle points with opposite high corners keep their cube edges. The original Ember Isles map keeps its authored terrain.
 
 Trees in seeded worlds and Ember Isles have dense crowns of leaves. Shallow ramps and corners taper the tops, and flipped pieces shape the undersides. Each ramp rises half a block per cell. A lower and an upper ramp together rise exactly one block over two cells, giving a slope of about **26.6°**.
 
@@ -191,20 +216,28 @@ Each voxel uses one unsigned 32-bit integer. Bit 0 is the least significant bit.
 
 | Bits | Field | Meaning |
 | --- | --- | --- |
-| 0–15 | Block ID | 65,536 possible IDs. The game defines 107, including air at ID 0. |
+| 0–15 | Block ID | 65,536 possible IDs. The game defines 187, including air at ID 0. |
 | 16–20 | State | 32 possible values per block type. Plants use 0–3 for growth. Water uses 0–8 for still water, springs and flow. |
 | 21–25 | Orientation | 24 cube rotations. Upright slopes use 0, 4, 8 or 12. Flipped shallow slopes use 2, 6, 10 or 14. Values 24–31 are reserved. |
 | 26–31 | Reserved | All six bits must be zero. |
 
 Cube orientation is `4 × facing + roll`. Facing runs from 0 to 5 in the order north (−Z), east (+X), south (+Z), west (−X), up (+Y), down (−Y). Roll counts clockwise quarter turns as seen from outside the front face. Orientation 5 faces east with a 90° roll. Try it by selecting cedar with **3**, then pressing **G** and **T** once each before placing a block. Press **F3** and aim at a block to inspect its ID, state, and orientation.
 
-Air always has value 0. Plants have their own IDs (101 wildflower, 102 mushroom, 103 berry bush, 104 wheat, 105 long grass) and always use orientation 0. Water uses ID 106 and orientation 0. State 0 is still water, state 1 is a spring and states 2–8 encode increasing distance from a spring. For solid pieces, start with a material ID from 1 to 10 and add the offset below. For example, amber leaves use ID 4 as a cube and ID 94 as an upper outer corner. Flipping that corner changes only its orientation.
+Air always has value 0. Plants have their own IDs (101 wildflower, 102 mushroom, 103 berry bush, 104 wheat, 105 long grass) and always use orientation 0. Water uses ID 106 and orientation 0. State 0 is still water, state 1 is a spring and states 2–8 encode increasing distance from a spring. For the first ten solid materials, add the offset below to cube IDs 1–10. For example, amber leaves use ID 4 as a cube and ID 94 as an upper outer corner. Flipping that corner changes only its orientation.
 
 | Piece | 45° | 26.6° lower | 26.6° upper |
 | --- | ---: | ---: | ---: |
 | Ramp | +10 | +40 | +70 |
 | Inner corner | +20 | +50 | +80 |
 | Outer corner | +30 | +60 | +90 |
+
+The eight terrain materials use cube IDs **107–114** in order of snow, dry grass, mud, pine needles, green leaves, cactus, acacia leaves and sandstone. Their shape offsets use steps of eight. For example, a 45° snow ramp uses ID 115. These blocks can be mined. The building toolbar still offers six materials.
+
+| Terrain shape | 45° | Lower 26.6° | Upper 26.6° |
+| --- | ---: | ---: | ---: |
+| Ramp | +8 | +32 | +56 |
+| Inner corner | +16 | +40 | +64 |
+| Outer corner | +24 | +48 | +72 |
 
 Shape changes leave all five state bits available. The game stores the [block ID](crates/world/src/block.rs) independently of the material's slot in the toolbar. A 16×16×16 chunk uses 16 KiB for its block values in memory. Saves store the latest edit at each changed coordinate, so unmodified terrain takes no space in the edits table. Connected cedar keeps two signed 16-bit offsets from the trunk axis as separate [material data](crates/world/src/material.rs). This leaves all 32 block bits unchanged. A cross-section can extend from −32,768 to +32,767 cells on each local axis. Beyond that a new centre starts.
 
@@ -239,10 +272,11 @@ For offline play, run `python3 tools/standalone.py` after building. Open the res
 | Roll a cube 90° or flip a shallow slope | T |
 | Break, remove or harvest | Left click or Q |
 | Place a block or plant | Right click or E |
+| Visit a biome in single-player | M → Worlds |
 | Return to spawn | R |
 | Release the mouse | Esc |
 | Controls, game menu, fullscreen | H, M, F |
-| Show time, graphics settings, block details and frame timings | F3 |
+| Show biome, climate, time, graphics settings, block details and frame timings | F3 |
 
 On touch screens, use the left stick to walk and swipe the world to look around. Tap the shape above the toolbar to select a ramp or corner. Tap **45°** to cycle through lower and upper pieces, the direction to turn, or **Flip** to shape an underside. The game menu has the same options. Aim the crosshair at a nearby block, then tap **Break** or **Place**.
 
@@ -322,7 +356,7 @@ The Phase 6 browser test covers the following sequence. It restarts the server i
 
 The prototype implements the goals for Phases 1–6. See [the hosting guide](docs/hosting.md) for multiplayer limits and [the tests](docs/testing.md) for what has been verified.
 
-**Phase 7 is in progress.** [Vegetation](#growing-and-harvesting-plants) and milestones 7.1 through 7.8 are playable.
+**Phase 7 is in progress.** [Vegetation](#growing-and-harvesting-plants) and milestones 7.1 through 7.8 are playable. The first part of 7.9 adds [ten biomes](#exploring-biomes).
 
 | Milestone | Feature | Status |
 | --- | --- | --- |
@@ -334,7 +368,13 @@ The prototype implements the goals for Phases 1–6. See [the hosting guide](doc
 | 7.6 | [Block reflections and ambient occlusion](#reflections-and-ambient-occlusion) | Playable |
 | 7.7 | [Atmosphere and volumetric light](#atmosphere-and-volumetric-light) | Playable |
 | 7.8 | [Water and swimming](#water-and-swimming) | Playable |
-| 7.9 | Biomes and weather | Next |
+| 7.9 | Biomes and weather | In progress |
+| 7.9.1 | [Seeded climate, terrain and biome vegetation](#exploring-biomes) | Playable |
+| 7.9.2 | Weather shared by players in the same region | Next |
+| 7.9.3 | Wind and vegetation movement during weather changes | Planned |
+| 7.9.4 | Material response to weather | Planned |
+| 7.9.5 | Environmental audio | Planned |
+| 7.9.6 | Performance and multiplayer verification across weather conditions | Planned |
 | 7.10 | Underground environments | Planned |
 
 | Phase | Focus | Completion goal |

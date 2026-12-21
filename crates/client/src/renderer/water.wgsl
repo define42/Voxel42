@@ -124,7 +124,7 @@ fn water_fragment(in: WaterVertex) -> @location(0) vec4f {
         let hit = trace_blocks(start,reflected,visibility);
         environment = mix(environment,hit.rgb,hit.a * (1.-smoothstep(9.,12.,dist)));
     }
-    let f0 = materials[31].surface.z;
+    let f0 = materials[material_rows - 1].surface.z;
     var fresnel = f0 + (1.-f0)*fifth(1.-facing);
     if !air {
         // Looking up from below, rays past the critical angle stay in water.

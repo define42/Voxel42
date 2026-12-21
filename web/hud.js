@@ -12,7 +12,7 @@ const firstPlantId = 101;
 function plantIcon(tile, species) {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 16;
-  canvas.getContext("2d").drawImage(tile, 0, (11 + species) * 16, 16, 16, 0, 0, 16, 16);
+  canvas.getContext("2d").drawImage(tile, 0, (tile.height / 16 - 1 - stages.length * plants.length + species) * 16, 16, 16, 0, 0, 16, 16);
   return canvas;
 }
 
@@ -242,6 +242,43 @@ export function heading(degrees) {
 
 // Use actual requestAnimationFrame intervals, including slow frames. Do not
 // include the menu or time spent in a background tab in measurements.
+// Display order is the world crate's Biome discriminant.
+const biomes = [
+  ["Meadows", "#abcc65"], ["Autumn forest", "#ef8351"], ["Pine forest", "#75ac93"],
+  ["Desert", "#efbd75"], ["Savanna", "#d9cb65"], ["Mountains", "#a9afca"],
+  ["Snowlands", "#daefff"], ["Wetlands", "#72c8c0"], ["Tropical forest", "#61cd79"],
+  ["Coast", "#72bef1"],
+];
+
+export function biomePicker(game, visit) {
+  const list = document.querySelector("#biome-sites");
+  if (list.childElementCount) return;
+  const sites = game.biome_sites();
+  for (let i = 0; i < sites.length; i += 3) {
+    const [name, color] = biomes[Number(sites[i])];
+    const x = sites[i + 1], z = sites[i + 2];
+    const button = document.createElement("button");
+    button.style.setProperty("--biome", color);
+    const coords = document.createElement("small");
+    coords.textContent = "X " + x + "   Z " + z;
+    button.append(name, coords);
+    button.onclick = () => visit(name, x, z);
+    list.append(button);
+  }
+  document.querySelector("#explore").hidden = !list.childElementCount;
+}
+
+function climateInfo(game) {
+  const c = game.climate();
+  if (!c) return [];
+  const [id, heat, humidity, y, continent, erosion] = c;
+  return [
+    biomes[id][0] + " · Terrain Y " + y,
+    "Temperature " + heat + " · Humidity " + humidity,
+    "Continentalness " + continent + " · Erosion " + erosion,
+  ];
+}
+
 export function monitor(game, radius) {
   const panel = document.querySelector("#stats");
   const shapes = document.querySelector("#shape").options;
@@ -292,6 +329,7 @@ export function monitor(game, radius) {
         triangles.toLocaleString() + " triangles",
         "Skylight " + sky + " · RGB " + [red, green, blue].join(" "),
         game.lighting_info() + ["", " · In water", " · Submerged"][game.water_level()],
+        ...climateInfo(game),
         ...inspection,
         xyz.join().length > 30 ? xyz.map((v,i) => "XYZ"[i] + "  " + v).join("\n") : "XYZ  " + xyz.join("  "),
       ].join("\n");

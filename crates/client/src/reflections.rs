@@ -136,22 +136,24 @@ mod tests {
     }
 
     #[test]
-    fn foliage_is_transparent_and_every_slope_preserves_its_boundary() {
+    fn plants_are_transparent_and_every_slope_preserves_its_material_and_boundary() {
         assert_eq!(pack(Block::FLOWER, Light::SKY), [0, 0, 15, 0]);
-        for shape in Shape::ALL.into_iter().skip(1) {
-            for pose in 0..24 {
-                let id = Block::WOOD.with_shape(shape).unwrap().id();
-                let Some(block) = Block::new(id, 0, pose) else {
-                    continue;
-                };
-                let [row, heights, ..] = pack(block, Light::DARK);
-                assert_eq!(row & 127, Block::WOOD.id() as u8);
-                assert_eq!(row >= 128, block.inverted());
-                assert_ne!(heights, 0);
-                assert_eq!(
-                    [0, 2, 4, 6].map(|s| f32::from((heights >> s) & 3u8) * 0.5),
-                    block.bounds_at_corners()[usize::from(!block.inverted())]
-                );
+        for material in 1..Block::MATERIAL_COUNT {
+            for shape in Shape::ALL.into_iter().skip(1) {
+                let id = texture::solid_at(material).with_shape(shape).unwrap().id();
+                for pose in 0..24 {
+                    let Some(block) = Block::new(id, 0, pose) else {
+                        continue;
+                    };
+                    let [row, heights, ..] = pack(block, Light::DARK);
+                    assert_eq!(row & 127, material as u8);
+                    assert_eq!(row >= 128, block.inverted());
+                    assert_ne!(heights, 0);
+                    assert_eq!(
+                        [0, 2, 4, 6].map(|s| f32::from((heights >> s) & 3u8) * 0.5),
+                        block.bounds_at_corners()[usize::from(!block.inverted())]
+                    );
+                }
             }
         }
     }

@@ -9,7 +9,7 @@ mod water;
 
 use glam::{I64Vec2, I64Vec3, Vec3Swizzles};
 use std::collections::{HashMap, HashSet};
-pub use terrain::spawn;
+pub use terrain::{Biome, Climate, WATER_LEVEL, climate, spawn};
 
 pub use block::{Block, Shape};
 pub use material::Mapping;
@@ -137,12 +137,17 @@ impl World {
     /// Digging through the bottom of a chunk indexes the exposed rock beneath.
     pub fn surface_y(&self, x: i64, z: i64) -> Option<i64> {
         let column = I64Vec2::new(x.div_euclid(SIDE), z.div_euclid(SIDE));
+        // Find the chunk once per layer of 16 cells. The biome picker
+        // samples thousands of these columns while checking sight lines.
+        let first = index(I64Vec3::new(x, 0, z));
+        let stride = (SIDE * SIDE) as usize;
         self.column_keys(column)
             .filter_map(|key| {
-                let bottom = key.y * SIDE;
-                (bottom..bottom + SIDE)
+                let blocks = self.chunk_blocks(key)?;
+                let y = (0..SIDE)
                     .rev()
-                    .find(|&y| self.solid(I64Vec3::new(x, y, z)))
+                    .find(|&j| blocks[first + j as usize * stride].is_solid())?;
+                Some(key.y * SIDE + y)
             })
             .max()
     }

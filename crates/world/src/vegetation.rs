@@ -20,7 +20,10 @@ impl Block {
     }
 
     pub fn supports_plant(self) -> bool {
-        matches!(self.kind(), Self::GRASS | Self::SOIL) && self.rotate(IVec3::Y) == IVec3::Y
+        matches!(
+            self.kind(),
+            Self::GRASS | Self::SOIL | Self::DRY_GRASS | Self::MUD
+        ) && self.rotate(IVec3::Y) == IVec3::Y
     }
 
     pub fn plant_height(self) -> f32 {
@@ -161,7 +164,7 @@ mod tests {
 
     #[test]
     fn plant_ids_preserve_all_original_blocks_and_enforce_valid_stages() {
-        assert_eq!(Block::COUNT, 107);
+        assert_eq!(Block::COUNT, 187);
         for (i, seed) in Block::PLANTS.into_iter().enumerate() {
             assert_eq!(seed.id(), 101 + i as u16);
             assert_eq!(Block::PALETTE[6 + i], seed);
@@ -182,7 +185,7 @@ mod tests {
             assert!(Block::new(seed.id(), 4, 0).is_none());
             assert!(Block::from_heights(seed, [1; 4]).is_none());
         }
-        assert!(!Block::new(107, 0, 0).unwrap().is_known());
+        assert!(!Block::new(187, 0, 0).unwrap().is_known());
     }
 
     #[test]
@@ -203,7 +206,7 @@ mod tests {
             world.set(base, ground);
             assert_eq!(world.edit_target(hit, Block::FLOWER), None);
         }
-        for ground in [Block::GRASS, Block::SOIL] {
+        for ground in [Block::GRASS, Block::SOIL, Block::DRY_GRASS, Block::MUD] {
             world.set(base, ground);
             for plant in Block::PLANTS {
                 assert_eq!(world.edit_target(hit, plant), Some(p));

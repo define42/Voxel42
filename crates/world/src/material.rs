@@ -14,7 +14,14 @@ impl Block {
     pub const fn mapping(self) -> Mapping {
         match self.material() {
             Self::WOOD => Mapping::Connected,
-            Self::GRASS | Self::STONE | Self::SOIL | Self::SAND => Mapping::Continuous,
+            Self::GRASS
+            | Self::STONE
+            | Self::SOIL
+            | Self::SAND
+            | Self::SNOW
+            | Self::DRY_GRASS
+            | Self::MUD
+            | Self::SANDSTONE => Mapping::Continuous,
             _ => Mapping::Individual,
         }
     }
@@ -205,13 +212,26 @@ mod tests {
                 Block::CRYSTAL,
                 Block::MOSS,
                 Block::RED,
+                Block::NEEDLES,
+                Block::LEAVES,
+                Block::CACTUS,
+                Block::ACACIA,
             ] {
                 assert_eq!(
                     tile.with_shape(shape).unwrap().mapping(),
                     Mapping::Individual
                 );
             }
-            for ground in [Block::GRASS, Block::STONE, Block::SOIL, Block::SAND] {
+            for ground in [
+                Block::GRASS,
+                Block::STONE,
+                Block::SOIL,
+                Block::SAND,
+                Block::SNOW,
+                Block::DRY_GRASS,
+                Block::MUD,
+                Block::SANDSTONE,
+            ] {
                 assert_eq!(
                     ground.with_shape(shape).unwrap().mapping(),
                     Mapping::Continuous

@@ -1,7 +1,7 @@
 import init, { start, atlas } from "./pkg/voxel42.js";
 import { Sound } from "./sound.js";
 import { joinRoom } from "./room.js";
-import { inventory, heading, monitor } from "./hud.js";
+import { inventory, heading, monitor, biomePicker } from "./hud.js";
 import { openSave } from "./save.js";
 
 const el = id => document.getElementById(id);
@@ -232,6 +232,16 @@ async function boot() {
     el("heading").textContent = guide ? "Controls" : worlds ? "Worlds" : title;
     el("options").hidden = guide || worlds;
     el("choose").hidden = !worlds;
+    if (worlds && !multiplayer && seed !== undefined) {
+      biomePicker(game, (name, x, z) => {
+        panel.close();
+        if (!game.visit(x, z)) return notify("Location unavailable");
+        const pose = game.pose();
+        game.look(-pose[3], pose[4] + 0.18);
+        performancePanel.reset();
+        notify(name + " · X " + x + " · Z " + z);
+      });
+    }
     el("guide").hidden = !guide;
     const storage = room ? "Shared world" : save ? "Local save" : "Session only";
     el("details").textContent = [game.backend(), storage, seed === undefined ? "" : "Seed " + seed].filter(Boolean).join(" · ");

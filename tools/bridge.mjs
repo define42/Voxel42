@@ -51,7 +51,7 @@ async function join(browser, url, side, startupDelay = 0) {
   assert.ok(await page.locator("#sun-position").isDisabled(), "Online time controls must be locked");
   assert.ok(sent.every(Buffer.isBuffer));
   const radius = Number(new URL(url).searchParams.get("distance") || 4);
-  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 12, radius]);
+  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 13, radius]);
   const records = type => frames.flatMap(frame => frame.records.filter(r => r.type === type));
   const lastMove = () => sent.findLast(b => b[0] === 2);
   let dy = 0;
@@ -87,7 +87,9 @@ async function checkTime(client, phase) {
   await client.page.keyboard.press("F3");
   await client.tick();
   await client.page.clock.fastForward(600);
-  const time = (await client.page.textContent("#stats")).match(/Time ([01]\d|2[0-3]):([0-5]\d)/);
+  const stats = await client.page.textContent("#stats");
+  assert.match(stats, /Meadows · Terrain Y 5/);
+  const time = stats.match(/Time ([01]\d|2[0-3]):([0-5]\d)/);
   await client.page.keyboard.press("F3");
   assert.ok(time, "Missing shared time in F3");
   const expected = (360 + phase * 1.2) % 1440;
@@ -101,6 +103,11 @@ export async function testBridge(url, restart, extraArgs = []) {
     const first = await join(browser, url, false);
     const second = await join(browser, url, true);
     const pair = [first, second];
+    await first.page.keyboard.press("m");
+    await first.page.evaluate(() => document.getElementById("worlds").click());
+    assert.ok(await first.page.locator("#choose").isVisible());
+    assert.ok(await first.page.locator("#explore").isHidden(), "Biome shortcuts are solo only");
+    await first.page.evaluate(() => document.getElementById("close").click());
     assert.deepEqual(first.snapshot(), []);
     assert.equal(second.welcome.count, 2);
     await until(() => pair.every((p,i) => p.records("player").some(r => r.id === pair[1-i].welcome.id)), "both avatars");

@@ -10,6 +10,16 @@ pub const WATER_ROW: usize = Block::MATERIAL_COUNT + 4 * Block::PLANTS.len();
 pub const ROWS: usize = WATER_ROW + 1;
 const _: () = assert!(ROWS <= i8::MAX as usize + 1);
 
+// Skip the original shaped block IDs and vegetation between the two
+// ranges of solid materials. Only the base cubes need atlas rows.
+const ID_GAP: u16 = Block::SNOW.id() - Block::SAND.id() - 1;
+
+pub fn solid_at(row: usize) -> Block {
+    let id = row as u16;
+    let offset = if id > Block::SAND.id() { ID_GAP } else { 0 };
+    Block::new(id + offset, 0, 0).unwrap()
+}
+
 /// GPU rows are small signed indices. Unknown block IDs share the stone
 /// texture, leaving negative rows free for sky, blades and explorers.
 pub fn atlas_row(block: Block) -> i8 {
@@ -20,7 +30,9 @@ pub fn atlas_row(block: Block) -> i8 {
         let stage = usize::from(3 - block.state());
         (Block::MATERIAL_COUNT + stage * Block::PLANTS.len() + species) as i8
     } else if block.is_known() {
-        block.material().id() as i8
+        let id = block.material().id();
+        let offset = if id >= Block::SNOW.id() { ID_GAP } else { 0 };
+        (id - offset) as i8
     } else {
         Block::STONE.id() as i8
     }
@@ -120,6 +132,42 @@ const FOLIAGE: Mask = [
     b"2212332121112221",
     b"4311221043322113",
 ];
+const NEEDLES: Mask = [
+    b"3421124321102321",
+    b"1231242114214312",
+    b"3133421311332224",
+    b"4213112432132441",
+    b"2321223112324120",
+    b"1212421214231132",
+    b"2132213431221243",
+    b"4312102212413411",
+    b"1122411231122132",
+    b"3213223422412432",
+    b"1431232111323211",
+    b"1122431242131142",
+    b"2321213421124431",
+    b"1421312212132112",
+    b"2133421042321133",
+    b"1212211133212432",
+];
+const BROADLEAF: Mask = [
+    b"2231102332111233",
+    b"3211233321044212",
+    b"2024432212443321",
+    b"1134322123433221",
+    b"2433221123322112",
+    b"3322114312211234",
+    b"2211344321113433",
+    b"1023433210234332",
+    b"1123322144233221",
+    b"4122212443322114",
+    b"3411013433210133",
+    b"3212312332112433",
+    b"2124431221024332",
+    b"1234322112233321",
+    b"2333221024433211",
+    b"3322111243322112",
+];
 const FACETS: Mask = [
     b"1222233444433211",
     b"2432223344333243",
@@ -143,6 +191,14 @@ const TURF: [u32; 6] = [0x319579, 0x46aa80, 0x58ba88, 0x70ca8e, 0x9bdb8b, 0xffdf
 const SOIL: [u32; 6] = [0x694052, 0x885051, 0xa46149, 0xb76f50, 0xc68157, 0xd9965e];
 const STONE: [u32; 5] = [0x64667e, 0x767892, 0x898aa1, 0x9496ac, 0xa7a6b8];
 const SAND: [u32; 5] = [0xbb764a, 0xd4965a, 0xe7ae69, 0xf0bf7a, 0xffdc99];
+const SNOW: [u32; 5] = [0x9ab8da, 0xb9d3ee, 0xd7e9f8, 0xeaf6ff, 0xffffff];
+const STRAW: [u32; 6] = [0x806130, 0xad8737, 0xcca34a, 0xe7bf64, 0xf8d77f, 0xffecad];
+const MUD: [u32; 6] = [0x352535, 0x483035, 0x5d413e, 0x705048, 0x865f4e, 0x996c58];
+const PINE: [u32; 6] = [0x102e42, 0x16434d, 0x1e5958, 0x2f726c, 0x4f897a, 0x7cae8c];
+const LEAVES: [u32; 6] = [0x143e36, 0x185632, 0x247538, 0x40973e, 0x68bb49, 0xa2d659];
+const CACTUS: [u32; 6] = [0x244d38, 0x366540, 0x4a854b, 0x6da356, 0x95bd5e, 0xfde5a2];
+const ACACIA: [u32; 6] = [0x49401f, 0x605624, 0x827227, 0x9c9034, 0xbfb448, 0xe5ca6a];
+const SANDSTONE: [u32; 5] = [0x954637, 0xb35e42, 0xce7950, 0xe39864, 0xf4be86];
 const AMBER: [u32; 6] = [0xc75125, 0xe47424, 0xf89424, 0xffac27, 0xffca44, 0xffe07a];
 const RED: [u32; 6] = [0xad2c42, 0xd84332, 0xe7592f, 0xf56930, 0xff8639, 0xffac51];
 const MOSS: [u32; 6] = [0x174953, 0x185f5a, 0x24735a, 0x338763, 0x47a976, 0x70bf79];
@@ -157,6 +213,26 @@ fn brick_cell(x: usize, y: usize) -> Option<(usize, usize)> {
     (col != 7 && row != 3).then_some((col, row))
 }
 
+// Stagger the spines on raised ribs. The cap gathers those ribs around
+// a bright new growth point, with the same contours in its normal map.
+fn cactus(x: usize, y: usize, side: bool) -> usize {
+    if side {
+        return match (x % 4, (y + 3 * (x / 4)) % 8) {
+            (2, 0) => 5,
+            (2, 1) => 0,
+            (u, _) => [1, 2, 4, 3][u],
+        };
+    }
+    let (u, v) = (x.min(15 - x), y.min(15 - y));
+    if u.min(v) >= 6 {
+        5
+    } else if u == v || u.max(v) == 7 {
+        1
+    } else {
+        2 + u.min(v) / 2
+    }
+}
+
 fn texels(x: usize, y: usize) -> [(Block, [u32; 3]); Block::MATERIAL_COUNT - 1] {
     let shade = |mask: &Mask| usize::from(mask[y][x] - b'0');
     let earth = SOIL[shade(&EARTH)];
@@ -166,14 +242,16 @@ fn texels(x: usize, y: usize) -> [(Block, [u32; 3]); Block::MATERIAL_COUNT - 1] 
 
     // Darken the turf where it hangs over the soil and casts a narrow shadow.
     let fringe = [4, 4, 5, 6, 4, 3, 3, 4, 5, 4, 4, 6, 5, 5, 3, 4][x];
-    let edge = if y < fringe {
-        TURF[grass.saturating_sub(y / 3)]
-    } else if y == fringe {
-        0x337560
-    } else if y == fringe + 1 {
-        0x713e40
-    } else {
-        earth
+    let edge = |palette: &[u32; 6], shadow| {
+        if y < fringe {
+            palette[grass.saturating_sub(y / 3)]
+        } else if y == fringe {
+            shadow
+        } else if y == fringe + 1 {
+            0x713e40
+        } else {
+            earth
+        }
     };
 
     // Rounded, slightly off-center growth rings on the cut ends.
@@ -192,8 +270,9 @@ fn texels(x: usize, y: usize) -> [(Block, [u32; 3]); Block::MATERIAL_COUNT - 1] 
         _ => 0xbd6146,
     };
 
+    let cap = CACTUS[cactus(x, y, false)];
     [
-        (Block::GRASS, [TURF[grass], edge, earth]),
+        (Block::GRASS, [TURF[grass], edge(&TURF, 0x337560), earth]),
         (Block::STONE, [STONE[rock]; 3]),
         (Block::WOOD, [ring, WOOD[shade(&BARK)], ring]),
         (Block::AMBER, [AMBER[leaf]; 3]),
@@ -203,12 +282,25 @@ fn texels(x: usize, y: usize) -> [(Block, [u32; 3]); Block::MATERIAL_COUNT - 1] 
         (Block::RED, [RED[leaf]; 3]),
         (Block::MOSS, [MOSS[leaf]; 3]),
         (Block::SAND, [SAND[rock]; 3]),
+        (Block::SNOW, [SNOW[rock]; 3]),
+        (
+            Block::DRY_GRASS,
+            [STRAW[grass], edge(&STRAW, 0x87602f), earth],
+        ),
+        (Block::MUD, [MUD[shade(&EARTH)]; 3]),
+        (Block::NEEDLES, [PINE[shade(&NEEDLES)]; 3]),
+        (Block::LEAVES, [LEAVES[shade(&BROADLEAF)]; 3]),
+        (Block::CACTUS, [cap, CACTUS[cactus(x, y, true)], cap]),
+        (Block::ACACIA, [ACACIA[leaf]; 3]),
+        (Block::SANDSTONE, [SANDSTONE[rock]; 3]),
     ]
 }
 
 // Signed tile-space height derivatives and roughness offset. Each shape
 // reuses the same tile, projected into its own face plane by the shader.
 fn surface(block: Block, x: usize, y: usize) -> [i16; 3] {
+    let side = x / SIZE == 1;
+    let x = x % SIZE;
     match block {
         Block::BRICK => match brick_cell(x, y) {
             None => [0, 0, 110],
@@ -238,14 +330,28 @@ fn surface(block: Block, x: usize, y: usize) -> [i16; 3] {
                 [ridge + cut, ridge - cut, 0]
             }
         }
-        Block::AMBER | Block::RED | Block::MOSS => {
-            // The same rounded clusters underlie all three leaf palettes.
+        Block::AMBER
+        | Block::RED
+        | Block::MOSS
+        | Block::ACACIA
+        | Block::NEEDLES
+        | Block::LEAVES
+        | Block::CACTUS => {
             // Take central differences within this tile, wrapping each edge.
-            let leaf = |x: usize, y: usize| i16::from(FOLIAGE[y % SIZE][x % SIZE] - b'0');
+            let height = |x: usize, y: usize| {
+                let (x, y) = (x % SIZE, y % SIZE);
+                let mask = match block {
+                    Block::NEEDLES => &NEEDLES,
+                    Block::LEAVES => &BROADLEAF,
+                    Block::CACTUS => return cactus(x, y, side) as i16,
+                    _ => &FOLIAGE,
+                };
+                i16::from(mask[y][x] - b'0')
+            };
             [
-                14 * (leaf(x + 1, y) - leaf(x + SIZE - 1, y)),
-                14 * (leaf(x, y + 1) - leaf(x, y + SIZE - 1)),
-                50 - 20 * leaf(x, y),
+                14 * (height(x + 1, y) - height(x + SIZE - 1, y)),
+                14 * (height(x, y + 1) - height(x, y + SIZE - 1)),
+                50 - 20 * height(x, y),
             ]
         }
         _ => [0; 3],
@@ -256,11 +362,11 @@ fn surface(block: Block, x: usize, y: usize) -> [i16; 3] {
 /// means zero slope or unchanged roughness. Continuous fields use WGSL detail.
 pub fn surface_atlas() -> Vec<u8> {
     let mut image = Vec::with_capacity(Block::MATERIAL_COUNT * SIZE * WIDTH * 4);
-    for id in 0..Block::MATERIAL_COUNT {
-        let block = Block::new(id as u16, 0, 0).unwrap();
+    for row in 0..Block::MATERIAL_COUNT {
+        let block = solid_at(row);
         for y in 0..SIZE {
             for x in 0..WIDTH {
-                let [du, dv, roughness] = surface(block, x % SIZE, y).map(|v| (128 + v) as u8);
+                let [du, dv, roughness] = surface(block, x, y).map(|v| (128 + v) as u8);
                 image.extend_from_slice(&[du, dv, roughness, 255]);
             }
         }
@@ -275,7 +381,7 @@ pub fn atlas() -> Vec<u8> {
     for y in 0..SIZE {
         for x in 0..SIZE {
             for (block, faces) in texels(x, y) {
-                let row = usize::from(block.id()) * SIZE + y;
+                let row = atlas_row(block) as usize * SIZE + y;
                 for (face, rgb) in faces.into_iter().enumerate() {
                     let offset = 4 * (row * WIDTH + face * SIZE + x);
                     let [_, r, g, b] = rgb.to_be_bytes();
@@ -321,12 +427,41 @@ mod tests {
     use voxel42_world::Mapping;
 
     #[test]
+    fn biome_materials_fill_the_rows_between_sand_and_plant_sprites() {
+        let image = atlas();
+        let mut tiles = std::collections::HashSet::new();
+        let row_bytes = WIDTH * SIZE * 4;
+        for (i, block) in [
+            Block::SNOW,
+            Block::DRY_GRASS,
+            Block::MUD,
+            Block::NEEDLES,
+            Block::LEAVES,
+            Block::CACTUS,
+            Block::ACACIA,
+            Block::SANDSTONE,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let row = atlas_row(block) as usize;
+            // These are also the row numbers used by ground() in voxel.wgsl.
+            assert_eq!(row, 11 + i);
+            assert_eq!(solid_at(row), block);
+            assert!(tiles.insert(&image[row * row_bytes..(row + 1) * row_bytes]));
+        }
+        assert_eq!(atlas_row(Block::new(Block::FLOWER.id(), 3, 0).unwrap()), 19);
+        assert_eq!(atlas_row(Block::SPRING) as usize, ROWS - 1);
+    }
+
+    #[test]
     fn surface_tiles_align_with_individually_mapped_solids() {
         let detail = surface_atlas();
         let row_bytes = WIDTH * SIZE * 4;
         assert_eq!(detail.len(), Block::MATERIAL_COUNT * row_bytes);
-        for (id, row) in detail.chunks_exact(row_bytes).enumerate() {
-            let block = Block::new(id as u16, 0, 0).unwrap();
+        for (index, row) in detail.chunks_exact(row_bytes).enumerate() {
+            let block = solid_at(index);
+            assert_eq!(atlas_row(block) as usize, index);
             let pixels = row.as_chunks::<4>().0;
             let has_detail = pixels.iter().any(|p| p[..3] != [128; 3]);
             assert_eq!(
@@ -336,7 +471,8 @@ mod tests {
             assert!(pixels.iter().all(|p| p[3] == 255 && !p.contains(&0)));
             for line in pixels.as_chunks::<WIDTH>().0 {
                 let tiles = line.as_chunks::<SIZE>().0;
-                assert!(tiles.iter().all(|face| *face == tiles[0]));
+                assert_eq!(tiles[0], tiles[2]);
+                assert_eq!(tiles[0] != tiles[1], block == Block::CACTUS);
             }
         }
     }
@@ -391,7 +527,10 @@ mod tests {
             for stage in 0..=3 {
                 let block = Block::new(kind.id(), stage, 0).unwrap();
                 let row = atlas_row(block) as usize;
-                assert_eq!(row, 11 + i + usize::from(3 - stage) * Block::PLANTS.len());
+                assert_eq!(
+                    row,
+                    Block::MATERIAL_COUNT + i + usize::from(3 - stage) * Block::PLANTS.len()
+                );
                 for column in 0..3 {
                     let opaque = (0..SIZE)
                         .map(|y| {
@@ -413,17 +552,16 @@ mod tests {
     fn grass_has_a_turf_edge_and_soil_base() {
         let image = atlas();
         let row = |block: Block, y: usize| {
-            let start = (usize::from(block.id()) * SIZE + y) * WIDTH * 4;
+            let start = (atlas_row(block) as usize * SIZE + y) * WIDTH * 4;
             &image[start..start + WIDTH * 4]
         };
-        let grass = row(Block::GRASS, 0);
-        assert_eq!(&grass[..SIZE * 4], &grass[SIZE * 4..SIZE * 8]);
-        for y in 0..SIZE {
-            let bottom = 2 * SIZE * 4;
-            assert_eq!(
-                &row(Block::GRASS, y)[bottom..],
-                &row(Block::SOIL, y)[bottom..]
-            );
+        for block in [Block::GRASS, Block::DRY_GRASS] {
+            let grass = row(block, 0);
+            assert_eq!(&grass[..SIZE * 4], &grass[SIZE * 4..SIZE * 8]);
+            for y in 0..SIZE {
+                let bottom = 2 * SIZE * 4;
+                assert_eq!(&row(block, y)[bottom..], &row(Block::SOIL, y)[bottom..]);
+            }
         }
     }
 }

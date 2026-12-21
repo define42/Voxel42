@@ -5,6 +5,9 @@ use glam::{IVec3, Vec3, vec3};
 use voxel42_world::Block;
 
 const CUTOUT: i8 = 26;
+const DRY_CUTOUT: i8 = 28;
+const APPEARANCES: usize = Block::PLANTS.len() + plant::VARIANTS.len();
+const _: () = assert!(4 * APPEARANCES <= u8::MAX as usize + 1);
 const LODS: usize = 3;
 const NEAR: f32 = 10.;
 const MEDIUM: f32 = 28.;
@@ -16,9 +19,14 @@ pub struct Plant {
 }
 
 impl Plant {
-    pub fn new(local: IVec3, b: Block) -> Self {
-        let variant =
-            b.state() as usize * Block::PLANTS.len() + usize::from(b.id() - Block::FLOWER.id());
+    pub fn new(local: IVec3, b: Block, ground: Block) -> Self {
+        let appearance = plant::VARIANTS
+            .iter()
+            .position(|&pair| pair == (b.kind(), ground.kind()))
+            .map_or(usize::from(b.id() - Block::FLOWER.id()), |i| {
+                Block::PLANTS.len() + i
+            });
+        let variant = b.state() as usize * APPEARANCES + appearance;
         Self {
             local: local.to_array().map(|n| n as u8),
             variant: variant as u8,
@@ -45,12 +53,18 @@ impl Plant {
 
 pub fn models() -> impl Iterator<Item = Vec<Vertex>> {
     (0..=3).flat_map(|stage| {
-        Block::PLANTS.into_iter().flat_map(move |species| {
+        plant::appearances().flat_map(move |(species, ground)| {
             let b = Block::new(species.id(), stage, 0).unwrap();
-            [plant::build(b, false), plant::build(b, true), cutout(b)].map(|mut vertices| {
+            [
+                plant::build(b, ground, false),
+                plant::build(b, ground, true),
+                cutout(b, ground),
+            ]
+            .map(|mut vertices| {
                 // Fixed-point bend at the tip, scaled to the current height.
                 // Keep the cap still and limit flower rotation to show the bloom.
                 let (bend, turn) = match species {
+                    Block::LONG_GRASS if ground == Block::MUD => (25., 3142),
                     Block::LONG_GRASS => (44., 3142),
                     Block::CROP => (29., 3142),
                     Block::FLOWER => (15., 730),
@@ -70,12 +84,18 @@ pub fn models() -> impl Iterator<Item = Vec<Vertex>> {
 // Crossed upright cutouts give a full silhouette at ground level. A third
 // slice through the flower, cap or leaves keeps it visible from overhead.
 // All vertices stay inside the same cell and hit box used for harvesting.
-fn cutout(block: Block) -> Vec<Vertex> {
+fn cutout(block: Block, ground: Block) -> Vec<Vertex> {
     let mut vertices = Vec::with_capacity(12);
     let center = vec3(0.5, 0., 0.5);
     let r = block.plant_radius();
     let h = block.plant_height();
     let row = texture::atlas_row(block);
+    let (mapping, tint) = match (block.kind(), ground) {
+        (Block::LONG_GRASS, Block::MUD) => (CUTOUT, vec3(0.76, 0.94, 1.14)),
+        (Block::LONG_GRASS, Block::DRY_GRASS) => (DRY_CUTOUT, vec3(1.19, 0.95, 0.85)),
+        (Block::BUSH, Block::DRY_GRASS) => (DRY_CUTOUT, vec3(0.86, 0.87, 0.82)),
+        _ => (CUTOUT, Vec3::ONE),
+    };
     let mut slice = |column, offset: Vec3, u: Vec3, v: Vec3, light| {
         vertices.extend(CORNERS.map(|(i, j)| {
             // Sum local offsets first. Subtracting a half-height from a
@@ -83,8 +103,8 @@ fn cutout(block: Block) -> Vec<Vertex> {
             let delta = offset + u * i as f32 + v * j as f32;
             Vertex::new(
                 center + delta,
-                [(i > 0) as i8, (j < 0) as i8, CUTOUT * 4 + column, row],
-                light,
+                [(i > 0) as i8, (j < 0) as i8, mapping * 4 + column, row],
+                light * tint,
             )
         }));
     };
@@ -119,14 +139,19 @@ mod tests {
     fn all_stages_choose_distinct_cached_models_and_bounded_cutouts() {
         assert_eq!(size_of::<Plant>(), 4);
         let cache: Vec<_> = models().collect();
-        assert_eq!(cache.len(), 4 * Block::PLANTS.len() * LODS);
+        assert_eq!(cache.len(), 4 * APPEARANCES * LODS);
         let mut seen = std::collections::HashSet::new();
-        for kind in Block::PLANTS {
+        for (kind, ground) in plant::appearances() {
             for stage in 0..=3 {
                 let b = Block::new(kind.id(), stage, 0).unwrap();
-                let instance = Plant::new(IVec3::new(15, 0, 9), b);
+                let instance = Plant::new(IVec3::new(15, 0, 9), b, ground);
                 assert_eq!(instance.offset(), vec3(15., 0., 9.));
-                for (d, mapping) in [(0., 27), (NEAR, 27), (MEDIUM, CUTOUT)] {
+                let far = if ground == Block::DRY_GRASS {
+                    DRY_CUTOUT
+                } else {
+                    CUTOUT
+                };
+                for (d, mapping) in [(0., 27), (NEAR, 27), (MEDIUM, far)] {
                     let i = instance.model(d * d);
                     assert!(seen.insert(i));
                     let vertices = &cache[i];
@@ -143,6 +168,14 @@ mod tests {
                     }
                 }
                 assert_eq!(cache[instance.model(1e6)].len(), 12);
+                if ground == Block::DRY_GRASS && kind == Block::LONG_GRASS {
+                    // The shader lifts the red channel to green before
+                    // applying this warm tint, even at the farthest LOD.
+                    for v in &cache[instance.model(1e6)] {
+                        let [r, g, b, _] = v.light;
+                        assert!(r > g && g > b);
+                    }
+                }
                 assert_eq!(instance.model(9.99 * 9.99), instance.model(0.));
                 assert_eq!(instance.model(27.99 * 27.99), instance.model(100.));
             }

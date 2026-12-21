@@ -1,4 +1,6 @@
 #[cfg(any(test, target_arch = "wasm32"))]
+mod biomes;
+#[cfg(any(test, target_arch = "wasm32"))]
 mod cascade;
 #[cfg(target_arch = "wasm32")]
 mod game;

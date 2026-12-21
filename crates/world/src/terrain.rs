@@ -1,13 +1,17 @@
-//! Version 5 of the seeded landscape. Generation only reads world coordinates
+//! Version 6 of the seeded landscape. Generation only reads world coordinates
 //! and the seed, never the load order or contents of neighboring columns.
+mod climate;
 pub(super) mod crown;
+mod flora;
+
+pub use climate::{Biome, Climate, climate};
 
 use super::{Block, FLOOR, SIDE, Shape, World, noise};
 use glam::{I64Vec2, I64Vec3, Vec3, i64vec2, i64vec3, vec3};
 
-// Highest cell of the river and of inland lakes. The visible surface sits
-// an eighth of a block below the adjoining beach.
-const WATER_LEVEL: i64 = 3;
+/// Highest cell of the river and of inland lakes. The visible surface sits
+/// an eighth of a block below the adjoining beach.
+pub const WATER_LEVEL: i64 = 3;
 
 /// Players start on opposite sides of the gap at z = 2 through 6.
 pub fn spawn(opposite: bool) -> Vec3 {
@@ -15,6 +19,11 @@ pub fn spawn(opposite: bool) -> Vec3 {
 }
 
 impl World {
+    /// Generated worlds have a seed. Hand-built worlds have none.
+    pub fn seed(&self) -> Option<u32> {
+        self.seed
+    }
+
     pub fn seeded(seed: u32) -> Self {
         Self {
             seed: Some(seed),
@@ -59,34 +68,52 @@ impl World {
         // A 17×17 lattice supplies the corners of all 16×16 surface cells.
         // Adjacent columns sample the exact same integer points on their seam.
         const WIDTH: usize = SIDE as usize + 1;
-        let lattice: [[i64; WIDTH]; WIDTH] = std::array::from_fn(|z| {
-            std::array::from_fn(|x| terrain.height(origin + i64vec2(x as i64, z as i64)))
+        let lattice: [[climate::Point; WIDTH]; WIDTH] = std::array::from_fn(|z| {
+            std::array::from_fn(|x| terrain.point(origin + i64vec2(x as i64, z as i64)))
         });
-        let surface: [(i64, i64, Block); (SIDE * SIDE) as usize] = std::array::from_fn(|i| {
+        let surface: [Surface; (SIDE * SIDE) as usize] = std::array::from_fn(|i| {
             let (x, z) = (i % SIDE as usize, i / SIDE as usize);
             let p = origin + i64vec2(x as i64, z as i64);
-            let (height, top) = beach(p).unwrap_or_else(|| {
-                surface_piece([
+            let (site, top) = terrain.surface_piece(
+                p,
+                [
                     lattice[z][x],
                     lattice[z][x + 1],
                     lattice[z + 1][x + 1],
                     lattice[z + 1][x],
-                ])
-            });
+                ],
+            );
             let soil = 1 + (terrain.hash(p, 41) % 2) as i64;
-            (height, soil, top)
+            let subsoil = match site.biome {
+                Biome::Desert | Biome::Coast => Block::SANDSTONE,
+                Biome::Wetlands => Block::MUD,
+                Biome::Mountains => Block::STONE,
+                _ => Block::SOIL,
+            };
+            Surface {
+                height: site.elevation,
+                soil,
+                subsoil,
+                top,
+                biome: site.biome,
+            }
         });
-        let max_y = surface.iter().map(|s| s.0).max().unwrap().max(WATER_LEVEL);
+        let max_y = surface
+            .iter()
+            .map(|s| s.height)
+            .max()
+            .unwrap()
+            .max(WATER_LEVEL);
         for cy in FLOOR.div_euclid(SIDE)..=max_y.div_euclid(SIDE) {
             let chunk = self.chunk_mut(i64vec3(column.x, cy, column.y));
             for (layer, row) in chunk.chunks_exact_mut(surface.len()).enumerate() {
                 let y = cy * SIDE + layer as i64;
-                for (voxel, &(height, soil, top)) in row.iter_mut().zip(&surface) {
-                    *voxel = match height - y {
+                for (voxel, site) in row.iter_mut().zip(&surface) {
+                    *voxel = match site.height - y {
                         ..0 if y <= WATER_LEVEL => Block::WATER,
                         ..0 => Block::AIR,
-                        0 => top,
-                        depth if depth <= soil => Block::SOIL,
+                        0 => site.top,
+                        depth if depth <= site.soil => site.subsoil,
                         _ if y == 0 || y == -2 => Block::SAND,
                         _ => Block::STONE,
                     };
@@ -101,7 +128,11 @@ impl World {
                 // Leaves and hanging moss never replace the ground.
                 let old = self.get(p);
                 if old.is_air()
-                    || (old.shape() != Shape::Cube && matches!(block, Block::WOOD | Block::STONE))
+                    || (old.shape() != Shape::Cube
+                        && matches!(
+                            block,
+                            Block::WOOD | Block::STONE | Block::CACTUS | Block::SANDSTONE
+                        ))
                 {
                     self.set(p, block);
                     if block == Block::WOOD {
@@ -110,14 +141,13 @@ impl World {
                 }
             }
         });
-        for (i, &(height, _, top)) in surface.iter().enumerate() {
-            if top == Block::GRASS {
-                self.wild_plant(i64vec3(
-                    origin.x + i as i64 % SIDE,
-                    height,
-                    origin.y + i as i64 / SIDE,
-                ));
-            }
+        for (i, s) in surface.iter().enumerate() {
+            let ground = i64vec3(
+                origin.x + i as i64 % SIDE,
+                s.height,
+                origin.y + i as i64 / SIDE,
+            );
+            terrain.understory(self, ground, s.biome);
         }
         // Player edits take precedence over terrain and decorations, even if a
         // change targets a high, otherwise empty chunk or removes a tree.
@@ -130,30 +160,38 @@ impl World {
     }
 }
 
-/// Heights name the highest filled cell at each lattice point. One-block
-/// rises fit in one surface piece. Keep the original column height at cliffs
-/// and ambiguous saddles where no single ramp or corner can join all edges.
-fn surface_piece(corners: [i64; 4]) -> (i64, Block) {
-    let material = |y| {
-        if y <= WATER_LEVEL {
-            Block::SAND
-        } else {
-            Block::GRASS
-        }
-    };
-    let high = *corners.iter().max().unwrap();
-    if corners.iter().all(|&y| high - y <= 1) {
-        let heights = corners.map(|y| u8::from(y == high));
-        if let Some(top) = Block::from_heights(material(high), heights) {
-            return (high, top);
-        }
-    }
-    (corners[0], material(corners[0]))
+struct Surface {
+    height: i64,
+    soil: i64,
+    subsoil: Block,
+    top: Block,
+    biome: Biome,
 }
 
 struct Terrain(u32);
 
 impl Terrain {
+    /// Corners run clockwise from the north-west. One-block rises fit in one
+    /// surface piece. Keep the original column height at cliffs and saddles
+    /// where no single ramp or corner can join all edges.
+    fn surface_piece(&self, p: I64Vec2, corners: [climate::Point; 4]) -> (Climate, Block) {
+        let nw = corners[0];
+        if let Some((height, top)) = beach(p) {
+            return (nw.at(height), top);
+        }
+        let heights = corners.map(|point| point.elevation);
+        let high = *heights.iter().max().unwrap();
+        if heights.iter().all(|&y| high - y <= 1) {
+            let site = nw.at(high);
+            let shape = heights.map(|y| u8::from(y == high));
+            if let Some(top) = Block::from_heights(self.ground(p, site), shape) {
+                return (site, top);
+            }
+        }
+        let site = nw.at(nw.elevation);
+        (site, self.ground(p, site))
+    }
+
     fn hash(&self, p: I64Vec2, channel: i64) -> u32 {
         noise(i64vec3(p.x, channel ^ i64::from(self.0), p.y))
     }
@@ -163,10 +201,7 @@ impl Terrain {
     fn sample(&self, p: I64Vec2, period: i64) -> i64 {
         let grid = p.div_euclid(I64Vec2::splat(period));
         let local = p.rem_euclid(I64Vec2::splat(period));
-        let ease = |q| {
-            let t = q * 256 / period;
-            t * t * (768 - 2 * t) / 65536
-        };
+        let ease = |q| ramp(q, 0, period);
         let row = |offset| {
             let at = |x| (self.hash(grid + i64vec2(x, offset), period) & 511) as i64 - 256;
             mix(at(0), at(1), ease(local.x))
@@ -175,10 +210,9 @@ impl Terrain {
     }
 
     fn height(&self, p: I64Vec2) -> i64 {
-        // Beyond 128 blocks the spawn valley has no effect. Clamp only these
-        // distances to avoid overflow in the blend and valley formulas.
-        let x = p.x.abs().min(128);
-        let z = (p.y - 4).abs().min(128);
+        // Only called inside the spawn valley, including its transition zone.
+        let x = p.x.abs();
+        let z = (p.y - 4).abs();
         // Spread the uplands over wider ridges so most rises fit a 45° slope.
         let highland = (self.sample(p, 48) + 35).max(0);
         let hills = 6
@@ -220,78 +254,6 @@ impl Terrain {
         }
         h.max(FLOOR + 2)
     }
-
-    fn decorate(&self, origin: I64Vec2, mut put: impl FnMut(I64Vec3, Block, I64Vec3)) {
-        // Include roots beyond every edge. Branches that cross a column
-        // boundary are generated identically on both sides, then clipped.
-        const CELL: i64 = 9;
-        let lo = (origin - 5).div_euclid(I64Vec2::splat(CELL));
-        let hi = (origin + SIDE + 4).div_euclid(I64Vec2::splat(CELL));
-        for bank in [1, 7] {
-            for x in [-3, -2, 2, 3] {
-                let p = i64vec2(x, bank);
-                let height = (self.hash(p, 0) % 3) as i64;
-                for layer in 0..height {
-                    put(
-                        i64vec3(x, 4 - layer, if bank == 1 { 2 } else { 6 }),
-                        Block::MOSS,
-                        I64Vec3::ZERO,
-                    );
-                }
-            }
-        }
-        let mut feature = |p: I64Vec2, h, color| {
-            if p.cmplt(origin - 5).any() || p.cmpge(origin + SIDE + 5).any() {
-                return;
-            }
-            let root = i64vec3(p.x, self.height(p) + 1, p.y);
-            let mut put = |cell, block| put(cell, block, root);
-            if h == 0 {
-                outcrop(root, &mut put);
-            } else {
-                tree(root, h, color, &mut put);
-            }
-        };
-        // Framing trees and crystal markers leave both bridge approaches open.
-        for (x, z, h, color) in [
-            (-10, 0, 6, Block::AMBER),
-            (11, -3, 5, Block::RED),
-            (10, 10, 6, Block::AMBER),
-            (-11, 12, 5, Block::RED),
-            (-5, 8, 0, Block::STONE),
-            (5, 0, 0, Block::STONE),
-        ] {
-            feature(i64vec2(x, z), h, color);
-        }
-        for gx in lo.x..=hi.x {
-            for gz in lo.y..=hi.y {
-                let grid = i64vec2(gx, gz);
-                let n = self.hash(grid, 91);
-                let p = grid * CELL + i64vec2(2 + (n % 5) as i64, 2 + (n / 5 % 5) as i64);
-                // Keep a meadow on both banks and a narrow line of sight toward the sun.
-                let meadow = p.x.abs() < 13 && (p.y - 4).abs() < 23;
-                let clearing = (p.y - 4).abs() < 65 && (p.x + p.y / 12).abs() < 10;
-                if meadow || clearing || self.height(p) <= WATER_LEVEL {
-                    continue;
-                }
-                let kind = (n >> 8) % 10;
-                if kind <= 2 {
-                    continue;
-                }
-                let color = match kind {
-                    3 => Block::MOSS,
-                    4..=6 => Block::RED,
-                    _ => Block::AMBER,
-                };
-                let h = if kind == 9 {
-                    0
-                } else {
-                    4 + ((n >> 16) % 3) as i64
-                };
-                feature(p, h, color);
-            }
-        }
-    }
 }
 
 // Two short sandy ramps leave the bridge lane clear and give swimmers
@@ -307,6 +269,12 @@ fn beach(p: I64Vec2) -> Option<(i64, Block)> {
         WATER_LEVEL + 1 + rise,
         Block::new(slope.id(), 0, facing).unwrap(),
     ))
+}
+
+// Smooth intervals and all terrain blending use 8 fractional bits.
+fn ramp(v: i64, lo: i64, hi: i64) -> i64 {
+    let t = (v - lo).clamp(0, hi - lo) * 256 / (hi - lo);
+    t * t * (768 - 2 * t) / 65536
 }
 
 fn mix(a: i64, b: i64, weight: i64) -> i64 {
@@ -346,18 +314,20 @@ mod tests {
     use glam::Vec3Swizzles;
 
     #[test]
-    fn seeded_landscape_v5_is_reproducible() {
+    fn seeded_landscape_v6_is_reproducible() {
         // Include vegetation so the client and server agree on every cell.
         for (seed, column, expected) in [
-            (42, i64vec2(0, 0), 0x1230_3c42_6bc3_4d0e),
-            (u32::MAX, i64vec2(-62_500, 62_499), 0x2855_16af_55b3_273d),
-            (74_890, i64vec2(2718, -3141), 0x70dd_b3f9_6ad0_9a08),
-            (42, i64vec2(1 << 52, -(1 << 55)), 0xbb62_f7c8_f367_c7ae),
+            (42, i64vec2(0, 0), 0x7d13_2a85_540b_4d0e),
+            (42, i64vec2(11, 0), 0x29cb_1f20_562f_1260),
+            (42, i64vec2(2, -8), 0x6a27_8f1b_c632_94cf),
+            (u32::MAX, i64vec2(-62_500, 62_499), 0x82f8_0360_f88b_804a),
+            (74_890, i64vec2(2718, -3141), 0x5151_9f33_a163_6cad),
+            (42, i64vec2(1 << 52, -(1 << 55)), 0xc519_98b1_1bb4_d8ac),
         ] {
             let mut world = World::seeded(seed);
             world.load_column(column);
             let mut signature = 0u64;
-            for y in -16..32 {
+            for y in -16..64 {
                 for z in 0..SIDE {
                     for x in 0..SIDE {
                         let p = i64vec3(column.x * SIDE + x, y, column.y * SIDE + z);
@@ -584,6 +554,8 @@ mod tests {
                 let column = chunk_of(i64vec3(x, 0, z)).xz();
                 world.load_column(column);
                 assert!(world.solid(i64vec3(x, FLOOR, z)));
+                let site = climate(u32::MAX, i64vec2(x, z));
+                assert!(world.solid(i64vec3(x, site.elevation, z)));
             }
         }
         world.load_column(I64Vec2::MIN);
