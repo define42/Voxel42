@@ -5,9 +5,9 @@ use crate::{
     },
     texture,
 };
-use glam::{IVec2, IVec3, Mat4, Vec3, ivec3};
-use std::{cell::Cell, collections::HashMap};
-use voxel42_world::{Block, SIDE, World, chunk_of};
+use glam::{I64Vec2, I64Vec3, Mat4, Vec3, i64vec3};
+use std::collections::HashMap;
+use voxel42_world::{Block, SIDE, World, chunk_of, player::Position};
 use web_sys::HtmlCanvasElement;
 use wgpu::{
     util::{BufferInitDescriptor, DeviceExt},
@@ -24,6 +24,16 @@ impl rwh::HasDisplayHandle for WebDisplay {
 }
 
 const DEPTH: TextureFormat = TextureFormat::Depth24Plus;
+const OFFSET_STRIDE: u64 = size_of::<[f32; 3]>() as u64;
+
+fn offset_buffer(device: &Device, count: u64) -> Buffer {
+    device.create_buffer(&BufferDescriptor {
+        label: Some("camera-relative mesh origins"),
+        size: OFFSET_STRIDE * count.next_power_of_two(),
+        usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
 
 struct Batch {
     buffer: Buffer,
@@ -51,7 +61,7 @@ impl Batch {
 }
 
 struct Explorer {
-    feet: Vec3,
+    feet: Position,
     yaw: f32,
     phase: f32,
     moving: bool,
@@ -69,10 +79,11 @@ pub struct Renderer {
     depth: TextureView,
     sky: Buffer,
     indices: Buffer,
-    columns: HashMap<IVec2, Vec<(i32, Batch)>>,
+    offsets: Buffer,
+    columns: HashMap<I64Vec2, Vec<(i64, Batch)>>,
     players: HashMap<u32, Explorer>,
     radius: f32,
-    stats: Cell<[u32; 3]>,
+    stats: [u32; 3],
     pub backend: &'static str,
 }
 
@@ -155,11 +166,18 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vertex"),
                 compilation_options: Default::default(),
-                buffers: &[VertexBufferLayout {
-                    array_stride: size_of::<Vertex>() as u64,
-                    step_mode: VertexStepMode::Vertex,
-                    attributes: &vertex_attr_array![0=>Float32x3,1=>Sint8x4,2=>Unorm8x4],
-                }],
+                buffers: &[
+                    VertexBufferLayout {
+                        array_stride: size_of::<Vertex>() as u64,
+                        step_mode: VertexStepMode::Vertex,
+                        attributes: &vertex_attr_array![0=>Float32x3,1=>Sint8x4,2=>Unorm8x4],
+                    },
+                    VertexBufferLayout {
+                        array_stride: OFFSET_STRIDE,
+                        step_mode: VertexStepMode::Instance,
+                        attributes: &vertex_attr_array![3=>Float32x3],
+                    },
+                ],
             },
             primitive: PrimitiveState::default(),
             depth_stencil: Some(DepthStencilState {
@@ -231,6 +249,7 @@ impl Renderer {
         });
         Ok(Self {
             surface,
+            offsets: offset_buffer(&device, 128),
             device,
             queue,
             config,
@@ -243,7 +262,7 @@ impl Renderer {
             columns: HashMap::new(),
             players: HashMap::new(),
             radius: (SIDE * 5) as f32,
-            stats: Cell::new([0; 3]),
+            stats: [0; 3],
             backend,
         })
     }
@@ -256,19 +275,19 @@ impl Renderer {
     }
 
     pub fn set_distance(&mut self, radius: i32) {
-        self.radius = (radius.clamp(2, 8) * SIDE) as f32;
+        self.radius = (i64::from(radius.clamp(2, 8)) * SIDE) as f32;
     }
 
     /// [resident nonempty meshes, visible terrain meshes, submitted world triangles]
     pub fn stats(&self) -> [u32; 3] {
-        self.stats.get()
+        self.stats
     }
 
-    pub fn remove_column(&mut self, column: IVec2) {
+    pub fn remove_column(&mut self, column: I64Vec2) {
         self.columns.remove(&column);
     }
 
-    pub fn update_column(&mut self, world: &World, column: IVec2) {
+    pub fn update_column(&mut self, world: &World, column: I64Vec2) {
         let meshes = self.columns.entry(column).or_default();
         meshes.clear();
         for key in world.column_keys(column) {
@@ -279,7 +298,7 @@ impl Renderer {
         }
     }
 
-    pub fn rebuild(&mut self, world: &World, edit: Option<IVec3>) {
+    pub fn rebuild(&mut self, world: &World, edit: Option<I64Vec3>) {
         let Some(p) = edit else {
             self.columns.clear();
             for column in world.loaded_columns() {
@@ -288,16 +307,16 @@ impl Renderer {
             return;
         };
         // Include adjacent AO samples and shadows cast up to eight cells south.
-        let lo = chunk_of(p - ivec3(1, 5, 1));
-        let hi = chunk_of(p + ivec3(1, 1, 8));
+        let lo = chunk_of(p - i64vec3(1, 5, 1));
+        let hi = chunk_of(p + i64vec3(1, 1, 8));
         for z in lo.z..=hi.z {
             for x in lo.x..=hi.x {
-                let Some(meshes) = self.columns.get_mut(&IVec2::new(x, z)) else {
+                let Some(meshes) = self.columns.get_mut(&I64Vec2::new(x, z)) else {
                     continue;
                 };
                 meshes.retain(|(y, _)| *y < lo.y || *y > hi.y);
                 for y in lo.y..=hi.y {
-                    let vertices = mesh::build(world, ivec3(x, y, z));
+                    let vertices = mesh::build(world, i64vec3(x, y, z));
                     if !vertices.is_empty() {
                         meshes.push((y, Batch::upload(&self.device, &vertices)));
                     }
@@ -306,31 +325,32 @@ impl Renderer {
         }
     }
 
-    pub fn set_players(&mut self, players: &[(u32, Vec3, f32)]) {
+    pub fn set_players(&mut self, players: &[(u32, Position, f32)]) {
         self.players
             .retain(|id, _| players.iter().any(|(n, _, _)| n == id));
         for &(id, feet, yaw) in players {
             if let Some(player) = self.players.get_mut(&id) {
-                if player.feet == feet && player.yaw == yaw && !player.moving {
+                let delta = feet.relative_to(player.feet.block) - player.feet.offset;
+                player.feet = feet;
+                if delta == Vec3::ZERO && player.yaw == yaw && !player.moving {
                     continue;
                 }
-                let distance = (feet - player.feet).with_y(0.).length();
+                let distance = delta.with_y(0.).length().min(3.);
                 player.phase = (player.phase + distance * 3.) % std::f32::consts::TAU;
                 player.moving = distance > 0.001;
                 player.yaw = yaw;
-                player.feet = feet;
                 let stride = if player.moving {
                     player.phase.sin()
                 } else {
                     0.
                 };
                 // The model's topology is fixed. Keep its GPU allocation between updates.
-                let vertices = mesh::explorer::build(id, feet, yaw, stride);
+                let vertices = mesh::explorer::build(id, yaw, stride);
                 player.batch.bounds = Bounds::from_vertices(&vertices);
                 self.queue
                     .write_buffer(&player.batch.buffer, 0, bytemuck::cast_slice(&vertices));
             } else {
-                let vertices = mesh::explorer::build(id, feet, yaw, 0.);
+                let vertices = mesh::explorer::build(id, yaw, 0.);
                 self.players.insert(
                     id,
                     Explorer {
@@ -346,11 +366,11 @@ impl Renderer {
     }
 
     pub fn draw(
-        &self,
-        eye: Vec3,
+        &mut self,
+        eye: Position,
         front: Vec3,
         time: f32,
-        selected: Option<IVec3>,
+        selected: Option<I64Vec3>,
     ) -> Result<(), String> {
         let aspect = self.config.width as f32 / self.config.height as f32;
         let fov = 68_f32.to_radians();
@@ -360,13 +380,15 @@ impl Renderer {
         let frustum = View::new(eye, vp, self.radius);
         let right = front.cross(Vec3::Y).normalize();
         let up = right.cross(front);
-        let target = selected.map_or(Vec3::splat(1.0e6), |p| p.as_vec3() + 0.5);
+        let target = selected.map_or(Vec3::splat(1.0e6), |p| {
+            p.saturating_sub(eye.block).as_vec3() + 0.5
+        });
         let uniforms = [
             vp.x_axis,
             vp.y_axis,
             vp.z_axis,
             vp.w_axis,
-            eye.extend(time),
+            eye.offset.extend(time),
             front.extend(self.config.format.is_srgb() as u8 as f32),
             (right * scale * aspect).extend(0.),
             (up * scale).extend(0.),
@@ -418,27 +440,47 @@ impl Renderer {
             pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
             let mut visible = Vec::new();
             let mut total = 0;
-            for meshes in self.columns.values() {
+            for (column, meshes) in &self.columns {
                 total += meshes.len() as u32;
-                for (_, batch) in meshes {
-                    if let Some(distance) = frustum.visible(batch.bounds) {
-                        visible.push((distance, batch));
+                for &(y, ref batch) in meshes {
+                    let origin = Position {
+                        block: i64vec3(column.x, y, column.y) * SIDE,
+                        offset: Vec3::ZERO,
+                    };
+                    if let Some((distance, offset)) = frustum.visible(batch.bounds, origin) {
+                        visible.push((distance, batch, offset.to_array()));
                     }
                 }
             }
             let count = visible.len() as u32;
             for explorer in self.players.values() {
-                if let Some(distance) = frustum.visible(explorer.batch.bounds) {
-                    visible.push((distance, &explorer.batch));
+                if let Some((distance, offset)) =
+                    frustum.visible(explorer.batch.bounds, explorer.feet)
+                {
+                    visible.push((distance, &explorer.batch, offset.to_array()));
                 }
             }
             visible.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            // Only the visible origins change with the camera. One small upload
+            // per frame keeps the (much larger) local meshes resident on the GPU.
+            let offsets: Vec<_> = visible.iter().map(|(_, _, offset)| *offset).collect();
+            if offsets.len() as u64 * OFFSET_STRIDE > self.offsets.size() {
+                self.offsets = offset_buffer(&self.device, offsets.len() as u64);
+            }
+            if !offsets.is_empty() {
+                self.queue
+                    .write_buffer(&self.offsets, 0, bytemuck::cast_slice(&offsets));
+            }
             let mut triangles = 0;
-            for (_, batch) in visible {
+            for (i, (_, batch, _)) in visible.into_iter().enumerate() {
+                // WebGL 2 requires first_instance = 0. Offset the binding instead.
+                pass.set_vertex_buffer(1, self.offsets.slice(i as u64 * OFFSET_STRIDE..));
                 batch.draw(&mut pass);
                 triangles += batch.indices / 3;
             }
-            self.stats.set([total, count, triangles]);
+            self.stats = [total, count, triangles];
+            // The sky branch ignores the origin, but the pipeline requires a binding.
+            pass.set_vertex_buffer(1, self.offsets.slice(..));
             pass.set_vertex_buffer(0, self.sky.slice(..));
             pass.draw(0..3, 0..1);
         }

@@ -60,7 +60,11 @@ Start a new multiplayer demo using the [deployment template](.do/deploy.template
 - Choose **M → Worlds** to open a single-player seed from 0 to 4,294,967,295. The default is [seed 42](http://localhost:8080/?seed=42). Each seed has its own IndexedDB save for the current browser and origin.
 - Select **Ember Isles** to reopen the [original floating islands](docs/ember-isles.jpg) with your existing local edits.
 - Use **M → View distance** to choose 2–8 chunks. Press **F3** to see frame time, visible and resident chunk meshes, queued columns, triangle count, and position. Lower the distance on slower devices.
-- The first generator streams terrain around the player. The prototype returns players to spawn near ±1,000,000 blocks on either horizontal axis to limit floating-point error. Edits are allowed from Y = −128 to Y = 128.
+- Build and mine across **65,536 levels**, from Y = −32,768 to Y = 32,767 inclusive. Seeded worlds continue underground with stone below Y = −16. Untouched deep rock uses one shared chunk of memory. Ember Isles keeps its open sky beneath the islands.
+- Block and chunk addresses use signed 64-bit integers. You can travel to ±9,223,372,036,854,774,783 on X and Z. The engine reserves a small margin at the integer limits for nearby terrain. Player motion and rendering use local offsets to preserve precision.
+- Add `x` and `z` to a seeded world URL to start on its surface. Try [a location beyond 2⁵³](http://localhost:8080/?seed=42&x=9007199254740993&z=-9007199254740995&stats) or use `/?multiplayer&x=9007199254740993&z=-9007199254740995` on your server. **R** returns to the original spawn.
+
+Existing SQLite and IndexedDB saves load without conversion. For multiplayer, update the server and browser files together and reload open tabs. See [upgrading a shared world](docs/hosting.md#upgrading-a-shared-world).
 
 ### Build without Make
 

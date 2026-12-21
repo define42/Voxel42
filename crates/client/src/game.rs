@@ -3,10 +3,10 @@ use crate::{
     stream::{Stream, prepare_spawn},
     texture,
 };
-use glam::{IVec3, Vec3, ivec3, vec3};
+use glam::{I64Vec2, I64Vec3, Vec3, i64vec3, vec3};
 use voxel42_world::{
-    Block, World, chunk_of,
-    player::{Hit, Player, raycast},
+    Block, SIDE, World, chunk_of, in_bounds,
+    player::{Hit, Player, Position, raycast},
     spawn,
 };
 use wasm_bindgen::prelude::*;
@@ -31,14 +31,13 @@ pub fn atlas() -> Vec<u8> {
     texture::atlas()
 }
 
-fn decode_edit(p: IVec3, slot: i32) -> Option<Block> {
-    let limits = ivec3(1_000_000, 128, 1_000_000);
-    if p.cmplt(-limits).any() || p.cmpgt(limits).any() {
+fn decode_edit(p: I64Vec3, slot: i64) -> Option<Block> {
+    if !in_bounds(p) {
         return None;
     }
     match slot {
         -1 => Some(Block::Air),
-        _ => Block::PALETTE.get(slot as usize).copied(),
+        _ => Block::PALETTE.get(usize::try_from(slot).ok()?).copied(),
     }
 }
 
@@ -46,7 +45,7 @@ fn decode_edit(p: IVec3, slot: i32) -> Option<Block> {
 pub async fn start(
     canvas: HtmlCanvasElement,
     webgl: bool,
-    edits: Vec<i32>,
+    edits: Vec<i64>,
     seed: Option<u32>,
     side: bool,
     distance: i32,
@@ -58,7 +57,7 @@ pub async fn start(
     let mut renderer = Renderer::new(canvas, webgl).await?;
     let mut world = seed.map_or_else(World::islands, World::seeded);
     for &[x, y, z, slot] in edits.as_chunks::<4>().0 {
-        let p = ivec3(x, y, z);
+        let p = i64vec3(x, y, z);
         if let Some(b) = decode_edit(p, slot) {
             world.set_edit(p, b);
         }
@@ -92,6 +91,11 @@ impl Game {
 
     fn target(&self) -> Option<Hit> {
         raycast(&self.world, self.player.eye(), self.direction(), 7.)
+    }
+
+    fn surface(&self, x: i64, z: i64) -> Option<Position> {
+        let y = self.world.surface_y(x, z)?;
+        Some(Position::new(i64vec3(x, y + 1, z), vec3(0.5, 0., 0.5)))
     }
 
     fn stream_terrain(&mut self, initial: bool) {
@@ -149,19 +153,48 @@ impl Game {
         ]
     }
 
+    // wasm-bindgen transports i64 arrays as BigInt64Array. Keep fractional
+    // motion and angles separate so JS never rounds an absolute address.
+    pub fn block(&self) -> Vec<i64> {
+        self.player.feet.block.to_array().to_vec()
+    }
+
     pub fn pose(&self) -> Vec<f32> {
-        let p = self.player.feet;
+        let p = self.player.feet.offset;
         vec![p.x, p.y, p.z, self.yaw, self.pitch]
     }
 
-    pub fn set_players(&mut self, poses: &[f32]) {
-        let players: Vec<_> = poses
-            .as_chunks::<5>()
-            .0
+    pub fn set_players(&mut self, ids: &[u32], blocks: &[i64], poses: &[f32]) {
+        let players: Vec<_> = ids
             .iter()
-            .map(|&[id, x, y, z, yaw]| (id as u32, vec3(x, y, z), yaw))
+            .zip(blocks.as_chunks::<3>().0)
+            .zip(poses.as_chunks::<4>().0)
+            .map(|((&id, &block), &[x, y, z, yaw])| {
+                (
+                    id,
+                    Position::new(I64Vec3::from_array(block), vec3(x, y, z)),
+                    yaw,
+                )
+            })
             .collect();
         self.renderer.set_players(&players);
+    }
+
+    /// Start a seeded-world visit on top of the selected column, including
+    /// any saved construction. R still returns to the original landing site.
+    pub fn visit(&mut self, x: i64, z: i64) -> bool {
+        let p = i64vec3(x, 0, z);
+        if self.stream.is_none() || !in_bounds(p) {
+            return false;
+        }
+        prepare_spawn(&mut self.world, Position::new(p, Vec3::ZERO));
+        if let Some(feet) = self.surface(x, z) {
+            self.player = Player::new(feet);
+            self.stream_terrain(true);
+            return true;
+        }
+        self.stream_terrain(false);
+        false
     }
 
     pub fn respawn(&mut self) {
@@ -175,11 +208,8 @@ impl Game {
             self.yaw = 0.31;
             self.pitch = -0.092;
             for x in [0, 1, -1, 2, -2, 3, -3, 4, -4] {
-                if let Some(y) = (-12..=128)
-                    .rev()
-                    .find(|&y| self.world.solid(ivec3(x, y, 10)))
-                {
-                    self.player = Player::new(vec3(x as f32 + 0.5, (y + 1) as f32, 10.5));
+                if let Some(feet) = self.surface(x, 10) {
+                    self.player = Player::new(feet);
                     return;
                 }
             }
@@ -188,7 +218,7 @@ impl Game {
     }
 
     /// Online edits only become visible once the server accepts and commits them.
-    pub fn propose(&self, slot: i32) -> Option<Vec<i32>> {
+    pub fn propose(&self, slot: i32) -> Option<Vec<i64>> {
         let hit = self.target()?;
         let p = if slot == -1 {
             hit.block
@@ -199,18 +229,18 @@ impl Game {
             }
             p
         };
-        decode_edit(p, slot)?;
-        Some(vec![p.x, p.y, p.z, slot])
+        decode_edit(p, i64::from(slot))?;
+        Some(p.to_array().to_vec())
     }
 
-    pub fn apply(&mut self, x: i32, y: i32, z: i32, slot: i32) {
-        let p = ivec3(x, y, z);
-        let Some(b) = decode_edit(p, slot) else {
+    pub fn apply(&mut self, x: i64, y: i64, z: i64, slot: i32) {
+        let p = i64vec3(x, y, z);
+        let Some(b) = decode_edit(p, i64::from(slot)) else {
             return;
         };
         self.world.set_edit(p, b);
         let key = chunk_of(p);
-        if self.world.is_loaded(glam::IVec2::new(key.x, key.z)) {
+        if self.world.is_loaded(I64Vec2::new(key.x, key.z)) {
             self.renderer.rebuild(&self.world, Some(p));
             // An incoming edit can intersect a moving player on a slow link.
             if b != Block::Air && self.player.overlaps(p) {
@@ -232,7 +262,14 @@ impl Game {
         let motion = vec3(s, 0., -c) * forward + vec3(c, 0., s) * sideways;
         self.time += dt;
         self.player.step(&self.world, motion, jump, sprint, dt);
-        if self.player.feet.y < -64. || self.player.feet.abs().max_element() > 999_990. {
+        let feet = self.player.feet;
+        // Keep quick recovery from a fall off the hand-built floating islands.
+        let below_isles = self.stream.is_none()
+            && self
+                .world
+                .chunks()
+                .all(|key| feet.block.y < (key.y - 3) * SIDE);
+        if !feet.is_valid() || below_isles {
             self.respawn();
         }
         self.stream_terrain(false);

@@ -89,14 +89,19 @@ export function monitor(game, radius) {
       const elapsed = intervals.reduce((sum, value) => sum + value, 0);
       if (elapsed < 500 && panel.textContent) return;
       const [chunks, visible, triangles, pending] = game.stats();
-      const [x,y,z] = game.pose();
+      const pose = game.pose();
+      const xyz = Array.from(game.block(), (block, i) => {
+        const n = block * 10n + BigInt(Math.round(pose[i] * 10));
+        const abs = n < 0n ? -n : n;
+        return (n < 0n ? "-" : "") + abs / 10n + "." + abs % 10n;
+      });
       const mean = elapsed / Math.max(1, intervals.length);
       const timing = mean ? Math.round(1000/mean) + " fps · " + mean.toFixed(1) + " ms" : "Measuring…";
       panel.textContent = [
         game.backend() + " · " + timing,
         "View " + radius.value + " · " + visible + "/" + chunks + " chunks · " + pending + " queued",
         triangles.toLocaleString() + " triangles",
-        "XYZ  " + [x,y,z].map(n => n.toFixed(1)).join("  "),
+        xyz.join().length > 30 ? xyz.map((v,i) => "XYZ"[i] + "  " + v).join("\n") : "XYZ  " + xyz.join("  "),
       ].join("\n");
       intervals = [];
     },

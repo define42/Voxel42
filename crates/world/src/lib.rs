@@ -3,8 +3,8 @@ mod islands;
 pub mod player;
 mod terrain;
 
-use glam::{IVec2, IVec3};
-use std::collections::HashMap;
+use glam::{I64Vec2, I64Vec3, Vec3Swizzles};
+use std::collections::{HashMap, HashSet};
 pub use terrain::spawn;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -36,77 +36,142 @@ impl Block {
     ];
 }
 
-pub const SIDE: i32 = 16;
+pub const SIDE: i64 = 16;
+pub const MIN_Y: i64 = -32_768;
+pub const MAX_Y: i64 = 32_767;
+/// Leave space for the streaming halo and generation beyond the last player cell.
+pub const HORIZONTAL_LIMIT: i64 = i64::MAX - 1024;
+const FLOOR: i64 = -SIDE;
 const VOLUME: usize = (SIDE * SIDE * SIDE) as usize;
 type Chunk = [Block; VOLUME];
+static STONE: Chunk = [Block::Stone; VOLUME];
+
+pub fn in_bounds(p: I64Vec3) -> bool {
+    let horizontal = -HORIZONTAL_LIMIT..=HORIZONTAL_LIMIT;
+    horizontal.contains(&p.x) && horizontal.contains(&p.z) && (MIN_Y..=MAX_Y).contains(&p.y)
+}
+
+fn deep(key: I64Vec3) -> bool {
+    (MIN_Y / SIDE..FLOOR / SIDE).contains(&key.y)
+}
 
 #[derive(Default)]
 pub struct World {
-    chunks: HashMap<IVec3, Box<Chunk>>,
+    chunks: HashMap<I64Vec3, Box<Chunk>>,
     // Index occupied heights so eviction and remeshing only touch this column.
-    columns: HashMap<IVec2, Vec<IVec3>>,
+    columns: HashMap<I64Vec2, Vec<I64Vec3>>,
     seed: Option<u32>,
-    edits: HashMap<IVec2, HashMap<IVec3, Block>>,
+    edits: HashMap<I64Vec2, HashMap<I64Vec3, Block>>,
+    // Implicit stone chunks across seams from holes need meshes too. Like
+    // edits, this small index survives eviction and supports either load order.
+    exposed: HashMap<I64Vec2, HashSet<I64Vec3>>,
 }
 
 // Euclidean division keeps cells just west of zero in chunk -1.
-pub fn chunk_of(p: IVec3) -> IVec3 {
-    p.div_euclid(IVec3::splat(SIDE))
+pub fn chunk_of(p: I64Vec3) -> I64Vec3 {
+    p.div_euclid(I64Vec3::splat(SIDE))
 }
 
-fn index(p: IVec3) -> usize {
-    let v = p.rem_euclid(IVec3::splat(SIDE));
+fn index(p: I64Vec3) -> usize {
+    let v = p.rem_euclid(I64Vec3::splat(SIDE));
     (v.x + SIDE * (v.z + SIDE * v.y)) as usize
 }
 
 impl World {
-    pub fn get(&self, p: IVec3) -> Block {
-        self.chunks
-            .get(&chunk_of(p))
+    pub fn get(&self, p: I64Vec3) -> Block {
+        self.chunk_blocks(chunk_of(p))
             .map_or(Block::Air, |c| c[index(p)])
     }
 
-    pub fn solid(&self, p: IVec3) -> bool {
+    pub fn solid(&self, p: I64Vec3) -> bool {
         self.get(p) != Block::Air
     }
 
-    pub fn set(&mut self, p: IVec3, block: Block) {
+    pub fn set(&mut self, p: I64Vec3, block: Block) {
+        if !(MIN_Y..=MAX_Y).contains(&p.y) {
+            return;
+        }
         self.chunk_mut(chunk_of(p))[index(p)] = block;
     }
 
-    fn chunk_mut(&mut self, key: IVec3) -> &mut Chunk {
+    fn chunk_mut(&mut self, key: I64Vec3) -> &mut Chunk {
         self.chunks.entry(key).or_insert_with(|| {
             self.columns
-                .entry(IVec2::new(key.x, key.z))
+                .entry(I64Vec2::new(key.x, key.z))
                 .or_default()
                 .push(key);
-            Box::new([Block::Air; VOLUME])
+            if self.seed.is_some() && deep(key) {
+                Box::new(STONE)
+            } else {
+                Box::new([Block::Air; VOLUME])
+            }
         })
     }
 
     /// Blocks in x-major order: x + SIDE * (z + SIDE * y).
-    pub fn chunk_blocks(&self, key: IVec3) -> Option<&[Block]> {
-        self.chunks.get(&key).map(|c| c.as_slice())
+    pub fn chunk_blocks(&self, key: I64Vec3) -> Option<&[Block]> {
+        if let Some(chunk) = self.chunks.get(&key) {
+            return Some(chunk.as_slice());
+        }
+        // All untouched rock shares one immutable chunk, even 32 km down.
+        (self.seed.is_some() && deep(key) && self.is_loaded(key.xz())).then_some(&STONE)
     }
 
-    pub fn loaded_columns(&self) -> impl Iterator<Item = IVec2> + '_ {
+    pub fn loaded_columns(&self) -> impl Iterator<Item = I64Vec2> + '_ {
         self.columns.keys().copied()
     }
 
-    pub fn is_loaded(&self, column: IVec2) -> bool {
+    pub fn is_loaded(&self, column: I64Vec2) -> bool {
         self.columns.contains_key(&column)
     }
 
-    pub fn column_keys(&self, column: IVec2) -> impl Iterator<Item = IVec3> + '_ {
-        self.columns.get(&column).into_iter().flatten().copied()
+    pub fn column_keys(&self, column: I64Vec2) -> impl Iterator<Item = I64Vec3> + '_ {
+        self.columns.get(&column).into_iter().flat_map(move |keys| {
+            let extra = self
+                .exposed
+                .get(&column)
+                .into_iter()
+                .flatten()
+                .filter(|key| !self.chunks.contains_key(key));
+            keys.iter().chain(extra).copied()
+        })
+    }
+
+    /// Highest solid cell at this location, skipping gaps between built levels.
+    /// Digging through the bottom of a chunk indexes the exposed rock beneath.
+    pub fn surface_y(&self, x: i64, z: i64) -> Option<i64> {
+        let column = I64Vec2::new(x.div_euclid(SIDE), z.div_euclid(SIDE));
+        self.column_keys(column)
+            .filter_map(|key| {
+                let bottom = key.y * SIDE;
+                (bottom..bottom + SIDE)
+                    .rev()
+                    .find(|&y| self.solid(I64Vec3::new(x, y, z)))
+            })
+            .max()
     }
 
     /// Unlike set(), remember player changes even when the terrain is evicted.
-    pub fn set_edit(&mut self, p: IVec3, block: Block) {
+    pub fn set_edit(&mut self, p: I64Vec3, block: Block) {
+        if !in_bounds(p) {
+            return;
+        }
         let key = chunk_of(p);
-        let column = IVec2::new(key.x, key.z);
+        let column = key.xz();
         if self.seed.is_some() {
             self.edits.entry(column).or_default().insert(p, block);
+            if p.y <= FLOOR && block == Block::Air {
+                for axis in I64Vec3::AXES {
+                    for neighbor in [chunk_of(p - axis), chunk_of(p + axis)] {
+                        if neighbor != key && deep(neighbor) {
+                            self.exposed
+                                .entry(neighbor.xz())
+                                .or_default()
+                                .insert(neighbor);
+                        }
+                    }
+                }
+            }
             if !self.is_loaded(column) {
                 return;
             }
@@ -114,7 +179,7 @@ impl World {
         self.set(p, block);
     }
 
-    pub fn unload_column(&mut self, column: IVec2) {
+    pub fn unload_column(&mut self, column: I64Vec2) {
         if let Some(keys) = self.columns.remove(&column) {
             for key in keys {
                 self.chunks.remove(&key);
@@ -122,20 +187,19 @@ impl World {
         }
     }
 
-    pub fn chunks(&self) -> impl Iterator<Item = IVec3> + '_ {
+    pub fn chunks(&self) -> impl Iterator<Item = I64Vec3> + '_ {
         self.chunks.keys().copied()
     }
 
-    pub fn blocks(&self, key: IVec3) -> impl Iterator<Item = (IVec3, Block)> + '_ {
-        self.chunks
-            .get(&key)
+    pub fn blocks(&self, key: I64Vec3) -> impl Iterator<Item = (I64Vec3, Block)> + '_ {
+        self.chunk_blocks(key)
             .into_iter()
             .flat_map(|chunk| chunk.iter().enumerate())
             .filter(|(_, b)| **b != Block::Air)
             .map(move |(i, b)| {
-                let i = i as i32;
+                let i = i as i64;
                 (
-                    key * SIDE + IVec3::new(i % SIDE, i / (SIDE * SIDE), i / SIDE % SIDE),
+                    key * SIDE + I64Vec3::new(i % SIDE, i / (SIDE * SIDE), i / SIDE % SIDE),
                     *b,
                 )
             })
@@ -143,8 +207,13 @@ impl World {
 }
 
 /// Stable coordinate noise shared by terrain, vegetation and surface details.
-pub fn noise(p: IVec3) -> u32 {
-    let [x, y, z] = p.as_uvec3().to_array();
+pub fn noise(p: I64Vec3) -> u32 {
+    // Fold in the high word only when it isn't sign extension. This retains
+    // the original terrain and textures for all existing signed 32-bit cells.
+    let [x, y, z] = p.to_array().map(|n| {
+        let extra = ((n >> 32) ^ ((n as i32 >> 31) as i64)) as u32;
+        (n as u32) ^ extra.wrapping_mul(0x9e37_79b9)
+    });
     let mut h = x.wrapping_mul(374761393) ^ y.wrapping_mul(2246822519) ^ z.wrapping_mul(668265263);
     h = (h ^ (h >> 13)).wrapping_mul(1274126177);
     h ^ (h >> 16)
@@ -157,7 +226,7 @@ mod tests {
     fn negative_boundaries_roundtrip() {
         let mut world = World::default();
         for x in [-17, -16, -1, 0, 15, 16] {
-            let p = IVec3::new(x, -1, 16);
+            let p = I64Vec3::new(x, -1, 16);
             world.set(p, Block::Stone);
             assert!(
                 world
@@ -166,6 +235,6 @@ mod tests {
             );
         }
         assert_eq!(world.chunks().count(), 4);
-        assert!(!world.solid(IVec3::new(-2, -1, 16)));
+        assert!(!world.solid(I64Vec3::new(-2, -1, 16)));
     }
 }

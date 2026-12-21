@@ -1,0 +1,81 @@
+// Run against a local build in an isolated browser. No multiplayer DB is used.
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+
+const origin = process.argv[2] || "http://localhost:8080";
+const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] });
+try {
+  const page = await browser.newPage({ viewport: {width: 640, height: 360} });
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  const home = origin + "/?seed=42&backend=webgl&distance=2&stats";
+  await page.goto(home);
+  await page.waitForSelector("#hud");
+  const x = 9007199254740993n, z = -9223372036854770700n;
+  // Mimic a pre-upgrade numeric row, then edit it and two adjacent cells
+  // which collapse to the same value if converted to JS Number.
+  const cells = await page.evaluate(async ([x, z]) => {
+    const { openSave } = await import("./save.js");
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open("voxel42-terrain-v1");
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const tx = db.transaction("edits", "readwrite");
+    tx.objectStore("edits").put([0,5,10,2], [42,0,5,10]);
+    db.close();
+    const save = await openSave(42);
+    if (save.edits.join() !== "0,5,10,2") throw Error("Legacy save failed");
+    await save.put([0n, 5n, 10n, 1]);
+    await save.put([x, 32767n, z, 2]);
+    await save.put([x, 32766n, z, 3]);
+    await save.put([x - 1n, 32767n, z, 4]);
+    return Array.from((await openSave(42)).edits);
+  }, [x,z]);
+  assert.equal(cells.length, 16);
+  const rows = Array.from({length: 4}, (_, i) => cells.slice(i*4, i*4+4).join());
+  assert.ok(rows.includes("0,5,10,1"));
+  assert.ok(rows.includes([x,32767,z,2].join()));
+  assert.ok(rows.includes([x-1n,32767,z,4].join()));
+
+  const waitForHeight = height => page.waitForFunction(h =>
+    document.querySelector("#stats").textContent.includes("Y  " + h + ".0"), height);
+  await page.goto(home + "&x=" + x + "&z=" + z);
+  await waitForHeight(32768);
+  assert.match(await page.textContent("#stats"), /X  9007199254740993\.5/);
+  for (let i = 0; i < 3; i++) {
+    await page.mouse.move(280, 90);
+    await page.mouse.down();
+    await page.mouse.move(280, 295);
+    await page.mouse.up();
+  }
+  await page.keyboard.press("q");
+  await waitForHeight(32767);
+  await page.reload();
+  await waitForHeight(32767);
+  await page.goto(home + "&x=" + (x-1n) + "&z=" + z);
+  await waitForHeight(32768);
+  console.log("Legacy and distant IndexedDB edits survived reload. Adjacent columns stayed distinct.");
+
+  // Build an excavated column in memory to exercise the other end of the
+  // range without making the tester dig through 32,000 blocks by hand.
+  const deep = await page.evaluate(async ([x,z]) => {
+    const { start } = await import("./pkg/voxel42.js");
+    const canvas = document.createElement("canvas");
+    const changes = [];
+    for (let y = -32767; y < 64; y++) changes.push(x, BigInt(y), z, -1n);
+    const game = await start(canvas, true, BigInt64Array.from(changes), 42, false, 2);
+    if (!game.visit(x,z)) throw Error("No floor at bottom of shaft");
+    game.look(0, 1.5);
+    game.frame(0.1, 0, 0, false, false);
+    const target = game.propose(-1);
+    const result = [game.block().join(), target?.join()];
+    game.free();
+    return result;
+  }, [x,z]);
+  assert.deepEqual(deep, [[x,-32767,z].join(), [x,-32768,z].join()]);
+  assert.deepEqual(errors, []);
+  console.log("Standing and targeting at the bottom of a 32,000+ block shaft passed.");
+} finally {
+  await browser.close();
+}

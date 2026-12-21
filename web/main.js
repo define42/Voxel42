@@ -54,7 +54,7 @@ async function boot() {
   await init();
   size();
   const forceGL = query.get("backend") === "webgl";
-  const edits = session?.edits || save?.edits || new Int32Array();
+  const edits = session?.edits || save?.edits || new BigInt64Array();
   const distance = el("distance");
   distance.value = query.get("distance") || (matchMedia("(pointer: coarse)").matches ? 3 : 4);
   el("radius").value = distance.value;
@@ -93,6 +93,13 @@ async function boot() {
     notify("Local saves unavailable · Session only");
   }
   if (!save && !multiplayer) noSave();
+  if (seed !== undefined && (query.has("x") || query.has("z"))) {
+    // Parse the decimal text directly. The WASM boundary would wrap an
+    // out-of-range BigInt, so validate it before passing it to the game.
+    const coords = ["x","z"].map(axis => query.get(axis) ?? "0");
+    const valid = coords.every(s => /^-?\d{1,19}$/.test(s) && BigInt.asIntN(64, BigInt(s)) === BigInt(s));
+    if (!valid || !game.visit(...coords.map(BigInt))) notify("Location unavailable · Back at spawn");
+  }
   let disconnected = false;
   function edited(slot) {
     sound.play(slot === -1 ? "break" : "place");
@@ -113,11 +120,13 @@ async function boot() {
   if (disconnected) return;
   function edit(place) {
     if (disconnected) return;
-    const cell = game.propose(place ? bar.active : -1);
-    if (!cell) return notify("Aim at a nearby block");
+    const slot = place ? bar.active : -1;
+    const point = game.propose(slot);
+    if (!point) return notify("Aim at a nearby block");
+    const cell = [...point, slot];
     if (room) return room.edit(cell);
     game.apply(...cell);
-    edited(cell[3]);
+    edited(slot);
     save?.put(cell).catch(noSave);
   }
 

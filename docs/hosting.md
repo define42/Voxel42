@@ -33,6 +33,12 @@ To start another world, use a different file, for example `VOXEL42_DB=river.sqli
 
 The server accepts up to 32 simultaneous connections. It keeps up to 64 terrain columns for edit checks. Each client generates its own terrain and receives the latest change to every edited cell when joining. The snapshot and in-memory edit history grow with the number of distinct edited cells. Large, heavily modified worlds have not been load tested.
 
+## Upgrading a shared world
+
+The 64-bit release reads the existing SQLite schema. Keep the same database or named volume. Stop the old server before backing up the file. Seeded worlds keep their surface and recorded edits. Previously empty space below Y = −16 now contains stone wherever there is no recorded edit. A structure built under the old floor may need to be excavated.
+
+Deploy the server and browser assets together and reload existing tabs. WebSocket protocol 2 sends block coordinates as decimal strings and fractional movement separately. This preserves neighboring cells even when a browser's usual number type would round them to the same value. Older clients cannot use the new protocol.
+
 ## Docker or Podman on Linux
 
 The root Dockerfile builds the WebAssembly client and Rust server from source. From a clean checkout, run these commands with Docker or replace `docker` with `podman` for both commands.

@@ -15,7 +15,7 @@ const LEATHER: Vec3 = vec3(0.54, 0.25, 0.17);
 const GLASS: Vec3 = vec3(0.055, 0.11, 0.20);
 const GLOW: Vec3 = vec3(0.55, 1.21, 1.18);
 
-pub fn build(id: u32, feet: Vec3, yaw: f32, stride: f32) -> Vec<Vertex> {
+pub fn build(id: u32, yaw: f32, stride: f32) -> Vec<Vertex> {
     let coat = COATS[id as usize % COATS.len()];
     let rotation = Quat::from_rotation_y(-yaw);
     let mut vertices = Vec::new();
@@ -29,7 +29,7 @@ pub fn build(id: u32, feet: Vec3, yaw: f32, stride: f32) -> Vec<Vertex> {
                 let corner = (face + u * i + v * j).as_vec3();
                 let p = center + size * corner * 0.5;
                 Vertex::new(
-                    feet + rotation * (p / 16.),
+                    rotation * (p / 16.),
                     [(i > 0) as i8, (j < 0) as i8, 0, -3],
                     tint * shade,
                 )
@@ -79,15 +79,14 @@ mod tests {
 
     #[test]
     fn faces_yaw_direction_and_keeps_boots_on_ground() {
-        let feet = vec3(10., -15., -65.);
-        let first = build(1, feet, 0., 0.);
-        let turned = build(2, feet, std::f32::consts::FRAC_PI_2, 0.);
+        let first = build(1, 0., 0.);
+        let turned = build(2, std::f32::consts::FRAC_PI_2, 0.);
         assert_ne!(first[0].light, turned[0].light);
         assert!(first.len().is_multiple_of(4));
         let mut bottom = f32::MAX;
         for (f, t) in first.iter().zip(&turned) {
-            let a = Vec3::from_array(f.position) - feet;
-            let b = Vec3::from_array(t.position) - feet;
+            let a = Vec3::from_array(f.position);
+            let b = Vec3::from_array(t.position);
             assert!(b.abs_diff_eq(vec3(-a.z, a.y, a.x), 0.00001));
             bottom = bottom.min(b.y);
         }

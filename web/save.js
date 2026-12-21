@@ -13,7 +13,8 @@ export async function openSave(seed) {
   const edits = await new Promise((resolve, reject) => {
     const range = legacy ? undefined : IDBKeyRange.bound([seed], [seed, []]);
     const req = db.transaction(store).objectStore(store).getAll(range);
-    req.onsuccess = () => resolve(Int32Array.from(req.result.flat()));
+    // Both old numeric cells and new decimal strings convert exactly to i64.
+    req.onsuccess = () => resolve(BigInt64Array.from(req.result.flat(), BigInt));
     req.onerror = () => reject(req.error);
   });
   return {
@@ -21,8 +22,11 @@ export async function openSave(seed) {
     put(cell) {
       return new Promise((resolve, reject) => {
         const tx = db.transaction(store, "readwrite");
-        const point = Array.from(cell.slice(0, 3));
-        tx.objectStore(store).put(Array.from(cell), legacy ? point : [seed, ...point]);
+        // IndexedDB keys cannot be BigInt. Preserve the existing numeric key
+        // for every safe integer so editing an old save overwrites its row.
+        const point = cell.slice(0, 3).map(n =>
+          Number.isSafeInteger(Number(n)) ? Number(n) : n.toString());
+        tx.objectStore(store).put([...point, cell[3]], legacy ? point : [seed, ...point]);
         tx.oncomplete = resolve;
         tx.onabort = () => reject(tx.error);
       });

@@ -1,10 +1,10 @@
 //! One serialized room per SQLite file. The database is the source of truth
 //! for the world seed and the latest edit to each changed cell.
 use axum::extract::ws::Utf8Bytes;
-use glam::{IVec2, IVec3, Vec3};
+use glam::{I64Vec2, I64Vec3, Vec3};
 use rusqlite::Connection;
-use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
     f32::consts::{FRAC_PI_2, PI},
@@ -12,39 +12,77 @@ use std::{
 };
 use tokio::sync::broadcast;
 use voxel42_world::{
-    Block, SIDE, World,
-    player::{Player, raycast},
+    Block, SIDE, World, in_bounds,
+    player::{Player, Position, raycast},
     spawn,
 };
 
 const MAX_COLUMNS: usize = 64;
 const REACH: f32 = 7.;
-const LIMIT: i32 = 1_000_000;
 pub const MAX_PLAYERS: usize = 32;
+
+// Protocol 2 carries integer coordinates as decimal strings. Browser numbers
+// cannot distinguish neighboring blocks outside the safe integer range.
+fn parse_cell<'de, D: Deserializer<'de>>(input: D) -> Result<I64Vec3, D::Error> {
+    let [x, y, z] = <[String; 3]>::deserialize(input)?;
+    let parse = |s: String| s.parse::<i64>().map_err(serde::de::Error::custom);
+    Ok(I64Vec3::new(parse(x)?, parse(y)?, parse(z)?))
+}
+
+fn coordinates(p: I64Vec3) -> [String; 3] {
+    p.to_array().map(|n| n.to_string())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Action {
+    #[serde(deserialize_with = "parse_cell")]
+    block: I64Vec3,
+    feet: [f32; 3],
+    yaw: f32,
+    #[serde(flatten)]
+    kind: Kind,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
-pub enum Action {
-    Move {
-        feet: [f32; 3],
-        yaw: f32,
-    },
+enum Kind {
+    Move,
     Edit {
-        feet: [f32; 3],
-        yaw: f32,
         pitch: f32,
         slot: i32,
-        cell: [i32; 3],
+        #[serde(deserialize_with = "parse_cell")]
+        cell: I64Vec3,
     },
 }
 
-#[derive(Copy, Clone, Serialize)]
 struct Peer {
     id: u32,
-    feet: [f32; 3],
+    feet: Position,
     yaw: f32,
-    #[serde(skip)]
     side: bool,
+}
+
+impl Peer {
+    fn message(&self) -> Value {
+        json!({
+            "type": "player", "id": self.id, "yaw": self.yaw,
+            "block": coordinates(self.feet.block), "feet": self.feet.offset.to_array(),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Edit {
+    cell: I64Vec3,
+    slot: i32,
+}
+
+// Use the same compact [x, y, z, slot] representation for snapshots and events.
+impl Serialize for Edit {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let [x, y, z] = coordinates(self.cell);
+        (x, y, z, self.slot).serialize(serializer)
+    }
 }
 
 // Player movements skip the originating client. Edits go to everyone.
@@ -59,16 +97,19 @@ pub struct Room {
     db: Connection,
     world: World,
     seed: u32,
-    recent: VecDeque<IVec2>,
+    recent: VecDeque<I64Vec2>,
     peers: HashMap<u32, Peer>,
     next_id: u32,
     events: broadcast::Sender<Event>,
 }
 
-fn snapshot(db: &Connection) -> rusqlite::Result<Vec<[i32; 4]>> {
+fn snapshot(db: &Connection) -> rusqlite::Result<Vec<Edit>> {
     db.prepare("SELECT x, y, z, slot FROM edits")?
         .query_map([], |row| {
-            Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?])
+            Ok(Edit {
+                cell: I64Vec3::new(row.get(0)?, row.get(1)?, row.get(2)?),
+                slot: row.get(3)?,
+            })
         })?
         .collect()
 }
@@ -106,11 +147,11 @@ impl Room {
         }
         tx.commit()?;
         let mut world = World::seeded(seed);
-        for [x, y, z, slot] in snapshot(&db)? {
-            world.set_edit(
-                IVec3::new(x, y, z),
-                material(slot).ok_or("invalid block in save")?,
-            );
+        for Edit { cell, slot } in snapshot(&db)? {
+            if !in_bounds(cell) {
+                return Err("invalid coordinates in save".into());
+            }
+            world.set_edit(cell, material(slot).ok_or("invalid block in save")?);
         }
         Ok(Self {
             db,
@@ -124,12 +165,12 @@ impl Room {
     }
 
     /// Retain the columns needed by recent raycasts, never the entire terrain.
-    fn load_near(&mut self, p: IVec3) {
-        let chunk = |x: i32| x.div_euclid(SIDE);
+    fn load_near(&mut self, p: I64Vec3) {
+        let chunk = |x: i64| x.div_euclid(SIDE);
         let radius = 12; // Covers both the spawn search and the shorter edit ray.
         for x in chunk(p.x - radius)..=chunk(p.x + radius) {
             for z in chunk(p.z - radius)..=chunk(p.z + radius) {
-                let key = IVec2::new(x, z);
+                let key = I64Vec2::new(x, z);
                 if self.world.is_loaded(key) {
                     self.recent.retain(|&old| old != key);
                 } else {
@@ -148,12 +189,12 @@ impl Room {
         let id = self.next_id;
         self.next_id += 1;
         let side = self.peers.values().filter(|p| !p.side).count() * 2 > self.peers.len();
-        self.load_near(spawn(side).floor().as_ivec3());
-        let feet = self.world.safe_spawn(side).to_array();
+        self.load_near(Position::from(spawn(side)).block);
+        let feet = Position::from(self.world.safe_spawn(side));
         let yaw = if side { PI } else { 0. };
         let welcome = json!({
-            "type":"welcome", "id":id, "seed":self.seed, "side":side,
-            "edits":snapshot(&self.db)?, "players":self.peers.values().collect::<Vec<_>>(),
+            "type":"welcome", "protocol":2, "id":id, "seed":self.seed, "side":side,
+            "edits":snapshot(&self.db)?, "players":self.peers.values().map(Peer::message).collect::<Vec<_>>(),
         })
         .to_string()
         .into();
@@ -166,7 +207,7 @@ impl Room {
                 side,
             },
         );
-        self.broadcast_pose(id, feet, yaw);
+        self.broadcast_pose(id);
         Ok(Session {
             id,
             welcome,
@@ -181,54 +222,49 @@ impl Room {
             .send((None, json!({"type":"leave","id":id}).to_string().into()));
     }
 
-    fn broadcast_pose(&self, id: u32, feet: [f32; 3], yaw: f32) {
-        let update = json!({"type":"player","id":id,"feet":feet,"yaw":yaw});
+    fn broadcast_pose(&self, id: u32) {
+        let update = self.peers[&id].message();
         let _ = self.events.send((Some(id), update.to_string().into()));
     }
 
     pub fn apply(&mut self, id: u32, action: Action) -> Result<(), &'static str> {
         // This is a cooperative world. Clients simulate their own movement;
         // the server checks all terrain changes against current geometry.
-        let (feet, yaw) = match action {
-            Action::Move { feet, yaw } | Action::Edit { feet, yaw, .. } => (feet, yaw),
+        let feet = Position {
+            block: action.block,
+            offset: Vec3::from_array(action.feet),
         };
-        let pos = Vec3::from(feet);
-        if !pos.is_finite()
-            || pos.abs().max_element() > LIMIT as f32
-            || pos.y.abs() > 140.
-            || !yaw.is_finite()
-            || yaw.abs() > 100.
-        {
+        let yaw = action.yaw;
+        if !feet.is_valid() || !yaw.is_finite() || yaw.abs() > 100. {
             return Err("Invalid player position");
         }
         let peer = self.peers.get_mut(&id).ok_or("Unknown player")?;
         peer.feet = feet;
         peer.yaw = yaw;
-        self.broadcast_pose(id, feet, yaw);
+        self.broadcast_pose(id);
 
-        let Action::Edit {
-            pitch, slot, cell, ..
-        } = action
+        let Kind::Edit {
+            pitch,
+            slot,
+            cell: target,
+        } = action.kind
         else {
             return Ok(());
         };
         let block = material(slot).ok_or("Invalid material")?;
-        let target = IVec3::from(cell);
-        let player = Player::new(pos);
+        let eye = Player::new(feet).eye();
         if !(-FRAC_PI_2..=FRAC_PI_2).contains(&pitch)
-            || !(-128..=128).contains(&target.y)
-            || !(-LIMIT..=LIMIT).contains(&target.x)
-            || !(-LIMIT..=LIMIT).contains(&target.z)
-            || (target.as_vec3() + 0.5).distance(player.eye()) > REACH + 1.
+            || !in_bounds(target)
+            || (eye.relative_to(target) - 0.5).length() > REACH + 1.
         {
             return Err("Block is out of reach");
         }
-        self.load_near(pos.floor().as_ivec3());
+        self.load_near(feet.block);
         let (sy, cy) = yaw.sin_cos();
         let (sp, cp) = pitch.sin_cos();
         let dir = Vec3::new(sy * cp, sp, -cy * cp);
-        let hit = raycast(&self.world, player.eye(), dir, REACH).ok_or("Aim at a nearby block")?;
-        if hit.normal == IVec3::ZERO
+        let hit = raycast(&self.world, eye, dir, REACH).ok_or("Aim at a nearby block")?;
+        if hit.normal == I64Vec3::ZERO
             || target
                 != if block == Block::Air {
                     hit.block
@@ -242,25 +278,24 @@ impl Room {
             && self
                 .peers
                 .values()
-                .any(|peer| Player::new(peer.feet.into()).overlaps(target))
+                .any(|peer| Player::new(peer.feet).overlaps(target))
         {
             return Err("A player is in the way");
         }
 
         // SQLite commits the individual upsert before we mutate the cache or notify anyone.
-        let edit = [target.x, target.y, target.z, slot];
         self.db
             .execute(
                 "INSERT INTO edits VALUES (?1,?2,?3,?4)
              ON CONFLICT(x,y,z) DO UPDATE SET slot=excluded.slot",
-                edit,
+                (target.x, target.y, target.z, slot),
             )
             .map_err(|error| {
                 eprintln!("Cannot save block: {error}");
                 "Server could not save the edit"
             })?;
         self.world.set_edit(target, block);
-        let update = json!({"type":"edit","id":id,"cell":edit});
+        let update = json!({"type":"edit","id":id,"cell": Edit { cell: target, slot }});
         let _ = self.events.send((None, update.to_string().into()));
         Ok(())
     }

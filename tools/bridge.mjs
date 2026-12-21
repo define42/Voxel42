@@ -36,6 +36,7 @@ async function join(browser, url, side) {
   await tick();
   const welcome = events[0];
   assert.equal(welcome.type, "welcome");
+  assert.equal(welcome.protocol, 2);
   assert.equal(welcome.side, side);
   let dy = 0;
   return {
@@ -47,7 +48,8 @@ async function join(browser, url, side) {
       await page.keyboard.up("w");
       await tick();
       await sleep(100);
-      return sent.filter(e => e.type === "move").at(-1).feet;
+      const pose = sent.filter(e => e.type === "move").at(-1);
+      return pose.feet.map((offset,i) => Number(pose.block[i]) + offset);
     },
     async aim(length) {
       const target = Math.round((Math.atan2(2.12, length) - 0.18) / 0.003);
@@ -79,7 +81,7 @@ export async function testBridge(url, restart, extraArgs = []) {
     const expected = [];
     async function edit(client, z, slot) {
       await client.page.keyboard.press(slot === -1 ? "q" : "e");
-      expected.push([0,5,z,slot]);
+      expected.push(["0","5",String(z),slot]);
       await until(() => pair.every(p => p.changes().length >= expected.length), "edit " + expected.length);
       for (const p of pair) assert.deepEqual(p.changes(), expected);
     }
@@ -103,13 +105,37 @@ export async function testBridge(url, restart, extraArgs = []) {
     for (const [i, client] of [a,b].entries()) {
       assert.equal(client.welcome.seed, first.welcome.seed);
       assert.deepEqual(client.welcome.edits.sort((p,q) => p[2] - q[2]),
-        [2,3,4,5,6].map(z => [0,5,z,2]));
+        [2,3,4,5,6].map(z => ["0","5",String(z),2]));
       const [,y,z] = await client.walk(23);
       assert.equal(y, 6);
       assert.ok(i ? z > 7 : z < 2, "player did not reach opposite bank");
       assert.deepEqual(client.errors, []);
     }
     console.log("Restart restored the original seed and bridge. Both players crossed.");
+
+    // Visit two adjacent columns beyond JS Number precision. The other
+    // clients stay near spawn and must still receive both edits exactly.
+    const far = new URL(url);
+    const z = "-9007199254740995";
+    far.searchParams.set("z", z);
+    for (const x of ["9007199254740992", "9007199254740993"]) {
+      far.searchParams.set("x", x);
+      const visitor = await join(browser, far.href, false);
+      await visitor.page.keyboard.down("ArrowDown");
+      for (let i = 0; i < 9; i++) await visitor.tick();
+      await visitor.page.keyboard.up("ArrowDown");
+      await visitor.page.keyboard.press("q");
+      await until(() => visitor.changes().length && a.changes().length === b.changes().length
+        && a.changes().at(-1)?.[0] === x, "distant edit");
+      const change = visitor.changes()[0];
+      assert.deepEqual(change, [x, change[1], z, -1]);
+      assert.deepEqual(a.changes().at(-1), change);
+      assert.deepEqual(b.changes().at(-1), change);
+      assert.deepEqual(visitor.errors, []);
+      await visitor.page.close();
+      await until(async () => await a.page.locator("#population").textContent() === "2 online", "departure");
+    }
+    console.log("Both clients received distinct edits beyond 2^53.");
   } finally { await browser.close(); }
 }
 

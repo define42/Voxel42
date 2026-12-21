@@ -20,7 +20,8 @@ struct VertexOut {
 }
 
 @vertex
-fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) light: vec4f) -> VertexOut {
+fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) light: vec4f,
+          @location(3) origin: vec3f) -> VertexOut {
     let uv = vec2f(material.xy);
     let tile = vec2f(material.zw);
     var p = pos;
@@ -35,7 +36,9 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
         if tile.y == -2.0 {
             p.x += sin(camera.eye_time.w*1.6 + pos.x + pos.z*0.4) * 0.045 * (1.-uv.y);
         }
-        out.ray = p - camera.eye_time.xyz;
+        // The CPU subtracted the eye's integer block before conversion to f32.
+        // Apply its sub-block fraction last so adjacent faces stay watertight.
+        out.ray = (p + origin) - camera.eye_time.xyz;
         out.clip = camera.view_proj * vec4f(out.ray, 1.);
     }
     return out;

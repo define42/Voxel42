@@ -2,6 +2,7 @@
 //! positions, keeping terrain stable far from the origin.
 use super::Vertex;
 use glam::{Mat4, Vec3, Vec4};
+use voxel42_world::player::Position;
 
 #[derive(Clone, Copy)]
 pub struct Bounds {
@@ -21,7 +22,7 @@ impl Bounds {
         }
         Self {
             center: (min + max) * 0.5,
-            // Include the movement of windblown plants and rounding at large coordinates.
+            // Include the movement of windblown plants.
             extent: (max - min) * 0.5 + 0.125,
             // Most deep chunks expose only the bottom of the landscape. Atlas
             // column 2 is reserved for downward-facing block faces.
@@ -33,13 +34,13 @@ impl Bounds {
 }
 
 pub struct View {
-    eye: Vec3,
+    eye: Position,
     radius: f32,
     planes: [Vec4; 6],
 }
 
 impl View {
-    pub fn new(eye: Vec3, clip: Mat4, radius: f32) -> Self {
+    pub fn new(eye: Position, clip: Mat4, radius: f32) -> Self {
         let [x, y, z, w] = clip.transpose().to_cols_array_2d().map(Vec4::from_array);
         // wgpu clip space: -w <= x,y <= w and 0 <= z <= w.
         Self {
@@ -49,9 +50,11 @@ impl View {
         }
     }
 
-    /// Nearest distance squared for front-to-back sorting, or None if hidden.
-    pub fn visible(&self, bounds: Bounds) -> Option<f32> {
-        let center = bounds.center - self.eye;
+    /// Return the sorting distance and the exact same offset the GPU will use.
+    /// Rebasing on the eye's integer block keeps common chunk edges bit-identical.
+    pub fn visible(&self, bounds: Bounds, origin: Position) -> Option<(f32, Vec3)> {
+        let offset = origin.relative_to(self.eye.block);
+        let center = bounds.center + offset - self.eye.offset;
         if bounds.underside && center.y + bounds.extent.y < 0. {
             return None;
         }
@@ -65,26 +68,36 @@ impl View {
                 return None;
             }
         }
-        Some(nearest.length_squared())
+        Some((nearest.length_squared(), offset))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glam::vec3;
+    use glam::{I64Vec3, i64vec3, vec3};
+
+    fn at(block: I64Vec3) -> Position {
+        Position {
+            block,
+            offset: Vec3::ZERO,
+        }
+    }
 
     #[test]
     fn clips_against_all_six_planes_but_retains_intersecting_geometry() {
-        let eye = vec3(-125_000., 8., 135_000.);
+        let eye = at(i64vec3(-(1_i64 << 60), 8, 1_i64 << 60));
         let proj = Mat4::perspective_rh(90_f32.to_radians(), 1., 0.04, 100.);
         let view = View::new(eye, proj, 128.);
         let visible = |p: Vec3| {
-            view.visible(Bounds {
-                center: eye + p,
-                extent: Vec3::ONE,
-                underside: false,
-            })
+            view.visible(
+                Bounds {
+                    center: p,
+                    extent: Vec3::ONE,
+                    underside: false,
+                },
+                eye,
+            )
             .is_some()
         };
         let front = vec3(0., 0., -16.);
@@ -103,22 +116,66 @@ mod tests {
         let clip = Mat4::perspective_rh(1.2, 1.5, 0.04, 200.);
         let bounds =
             Bounds::from_vertices(&[Vertex::new(vec3(0., 0., -16.), [1, 1, 2, 2], Vec3::ONE)]);
-        assert!(View::new(Vec3::Y, clip, 32.).visible(bounds).is_none());
-        assert!(View::new(Vec3::NEG_Y, clip, 32.).visible(bounds).is_some());
+        let origin = at(I64Vec3::ZERO);
+        assert!(
+            View::new(at(I64Vec3::Y), clip, 32.)
+                .visible(bounds, origin)
+                .is_none()
+        );
+        assert!(
+            View::new(at(I64Vec3::NEG_Y), clip, 32.)
+                .visible(bounds, origin)
+                .is_some()
+        );
     }
 
     #[test]
     fn horizontal_radius_accepts_near_edge_of_a_partial_column() {
         let clip = Mat4::perspective_rh(1.2, 1.5, 0.04, 200.);
-        let view = View::new(Vec3::ZERO, clip, 32.);
+        let origin = at(I64Vec3::ZERO);
+        let view = View::new(origin, clip, 32.);
         let near = Bounds::from_vertices(&[Vertex::new(vec3(0., 0., -32.), [0; 4], Vec3::ONE)]);
-        assert!(view.visible(near).is_some());
+        assert!(view.visible(near, origin).is_some());
         assert!(
-            view.visible(Bounds {
-                center: vec3(0., 0., -36.),
-                ..near
-            })
+            view.visible(
+                Bounds {
+                    center: vec3(0., 0., -36.),
+                    ..near
+                },
+                origin
+            )
             .is_none()
         );
+    }
+
+    #[test]
+    fn rebasing_preserves_seams_and_subblock_motion_beyond_double_precision() {
+        let clip = Mat4::perspective_rh(1.2, 1.5, 0.04, 200.);
+        let far = i64::MAX - 4095;
+        let left = at(i64vec3(far - 16, -32768, -far));
+        let right = at(left.block + I64Vec3::X * 16);
+        let bounds = Bounds {
+            center: Vec3::splat(8.),
+            extent: Vec3::splat(8.),
+            underside: false,
+        };
+        for x in [15, 16] {
+            let eye = Position {
+                block: left.block + i64vec3(x, 8, 32),
+                offset: vec3(0.75, 0.62, 0.25),
+            };
+            let view = View::new(eye, clip, 32.);
+            let (_, a) = view.visible(bounds, left).unwrap();
+            let (_, b) = view.visible(bounds, right).unwrap();
+            assert_eq!(a + Vec3::X * 16., b);
+            assert_eq!(b.x - eye.offset.x, (16 - x) as f32 - 0.75);
+            let remote = Position {
+                block: left.block + i64vec3(16, 8, 16),
+                offset: Vec3::X * 0.375,
+            };
+            let (_, offset) = view.visible(bounds, remote).unwrap();
+            assert_eq!(offset.x, b.x + 0.375);
+            assert!(view.visible(bounds, at(-left.block)).is_none());
+        }
     }
 }

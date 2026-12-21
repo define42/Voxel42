@@ -15,9 +15,19 @@ node tools/bridge.mjs
 
 The test starts a temporary server on a free loopback port with its own database. It opens two independent Chromium sessions, walks each player to a bank, and uses mouse and keyboard input to place five cedar blocks across the ravine. It removes and replaces one block, checking that both players receive the same changes in the same order.
 
-Both players disconnect. The test restarts the server with a different default seed and the same database. Fresh clients verify the stored seed, reload the bridge and walk across in opposite directions. The test cleans up its own database. It simulates the return visit with a restart, without waiting overnight.
+Both players disconnect. The test restarts the server with a different default seed and the same database. Fresh clients verify the stored seed, reload the bridge and walk across in opposite directions. Two further visits mine neighboring columns at X = 2⁵³ and X = 2⁵³ + 1. The original clients must receive distinct edits. The test cleans up its own database. It simulates the return visit with a restart, without waiting overnight.
 
 The same crossing was verified over HTTPS and WSS against a rootless Podman container on an isolated network with a named data volume. The browser test above uses local HTTP and WS.
+
+## Coordinate and browser save tests
+
+With the same browser dependencies installed, start `make run` and run this command in a second terminal.
+
+```sh
+node tools/coordinates.mjs http://localhost:8080
+```
+
+In a disposable Chromium profile the test reads and updates an old numeric IndexedDB row, removes a block at Y = 32,767, reloads the world and checks its neighbor. It then generates a shaft in memory and targets the block at Y = −32,768. The Rust suite also writes all 65,536 heights in a column and checks each cell after unloading and regenerating the column.
 
 ## Rendering benchmark
 
@@ -31,9 +41,9 @@ The benchmark uses a stationary camera at the seed 42 spawn. For each radius it 
 
 | Radius in chunks | Median frame | 95th percentile | Visible / resident meshes | Submitted triangles |
 | --- | ---: | ---: | ---: | ---: |
-| 2 | 33.3 ms | 50.1 ms | 17 / 66 | 26,466 |
-| 4 | 50.0 ms | 50.1 ms | 47 / 230 | 65,446 |
-| 8 | 83.3 ms | 83.4 ms | 143 / 835 | 194,492 |
+| 2 | 33.3 ms | 50.0 ms | 14 / 48 | 22,226 |
+| 4 | 50.0 ms | 50.1 ms | 44 / 156 | 61,206 |
+| 8 | 83.4 ms | 100.0 ms | 140 / 556 | 190,252 |
 
 The renderer combines four packed vertices per face with one shared index buffer. It skips buried faces, culls distant meshes and meshes outside the camera frustum, and submits visible geometry front to back. The client prioritizes nearby terrain and keeps an extra border of CPU blocks for lighting and face checks. On a block edit it rebuilds only meshes that can be affected.
 

@@ -1,5 +1,5 @@
 use bytemuck::{Pod, Zeroable};
-use glam::{IVec3, Vec3, ivec3, vec3};
+use glam::{I64Vec3, IVec3, Vec3, i64vec3, ivec3, vec3};
 use voxel42_world::{Block, SIDE, World, noise};
 
 pub mod explorer;
@@ -57,33 +57,35 @@ struct Neighbors<'a> {
 }
 
 impl<'a> Neighbors<'a> {
-    fn new(world: &'a World, key: IVec3) -> Self {
+    fn new(world: &'a World, key: I64Vec3) -> Self {
         Self {
             cells: std::array::from_fn(|i| {
-                let i = i as i32;
-                world.chunk_blocks(key + ivec3(i % 3, i / 9, i / 3 % 3) - IVec3::ONE)
+                let i = i as i64;
+                world.chunk_blocks(key + i64vec3(i % 3, i / 9, i / 3 % 3) - I64Vec3::ONE)
             }),
         }
     }
 
     #[inline]
     fn solid(&self, local: IVec3) -> bool {
-        let key = local.div_euclid(IVec3::splat(SIDE));
-        let p = local.rem_euclid(IVec3::splat(SIDE));
+        let side = SIDE as i32;
+        let key = local.div_euclid(IVec3::splat(side));
+        let p = local.rem_euclid(IVec3::splat(side));
         let slot = 13 + key.x + 3 * key.z + 9 * key.y;
-        let index = p.x + SIDE * (p.z + SIDE * p.y);
+        let index = p.x + side * (p.z + side * p.y);
         self.cells[slot as usize].is_some_and(|c| c[index as usize] != Block::Air)
     }
 }
 
-/// Bake directional shading and three-neighbor ambient occlusion into visible faces.
-pub fn build(world: &World, key: IVec3) -> Vec<Vertex> {
+/// Keep every vertex relative to this chunk. Only the integer noise function
+/// uses the absolute cell, so crossing a chunk boundary never invalidates a mesh.
+pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
     let mut vertices = Vec::new();
     let neighbors = Neighbors::new(world, key);
     for (p, block) in world.blocks(key) {
         let n = noise(p);
         let tint = 0.96 + (n % 11) as f32 * 0.008;
-        let local = p - key * SIDE;
+        let local = (p - key * SIDE).as_ivec3();
         for normal in NORMALS {
             let outer = local + normal;
             if neighbors.solid(outer) {
@@ -97,7 +99,7 @@ pub fn build(world: &World, key: IVec3) -> Vec<Vertex> {
                 IVec3::NEG_Z
             };
             let u = v.cross(normal);
-            let center = p.as_vec3() + 0.5 + normal.as_vec3() * 0.5;
+            let center = local.as_vec3() + 0.5 + normal.as_vec3() * 0.5;
             let shadow = top && (1..=8).any(|s| neighbors.solid(local + ivec3(0, 1 + s / 2, -s)));
             let light = match (block, normal) {
                 (Block::Crystal, _) => Vec3::splat(1.12),
@@ -154,12 +156,55 @@ mod tests {
     #[test]
     fn hides_faces_across_chunk_boundary() {
         let mut world = World::default();
-        world.set(IVec3::ZERO, Block::Stone);
-        assert_eq!(build(&world, IVec3::ZERO).len(), 24);
-        world.set(IVec3::NEG_X, Block::Stone);
-        for key in [IVec3::ZERO, IVec3::NEG_X] {
+        world.set(I64Vec3::ZERO, Block::Stone);
+        assert_eq!(build(&world, I64Vec3::ZERO).len(), 24);
+        world.set(I64Vec3::NEG_X, Block::Stone);
+        for key in [I64Vec3::ZERO, I64Vec3::NEG_X] {
             assert_eq!(build(&world, key).len(), 20);
         }
+    }
+
+    #[test]
+    fn vertices_stay_chunk_local_at_opposite_world_edges() {
+        let mut world = World::default();
+        let far = (1_i64 << 59) - 100;
+        for key in [i64vec3(far, -2048, -far), i64vec3(-far, 2047, far)] {
+            let first = key * SIDE;
+            world.set(first, Block::Stone);
+            world.set(first - I64Vec3::X, Block::Stone);
+            let vertices = build(&world, key);
+            assert_eq!(vertices.len(), 20);
+            assert!(
+                vertices
+                    .iter()
+                    .all(|v| v.position.iter().all(|&x| x == 0. || x == 1.))
+            );
+            let adjacent = build(&world, key - I64Vec3::X);
+            assert_eq!(adjacent.len(), 20);
+            assert!(adjacent.iter().any(|v| v.position[0] == SIDE as f32));
+        }
+    }
+
+    #[test]
+    fn digging_through_a_deep_chunk_seam_exposes_the_virtual_neighbor() {
+        use glam::Vec3Swizzles;
+        use voxel42_world::chunk_of;
+
+        let mut world = World::seeded(42);
+        let hole = i64vec3(1 << 60, -30_007, -(1 << 60) + 4);
+        let west = chunk_of(hole - I64Vec3::X);
+        world.set_edit(hole, Block::Air);
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                world.load_column((west + i64vec3(dx, 0, dz)).xz());
+            }
+        }
+        assert!(world.column_keys(west.xz()).any(|key| key == west));
+        let wall = build(&world, west);
+        assert_eq!(wall.len(), 4);
+        assert!(wall.iter().all(|v| v.position[0] == SIDE as f32));
+        world.set_edit(hole, Block::Stone);
+        assert!(build(&world, west).is_empty());
     }
 
     #[test]
@@ -173,17 +218,17 @@ mod tests {
     #[test]
     fn samples_match_world_at_all_chunk_corners() {
         let mut world = World::default();
-        let key = ivec3(-8, -1, 7);
+        let key = i64vec3(-8, -1, 7);
         let origin = key * SIDE;
         for x in [-1, 0, SIDE - 1, SIDE] {
             for y in [-1, 0, SIDE - 1, SIDE + 4] {
                 for z in [-8, 0, SIDE - 1, SIDE] {
-                    let p = origin + ivec3(x, y, z);
+                    let p = origin + i64vec3(x, y, z);
                     world.set(p, Block::Stone);
                     let neighbors = Neighbors::new(&world, key);
                     for offset in NORMALS.into_iter().chain([IVec3::ZERO]) {
-                        let q = p + offset;
-                        assert_eq!(neighbors.solid(q - origin), world.solid(q));
+                        let q = p + offset.as_i64vec3();
+                        assert_eq!(neighbors.solid((q - origin).as_ivec3()), world.solid(q));
                     }
                 }
             }

@@ -17,12 +17,16 @@ export function joinRoom() {
       const data = JSON.parse(event.data);
       if (!snapshot) {
         if (data.type !== "welcome") return socket.close();
+        if (data.protocol !== 2) {
+          reject(new Error("The client and server versions differ. Reload after updating both."));
+          return socket.close();
+        }
         clearTimeout(timeout);
         snapshot = data;
         resolve({
           seed: data.seed,
           side: data.side,
-          edits: Int32Array.from(data.edits.flat()),
+          edits: BigInt64Array.from(data.edits.flat(), BigInt),
           attach(game, callbacks) {
             onDisconnect = callbacks.disconnected;
             if (socket.readyState !== WebSocket.OPEN) {
@@ -54,7 +58,7 @@ function play(socket, game, id, players, callbacks) {
   function showPlayers(now) {
     if (!dirty) return;
     dirty = false;
-    const poses = [];
+    const ids = [], blocks = [], poses = [];
     for (const peer of peers.values()) {
       if (peer.from) {
         const t = Math.min(1, Math.max(0, (now - peer.start) / 70));
@@ -62,35 +66,43 @@ function play(socket, game, id, players, callbacks) {
         if (t === 1) peer.from = null;
         dirty = true;
       }
-      poses.push(peer.id, ...(peer.display || peer.feet), peer.yaw);
+      ids.push(peer.id);
+      blocks.push(...peer.block);
+      poses.push(...(peer.display || peer.feet), peer.yaw);
     }
-    game.set_players(Float32Array.from(poses));
+    game.set_players(Uint32Array.from(ids), BigInt64Array.from(blocks), Float32Array.from(poses));
   }
 
   const send = message => {
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
   };
+  function position() {
+    const [x,y,z,yaw,pitch] = game.pose();
+    return { block: Array.from(game.block(), String), feet: [x,y,z], yaw, pitch };
+  }
   let lastPose = "", lastTime = 0;
   return {
     move(now) {
       showPlayers(now);
       if (now - lastTime < 70) return;
       lastTime = now;
-      const [x,y,z,yaw] = game.pose();
-      const pose = [x,y,z,yaw].join(",");
+      const {block,feet,yaw} = position();
+      const pose = [...block,...feet,yaw].join(",");
       if (pose === lastPose) return;
-      send({ type: "move", feet: [x,y,z], yaw });
+      send({ type: "move", block, feet, yaw });
       lastPose = pose;
     },
     edit([cx,cy,cz,slot]) {
-      const [x,y,z,yaw,pitch] = game.pose();
-      send({ type: "edit", feet: [x,y,z], yaw, pitch, slot, cell: [cx,cy,cz] });
+      send({ type: "edit", ...position(), slot, cell: [cx,cy,cz].map(String) });
     },
     receive(message) {
       switch (message.type) {
         case "player": {
           const previous = peers.get(message.id);
-          const from = previous?.display || previous?.feet;
+          // Interpolate in the new block's local frame, including when a
+          // player crosses a block boundary between WebSocket messages.
+          const from = previous && (previous.display || previous.feet).map((v, i) =>
+            v + Number(BigInt(previous.block[i]) - BigInt(message.block[i])));
           if (from && from.every((v, i) => Math.abs(v - message.feet[i]) < 3)) {
             message.from = from;
             message.start = performance.now();
@@ -106,7 +118,7 @@ function play(socket, game, id, players, callbacks) {
           dirty = true;
           break;
         case "edit":
-          game.apply(...message.cell);
+          game.apply(...message.cell.slice(0, 3).map(BigInt), message.cell[3]);
           if (message.id === id) callbacks.edited(message.cell[3]);
           break;
         case "error":
