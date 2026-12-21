@@ -1,5 +1,5 @@
 //! One serialized room per SQLite file. The database is the source of truth
-//! for the world seed and the latest edit to each changed cell.
+//! for the seed, changed cells and monster respawn deadlines.
 mod battle;
 mod interest;
 pub mod wire;
@@ -88,11 +88,13 @@ pub struct Room {
     battle: Battle,
 }
 
-// Use server wall time so the sky keeps moving across restarts without
-// writing a clock to SQLite. Only the phase within one day goes on the wire.
+// The day and respawn timers both continue while the server is offline.
+fn unix_ms() -> u64 {
+    UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64
+}
+
 fn clock_ms() -> u32 {
-    let elapsed = UNIX_EPOCH.elapsed().unwrap_or_default();
-    (elapsed.as_millis() % u128::from(DAY_MS)) as u32
+    (unix_ms() % u64::from(DAY_MS)) as u32
 }
 
 fn snapshot(db: &Connection) -> rusqlite::Result<Vec<Edit>> {
@@ -175,6 +177,7 @@ impl Room {
             }
             world.set_saved_edit(cell, block, grain);
         }
+        let battle = Battle::open(&tx, unix_ms())?;
         tx.commit()?;
         Ok(Self {
             db,
@@ -185,7 +188,7 @@ impl Room {
             next_id: 1,
             interest: Interest::default(),
             last_sync: Instant::now(),
-            battle: Battle::default(),
+            battle,
         })
     }
 
@@ -260,6 +263,9 @@ impl Room {
         // All observers get the same sample, even when nobody moves.
         let clock = (self.last_sync.elapsed() >= CLOCK_INTERVAL).then(|| {
             self.last_sync = Instant::now();
+            if let Err(error) = self.battle.maintain(&self.db, unix_ms()) {
+                eprintln!("Cannot maintain monster respawn timers: {error}");
+            }
             clock_ms()
         });
         for id in self.interest.flush(&self.peers, clock) {
@@ -335,6 +341,7 @@ impl Room {
         self.battle.moved |=
             peer.revision == 0 || column(peer.fighter.feet.block) != column(feet.block);
         peer.fighter.feet = feet;
+        peer.fighter.view = action.radius;
         peer.yaw = yaw;
         let old = peer.view;
         peer.view = View::new(column(feet.block), action.radius);
@@ -347,9 +354,14 @@ impl Room {
             // the room. No target ID or damage amount comes from the wire.
             self.load_near(feet.block);
             let fighter = &mut self.peers.get_mut(&id).unwrap().fighter;
+            self.battle.sim.set_time_ms(unix_ms());
             if let Some(kind) = self.battle.sim.strike(&self.world, fighter, aim(pitch)) {
                 self.interest.hit(id, kind);
                 self.battle.immediate = true;
+                if let Err(error) = self.battle.save_kill(&self.db) {
+                    eprintln!("Cannot save monster respawn timer: {error}");
+                    return Err("Monster defeated. Retrying save of respawn timer.");
+                }
             }
             return Ok(());
         }

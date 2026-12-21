@@ -14,6 +14,31 @@ export async function openSave(seed) {
     req.onsuccess = () => resolve(BigInt64Array.from(req.result.flat(), BigInt));
     req.onerror = () => reject(req.error);
   });
+  // The "respawn" prefix is outside every block key range (numeric seed
+  // or "isles"). This also works in existing v7 saves without a DB upgrade.
+  const respawns = await new Promise((resolve, reject) => {
+    const tx = db.transaction(store, "readwrite");
+    const range = IDBKeyRange.bound(["respawn", world], ["respawn", world, []]);
+    const req = tx.objectStore(store).openCursor(range);
+    const now = BigInt(Date.now()), records = [];
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return;
+      if (cursor.value <= now) cursor.delete();
+      else records.push(...cursor.key.slice(2).map(BigInt), cursor.value);
+      cursor.continue();
+    };
+    tx.oncomplete = () => resolve(BigInt64Array.from(records));
+    tx.onabort = () => reject(tx.error);
+  });
+  function putRespawn([x, z, kind, ready]) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(store, "readwrite");
+      tx.objectStore(store).put(ready, ["respawn", world, String(x), String(z), String(kind)]);
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+  }
   // Keep the source and all derived changes (water flow, joined trunks)
   // in one transaction so a reload can never see half an edit.
   function putBatch(records) {
@@ -29,5 +54,5 @@ export async function openSave(seed) {
       tx.onabort = () => reject(tx.error);
     });
   }
-  return { edits, putBatch };
+  return { edits, putBatch, respawns, putRespawn };
 }

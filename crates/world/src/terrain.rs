@@ -3,6 +3,7 @@
 mod climate;
 pub(super) mod crown;
 mod flora;
+pub(crate) mod habitat;
 
 pub use climate::{Biome, Climate, climate};
 

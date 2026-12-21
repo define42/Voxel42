@@ -16,6 +16,16 @@ pub const HEARTS: u8 = 10;
 pub const SWING: f32 = 0.45;
 pub const REACH: f32 = 3.5;
 pub const MAX_HEALTH: [u8; 3] = [3, 5, 4];
+pub const RESPAWN_MS: u64 = 5 * 60 * 1000;
+
+/// Persistent identity of a home in a world. A monster's transient render
+/// ID and current position both change during play.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HomeId {
+    pub x: i64,
+    pub z: i64,
+    pub kind: u8,
+}
 
 // Mireling, Cinderhorn, Riftwing. The flier's wings are outside its body.
 const HEIGHT: [f32; 3] = [1., 1.65, 1.15];
@@ -39,6 +49,7 @@ pub struct Fighter {
     pub hearts: u8,
     pub kills: u32,
     pub deaths: u32,
+    pub view: u8,
     swing: f32,
     immunity: f32,
     opponent: u32,
@@ -53,6 +64,7 @@ impl Fighter {
             hearts: HEARTS,
             kills: 0,
             deaths: 0,
+            view: 2,
             swing: 0.,
             immunity: 2.,
             opponent: 0,
@@ -80,10 +92,36 @@ impl Fighter {
 pub struct Combat {
     pub monsters: Vec<Monster>,
     packs: BTreeMap<Region, Pack>,
+    views: BTreeMap<Region, u8>,
+    cooldowns: BTreeMap<HomeId, u64>,
+    last_kill: Option<(HomeId, u64)>,
+    now_ms: u64,
+    external_clock: bool,
     serial: u32,
 }
 
 impl Combat {
+    /// Respawns follow real elapsed time, independent of AI rate, background
+    /// tabs and which parts of the world are being simulated.
+    pub fn set_time_ms(&mut self, now: u64) {
+        self.external_clock = true;
+        self.now_ms = self.now_ms.max(now);
+    }
+
+    pub fn restore_cooldown(&mut self, home: HomeId, remaining_ms: u64) {
+        if remaining_ms > 0 && (home.kind as usize) < MAX_HEALTH.len() {
+            self.cooldowns.insert(
+                home,
+                self.now_ms.saturating_add(remaining_ms.min(RESPAWN_MS)),
+            );
+        }
+    }
+
+    /// Consume immediately after a successful strike to persist the deadline.
+    pub fn take_kill(&mut self) -> Option<(HomeId, u64)> {
+        self.last_kill.take()
+    }
+
     /// Only a live, unobstructed hit consumes a swing. Clients send an aim
     /// direction; the simulation chooses the target and applies the damage.
     pub fn strike(&mut self, world: &World, player: &mut Fighter, dir: Vec3) -> Option<u8> {
@@ -92,11 +130,19 @@ impl Combat {
         }
         let eye = Player::new(player.feet).eye();
         let hit = *target(world, eye, dir, &self.monsters)?;
-        let slot = self
-            .packs
-            .values_mut()
-            .map(|pack| &mut pack.slots[hit.kind as usize])
-            .find(|slot| slot.live.as_ref().is_some_and(|a| a.body.id == hit.id))?;
+        // A live creature never travels more than one region from its home.
+        let [x, z] = encounters::region(hit.feet.block);
+        let slot = (x - 1..=x + 1)
+            .flat_map(|a| (z - 1..=z + 1).map(move |b| [a, b]))
+            .find_map(|key| {
+                self.packs
+                    .get(&key)?
+                    .slots
+                    .iter()
+                    .position(|slot| slot.live.as_ref().is_some_and(|a| a.body.id == hit.id))
+                    .map(|index| (key, index))
+            })?;
+        let slot = &mut self.packs.get_mut(&slot.0)?.slots[slot.1];
         let actor = slot.live.as_mut()?;
         player.swing = SWING;
         player.opponent = hit.id;
@@ -106,7 +152,9 @@ impl Combat {
         if actor.body.health == 0 {
             self.monsters.retain(|m| m.id != hit.id);
             slot.live = None;
-            slot.delay = 24.;
+            let ready = self.now_ms.saturating_add(RESPAWN_MS);
+            self.cooldowns.insert(slot.id, ready);
+            self.last_kill = Some((slot.id, ready));
             player.kills = player.kills.saturating_add(1);
         } else if let Some(view) = self.monsters.iter_mut().find(|m| m.id == hit.id) {
             *view = actor.body;

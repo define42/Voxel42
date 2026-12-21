@@ -1,0 +1,143 @@
+//! Wild homes belong to the unedited landscape. Both the server and the
+//! browser can locate them before streaming any terrain or meeting a player.
+use super::{Biome, SIDE, Terrain, WATER_LEVEL};
+use crate::{HORIZONTAL_LIMIT, player::Position};
+use glam::{I64Vec2, Vec3Swizzles, i64vec2, i64vec3, vec3};
+
+pub(crate) const REGION_SIZE: i64 = 24;
+pub(crate) const REGION_OFFSET: I64Vec2 = i64vec2(12, 8);
+
+pub(crate) fn wild_home(seed: u32, region: [i64; 2]) -> Option<(u8, Position)> {
+    // Bound the indices before multiplying. The crossing has its own trio.
+    const LIMIT: i64 = HORIZONTAL_LIMIT / REGION_SIZE + 1;
+    if region == [0, 0] || region.iter().any(|r| !(-LIMIT..=LIMIT).contains(r)) {
+        return None;
+    }
+    let terrain = Terrain(seed);
+    let key = I64Vec2::from_array(region);
+    let origin = key * REGION_SIZE - REGION_OFFSET + (REGION_SIZE - SIDE) / 2;
+
+    // Scan the inner 16×16 patch once for roots, boughs and outcrops.
+    // Overhead canopy is fine if it leaves room for a flier underneath.
+    let mut lowest = [[i64::MAX; SIDE as usize]; SIDE as usize];
+    terrain.decorate(origin, |cell, _, _| {
+        let d = cell.xz() - origin;
+        if d.min_element() >= 0 && d.max_element() < SIDE {
+            let y = &mut lowest[d.y as usize][d.x as usize];
+            *y = (*y).min(cell.y);
+        }
+    });
+
+    // Keep a one-cell margin around each candidate for its body.
+    const WIDTH: i64 = SIDE - 2;
+    for channel in 1201..=1216 {
+        let n = i64::from(terrain.hash(key, channel));
+        let x = 1 + n % WIDTH;
+        let z = 1 + n / WIDTH % WIDTH;
+        let p = origin + i64vec2(x, z);
+        if p.abs().max_element() >= HORIZONTAL_LIMIT {
+            continue;
+        }
+        let point = terrain.point(p);
+        let h = point.elevation;
+        if h < WATER_LEVEL
+            || (z - 1..=z + 1)
+                .any(|j| (x - 1..=x + 1).any(|i| lowest[j as usize][i as usize] <= h + 3))
+        {
+            continue;
+        }
+        // A 3×3 footprint shares a 4×4 lattice of corner heights. The
+        // center must be flat and no neighbor may rise into the creature.
+        if !(-1..=2).all(|dz| {
+            (-1..=2).all(|dx| {
+                let y = terrain.point(p + i64vec2(dx, dz)).elevation;
+                if (0..=1).contains(&dx) && (0..=1).contains(&dz) {
+                    y == h
+                } else {
+                    y <= h
+                }
+            })
+        }) {
+            continue;
+        }
+        let favorite = match point.at(h).biome {
+            Biome::Meadows | Biome::Wetlands | Biome::Coast | Biome::TropicalForest => 0,
+            Biome::Desert | Biome::Savanna | Biome::AutumnForest => 1,
+            Biome::Mountains | Biome::Snowlands | Biome::PineForest => 2,
+        };
+        // Two in three sites favor the local species. The rest keep long
+        // stretches of the same biome varied.
+        let kind = match ((n >> 16) % 6) as u8 {
+            rare @ 0..=2 => rare,
+            _ => favorite,
+        };
+        let feet = i64vec3(p.x, h + 1 + i64::from(kind == 2), p.y);
+        return Some((kind, Position::new(feet, vec3(0.5, 0., 0.5))));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Shape, World, chunk_of, climate};
+    use glam::I64Vec3;
+
+    fn check_site(seed: u32, region: [i64; 2]) -> Biome {
+        let (kind, feet) = wild_home(seed, region).unwrap();
+        assert!(feet.is_valid());
+        let local = feet.block.xz() + REGION_OFFSET - I64Vec2::from_array(region) * REGION_SIZE;
+        assert!(local.min_element() >= 5 && local.max_element() < REGION_SIZE - 5);
+        let site = climate(seed, feet.block.xz());
+        assert_eq!(feet.block.y, site.elevation + 1 + i64::from(kind == 2));
+        let base = feet.block.with_y(site.elevation);
+        let mut world = World::seeded(seed);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                let p = base + i64vec3(x, 0, z);
+                world.load_column(chunk_of(p).xz());
+                for y in 1..=3 {
+                    let cell = world.get(p + I64Vec3::Y * y);
+                    assert!(
+                        !cell.is_solid() && !cell.is_water(),
+                        "{seed} {region:?} {cell:?}"
+                    );
+                }
+            }
+        }
+        assert!(world.solid(base));
+        assert_eq!(world.get(base).shape(), Shape::Cube);
+        site.biome
+    }
+
+    #[test]
+    fn homes_match_generated_ground_and_clear_foliage_in_every_biome() {
+        let mut seen = [false; Biome::ALL.len()];
+        for region in [
+            [-32, -32],
+            [-32, -31],
+            [-32, -26],
+            [-32, -14],
+            [-32, -12],
+            [-32, -11],
+            [-32, -2],
+            [-32, 9],
+            [-27, 9],
+            [-25, 21],
+        ] {
+            seen[check_site(42, region) as usize] = true;
+        }
+        assert!(seen.into_iter().all(|v| v));
+        assert_ne!(wild_home(0, [1, 0]), wild_home(42, [1, 0]));
+    }
+
+    #[test]
+    fn extreme_coordinates_stay_in_their_region_or_have_no_home() {
+        let edge = HORIZONTAL_LIMIT / REGION_SIZE;
+        check_site(0, [-edge, edge]);
+        check_site(u32::MAX, [1 << 56, -(1 << 56)]);
+        for region in [[0, 0], [i64::MAX, 0], [0, i64::MIN], [edge + 1, -edge]] {
+            assert!(wild_home(42, region).is_none());
+        }
+    }
+}

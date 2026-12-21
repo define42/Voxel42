@@ -189,7 +189,17 @@ pub(super) fn combat<'a>(
         for f in m.feet.offset.to_array() {
             out.extend(f.to_le_bytes());
         }
-        out.extend(m.yaw.to_le_bytes());
+        // A small head turn would otherwise resend the entire visible
+        // roster. Snap regular headings to 128 directions. Positions,
+        // attacks and damage still keep their full precision.
+        let yaw = if m.attack > 0. || m.hurt > 0. {
+            m.yaw
+        } else {
+            const TURN: f32 = std::f32::consts::TAU / 128.;
+            let heading = (m.yaw / TURN).round() as i32;
+            heading.rem_euclid(128) as f32 * TURN
+        };
+        out.extend(yaw.to_le_bytes());
         count += 1;
     }
     out[start..start + 2].copy_from_slice(&count.to_le_bytes());
@@ -355,6 +365,20 @@ mod tests {
         assert_eq!(out[20..28], FAR.to_le_bytes());
         assert_eq!(out[36..44], (-FAR).to_le_bytes());
         assert_eq!(out[56..], flier.yaw.to_le_bytes());
+
+        let resting = |yaw| {
+            let mut out = vec![];
+            let m = Monster {
+                attack: 0.,
+                hurt: 0.,
+                yaw,
+                ..flier
+            };
+            combat(&mut out, &viewer, [&m].into_iter());
+            out
+        };
+        assert_eq!(resting(0.01), resting(-0.01));
+        assert_ne!(resting(0.01), resting(0.10));
     }
 
     #[test]

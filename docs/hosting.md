@@ -46,9 +46,9 @@ The browser generates base terrain. On join it receives saved edits in its view 
 
 The server runs [combat](../README.md#fighting-monsters) at 20 Hz. Players in the same area share monsters. Each player sends their pose and aim to strike. The server checks reach, terrain and attack timing, assigns damage and kill credit, and handles respawn. Each action includes the player's death count so the server can discard inputs from a previous life. As with building, the server relies on client-reported movement.
 
-The server sends personal health, kills, deaths and nearby monsters within 32 blocks on each axis. A snapshot costs 12 bytes plus 48 per monster. Changes normally arrive at up to 10 Hz, with hits and damage sent on the next server tick. The server skips identical snapshots. Combat keeps the nine terrain columns around each active player loaded in addition to the edit cache. Players in the same area share these columns, so widely separated players use more memory.
+The server sends personal health, kills, deaths and monsters out to each player's terrain view distance (32–128 blocks horizontally), with two extra blocks for bodies crossing the boundary. A snapshot costs 12 bytes plus 48 per monster. Changes normally arrive at up to 10 Hz, with hits and damage sent on the next server tick. The server skips identical snapshots. For movement and collision it keeps the nine terrain columns around each active player loaded in addition to the edit cache. Players in the same area share these columns, so widely separated players use more memory.
 
-Health and scores reset on reconnect. Monster state stays in memory during play. Combat adds no SQLite tables or rows.
+Player health and scores reset on reconnect. Monster homes come from the map. A kill adds a row to SQLite's `monster_respawns` table with the home region, species and return time in Unix milliseconds. The five-minute timer continues while everyone is away, including server downtime. The server removes expired rows on startup and every 15 seconds. Keep the database on persistent storage to retain timers across deployments.
 
 ## Upgrading a shared world
 

@@ -115,8 +115,14 @@ export async function testBridge(url, restart, extraArgs = []) {
     const [left, right] = pair.map(p => p.records("combat")[0]);
     assert.equal(left.hearts, 10);
     assert.equal(right.hearts, 10);
-    assert.deepEqual([...left.ids].sort(), [...right.ids].sort());
-    assert.deepEqual([...left.ids].map((_, i) => left.poses[i*8 + 4]).sort(), [0, 1, 2]);
+    // Players on different banks can see different distant homes. Both
+    // must see the very same three monsters at the crossing.
+    const crossing = r => [...r.ids].flatMap((id, i) => {
+      const [x, ,z] = r.blocks.subarray(i * 3, i * 3 + 3);
+      return x >= -12n && x < 12n && z >= -8n && z < 16n ? [[r.poses[i * 8 + 4], id]] : [];
+    }).sort();
+    assert.deepEqual(crossing(left), crossing(right));
+    assert.deepEqual(crossing(left).map(([kind]) => kind), [0, 1, 2]);
     await until(async () => await first.page.locator("#population").textContent() === "2 online", "population");
     for (const [i, client] of pair.entries()) {
       const [,y,z] = await client.walk(7);

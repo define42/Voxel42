@@ -1,5 +1,5 @@
-//! Keep one fixed-topology GPU allocation per nearby creature. Pose meshes
-//! at 24 Hz, but translate their origins at the display frame rate.
+//! Keep one fixed-topology GPU allocation per visible creature. Origins
+//! track movement every frame even when we reuse a distant pose.
 use super::{
     Batch, Chunk, Device, HashMap, I64Vec2, Monster, Position, Queue, Vec3, Vertex, chunk_of, mesh,
 };
@@ -8,8 +8,10 @@ struct Creature {
     batch: Batch,
     feet: Position,
     kind: u8,
+    pose: [f32; 4],
     distance: f32,
     pace: f32,
+    moved: bool,
     seen: bool,
 }
 
@@ -19,6 +21,18 @@ pub(super) struct Monsters {
     live: HashMap<u32, Creature>,
     scratch: Vec<Vertex>,
     last_pose: f32,
+    last_far_pose: f32,
+}
+
+// Group updates across the whole roster so a distant wingbeat or turn
+// invalidates the shadow atlas at most once per animation interval.
+fn interval(last: &mut f32, now: f32, hz: f32) -> Option<f32> {
+    let dt = now - *last;
+    if (0. ..1. / hz).contains(&dt) {
+        return None;
+    }
+    *last = now;
+    Some(dt.max(0.))
 }
 
 impl Monsters {
@@ -35,15 +49,17 @@ impl Monsters {
         time: f32,
         columns: &HashMap<I64Vec2, Vec<Chunk>>,
     ) -> bool {
-        let dt = time - self.last_pose;
-        let pose = !(0. ..1. / 24.).contains(&dt);
-        if pose {
-            self.last_pose = time;
-        }
+        let close_tick = interval(&mut self.last_pose, time, 24.);
+        let far_tick = interval(&mut self.last_far_pose, time, 8.);
         let mut changed = false;
         for &m in &self.current {
             let delta = m.feet.relative_to(eye.block) - eye.offset;
-            if m.health == 0 || m.kind > 2 || delta.length_squared() > (radius + 2.).powi(2) {
+            // Terrain and atmospheric fade use horizontal distance. Keep
+            // space for a wing intersecting the edge of the visible area.
+            if m.health == 0
+                || m.kind > 2
+                || delta.with_y(0.).length_squared() > (radius + 2.).powi(2)
+            {
                 continue;
             }
             let key = chunk_of(m.feet.block);
@@ -59,10 +75,21 @@ impl Monsters {
                 let distance = step.with_y(0.).length().min(1.);
                 rig.distance = (rig.distance + distance) % (std::f32::consts::TAU * 10.);
                 rig.pace = rig.pace.max((distance * 24.).min(1.));
-                changed |= step != Vec3::ZERO;
-                if !pose {
+                let close = delta.length_squared() <= 24. * 24.;
+                rig.moved |= step != Vec3::ZERO;
+                if close || far_tick.is_some() {
+                    changed |= std::mem::take(&mut rig.moved);
+                }
+                let Some(dt) = (if close { close_tick } else { far_tick }) else {
+                    continue;
+                };
+                // Skip distant breathing. Preserve wingbeats and capture
+                // the final rest pose after walking, attacking or taking damage.
+                let pose = [m.yaw, m.attack, m.hurt, rig.pace];
+                if !close && m.kind != 2 && rig.pace == 0. && rig.pose == pose {
                     continue;
                 }
+                rig.pose = pose;
                 mesh::monster::build(&mut self.scratch, m, time, rig.distance, rig.pace);
                 rig.pace = (rig.pace - dt * 4.).max(0.);
                 debug_assert_eq!(rig.batch.indices as usize, self.scratch.len() / 4 * 6);
@@ -76,8 +103,10 @@ impl Monsters {
                         batch: Batch::upload(device, &self.scratch),
                         feet: m.feet,
                         kind: m.kind,
+                        pose: [m.yaw, m.attack, m.hurt, 0.],
                         distance: 0.,
                         pace: 0.,
+                        moved: false,
                         seen: true,
                     },
                 );

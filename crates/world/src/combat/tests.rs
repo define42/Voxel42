@@ -20,6 +20,16 @@ fn direction(player: &Fighter, monster: &Monster) -> Vec3 {
         + Vec3::Y * HEIGHT[monster.kind as usize] * 0.55
 }
 
+fn crossing(sim: &Combat) -> impl Iterator<Item = &Monster> {
+    sim.monsters
+        .iter()
+        .filter(|m| encounters::region(m.feet.block) == [0, 0])
+}
+
+fn starter(sim: &Combat, kind: u8) -> Monster {
+    *crossing(sim).find(|m| m.kind == kind).unwrap()
+}
+
 #[test]
 fn starter_trio_is_shared_and_both_spawns_are_safe() {
     for world in [valley(), World::islands()] {
@@ -29,11 +39,11 @@ fn starter_trio_is_shared_and_both_spawns_are_safe() {
             .collect();
         for _ in 0..300 {
             sim.step(&world, &mut players, DT);
-            assert_eq!(sim.monsters.len(), 3);
+            assert_eq!(crossing(&sim).count(), 3);
             assert!(players.iter().all(|p| p.hearts == 10 && p.deaths == 0));
         }
         let eye = Player::new(players[0].feet).eye();
-        for (i, monster) in sim.monsters.iter().enumerate() {
+        for (i, monster) in crossing(&sim).enumerate() {
             assert_eq!(monster.kind as usize, i);
             let dir = direction(&players[0], monster);
             let hit = aim(&world, eye, dir, &sim.monsters, 10.);
@@ -48,6 +58,29 @@ fn starter_trio_is_shared_and_both_spawns_are_safe() {
 }
 
 #[test]
+fn all_nine_ember_isles_homes_are_clear_and_stable() {
+    let world = World::islands();
+    let mut players = [Fighter::new(1, spawn(false).into())];
+    players[0].view = 8;
+    let mut sim = Combat::default();
+    sim.step(&world, &mut players, DT);
+    let sites: Vec<_> = sim.monsters.iter().map(|m| (m.kind, m.feet)).collect();
+    assert_eq!(sites.len(), 9, "{sites:?}");
+    for kind in 0..3 {
+        assert_eq!(sites.iter().filter(|(k, _)| *k == kind).count(), 3);
+    }
+    for _ in 0..40 {
+        sim.step(&world, &mut players, DT);
+    }
+    assert!(
+        sites
+            .iter()
+            .copied()
+            .eq(sim.monsters.iter().map(|m| (m.kind, m.feet)))
+    );
+}
+
+#[test]
 fn shared_strikes_respect_independent_cooldowns_and_only_credit_one_kill() {
     let world = valley();
     let mut players = [
@@ -56,29 +89,43 @@ fn shared_strikes_respect_independent_cooldowns_and_only_credit_one_kill() {
     ];
     let mut sim = Combat::default();
     sim.step(&world, &mut players, DT);
-    let frog = sim.monsters[0];
+    let frog = starter(&sim, 0);
     let dir = direction(&players[0], &frog);
     assert_eq!(sim.strike(&world, &mut players[0], dir), Some(0));
     assert_eq!(sim.strike(&world, &mut players[0], dir), None);
     assert_eq!(sim.strike(&world, &mut players[1], dir), Some(0));
-    assert_eq!(sim.monsters[0].health, 1);
+    assert_eq!(starter(&sim, 0).health, 1);
     for _ in 0..9 {
         sim.step(&world, &mut players, DT);
     }
     assert_eq!(sim.strike(&world, &mut players[1], dir), Some(0));
     assert_eq!(sim.strike(&world, &mut players[0], dir), None);
     assert_eq!(players.map(|p| p.kills), [0, 1]);
-    assert_eq!(sim.monsters.len(), 2);
-    // A round trip through another region must not reset the kill timer.
+    assert_eq!(crossing(&sim).count(), 2);
+    let (home, ready) = sim.take_kill().unwrap();
+    assert_eq!(ready, sim.now_ms + RESPAWN_MS);
+    assert_eq!(
+        home,
+        HomeId {
+            x: 0,
+            z: 0,
+            kind: 0
+        }
+    );
+    let killed_at = sim.now_ms;
+    // Evict the whole area, then come back just before the deadline.
     sim.step(&world, &mut [], DT);
+    assert!(sim.packs.is_empty());
+    sim.set_time_ms(killed_at + 299_999);
     sim.step(&world, &mut players, DT);
-    assert_eq!(sim.monsters.len(), 2);
-    for _ in 0..480 {
-        sim.step(&world, &mut players, DT);
-    }
-    assert_eq!(sim.monsters.len(), 3);
-    assert_ne!(sim.monsters[0].id, frog.id);
-    assert_eq!(sim.monsters[0].health, MAX_HEALTH[0]);
+    assert_eq!(crossing(&sim).count(), 2);
+    sim.set_time_ms(killed_at + 300_000);
+    sim.step(&world, &mut players, DT);
+    assert_eq!(crossing(&sim).count(), 3);
+    let revived = starter(&sim, 0);
+    assert_ne!(revived.id, frog.id);
+    assert_eq!(revived.feet, frog.feet);
+    assert_eq!(revived.health, MAX_HEALTH[0]);
 }
 
 #[test]
@@ -94,11 +141,11 @@ fn a_solo_player_can_hunt_every_species() {
             for _ in 0..9 {
                 sim.step(&world, &mut players, DT);
             }
-            let dir = direction(&players[0], &sim.monsters[i]);
+            let dir = direction(&players[0], &starter(&sim, i as u8));
             assert_eq!(sim.strike(&world, &mut players[0], dir), Some(i as u8));
         }
         assert_eq!(players[0].kills, 1);
-        assert!(sim.monsters.iter().all(|m| m.kind as usize != i));
+        assert!(crossing(&sim).all(|m| m.kind as usize != i));
     }
 }
 
@@ -141,7 +188,7 @@ fn solid_blocks_stop_melee_in_both_directions() {
         sim.step(&world, &mut players, DT);
     }
     assert_eq!(players[0].hearts, HEARTS);
-    let dir = direction(&players[0], &sim.monsters[0]);
+    let dir = direction(&players[0], &starter(&sim, 0));
     assert_eq!(sim.strike(&world, &mut players[0], dir), None);
     for y in 6..8 {
         for z in 7..=8 {
@@ -202,50 +249,158 @@ fn cinderhorn_signals_a_charge_that_can_be_dodged() {
         for _ in 0..45 {
             sim.step(&world, &mut players, DT);
         }
-        let start = sim.monsters[1].feet;
+        let start = starter(&sim, 1).feet;
         players[0].feet = vec3(7.5, 6., 0.5).into();
         for _ in 0..10 {
             sim.step(&world, &mut players, DT);
         }
-        assert_eq!(sim.monsters[1].feet, start);
-        assert!(sim.monsters[1].attack > 0.8);
+        assert_eq!(starter(&sim, 1).feet, start);
+        assert!(starter(&sim, 1).attack > 0.8);
         if dodge {
             players[0].feet = vec3(7.5, 6., -2.5).into();
         }
         for _ in 0..12 {
             sim.step(&world, &mut players, DT);
         }
-        let run = sim.monsters[1].feet.relative_to(start.block) - start.offset;
+        let run = starter(&sim, 1).feet.relative_to(start.block) - start.offset;
         assert!(run.x > 2.8 && run.z.abs() < 0.01);
         assert_eq!(players[0].hearts, if dodge { 10 } else { 8 });
     }
 }
 
 #[test]
-fn exploring_at_distant_coordinates_populates_only_resident_terrain() {
+fn distant_homes_are_visible_before_approach_and_independent_of_entry_direction() {
+    let mut world = World::seeded(42);
+    // Opposite sides of a region, beyond the old 32-block cutoff.
+    let mut west = Fighter::new(1, vec3(-24.5, 6., 0.5).into());
+    let mut east = Fighter::new(2, vec3(63.5, 6., 0.5).into());
+    west.view = 4;
+    east.view = 4;
+    let mut sim = Combat::default();
+    let wild = |sim: &Combat| {
+        *sim.monsters
+            .iter()
+            .find(|m| encounters::region(m.feet.block) == [1, 0])
+            .unwrap()
+    };
+    sim.step(&world, &mut [west], DT);
+    let first = wild(&sim);
+    assert_eq!(world.loaded_columns().count(), 0);
+    assert_eq!(first.feet, vec3(19.5, 6., 0.5).into());
+    sim.step(&world, &mut [east, west], DT);
+    assert_eq!(wild(&sim).id, first.id);
+    assert_eq!(
+        sim.monsters.iter().filter(|m| m.feet == first.feet).count(),
+        1
+    );
+    sim.step(&world, &mut [], DT);
+    sim.step(&world, &mut [east], DT);
+    let mut walker = [east];
+    let id = wild(&sim).id;
+    world.load_column(i64vec2(1, 0));
+    for x in (27..=63).rev() {
+        walker[0].feet.block.x = x;
+        sim.step(&world, &mut walker, DT);
+        let seen = wild(&sim);
+        assert_eq!(
+            (seen.feet, seen.kind, seen.id),
+            (first.feet, first.kind, id)
+        );
+    }
+}
+
+#[test]
+fn a_wild_riftwing_returns_home_instead_of_to_its_death_position() {
+    let mut world = World::seeded(42);
+    world.load_column(i64vec2(1, -2));
+    let mut sim = Combat::default();
+    let mut players = [Fighter::new(1, vec3(28.5, 6., -9.5).into())];
+    let riftwing = |sim: &Combat| {
+        sim.monsters
+            .iter()
+            .find(|m| encounters::region(m.feet.block) == [1, -1])
+            .copied()
+    };
+    sim.step(&world, &mut players, DT);
+    let resident = riftwing(&sim).unwrap();
+    assert_eq!(resident.kind, 2);
+    let home = resident.feet;
+    players[0].feet = Position::new(home.block, home.offset + vec3(0., -1., 4.));
+    players[0].immunity = 0.;
+    for _ in 0..resident.health {
+        for _ in 0..10 {
+            sim.step(&world, &mut players, DT);
+        }
+        let target = riftwing(&sim).unwrap();
+        assert!(target.feet.block.z > home.block.z);
+        let dir = direction(&players[0], &target);
+        assert_eq!(sim.strike(&world, &mut players[0], dir), Some(2));
+    }
+    let (_, ready) = sim.take_kill().unwrap();
+    assert!(riftwing(&sim).is_none());
+    sim.set_time_ms(ready);
+    sim.step(&world, &mut players, DT);
+    let returned = riftwing(&sim).unwrap();
+    assert_eq!(returned.feet, home);
+    assert_eq!(returned.health, resident.health);
+}
+
+#[test]
+fn a_blocked_home_waits_in_place_even_after_eviction() {
+    let mut world = valley();
+    let mut sim = Combat::default();
+    let mut players = [Fighter::new(1, spawn(false).into())];
+    let home = HomeId {
+        x: 0,
+        z: 0,
+        kind: 0,
+    };
+    sim.set_time_ms(1_000);
+    sim.restore_cooldown(home, 250);
+    sim.step(&world, &mut players, DT);
+    let frog = Position::from(vec3(2.35, 6., 7.85));
+    // A block overlapping only the edge of its body also prevents a spawn.
+    let cell = frog.block + I64Vec3::Z;
+    world.set_edit(cell, Block::STONE);
+    world.unload_column(i64vec2(0, 0));
+    sim.set_time_ms(1_250);
+    sim.step(&world, &mut players, DT);
+    assert!(crossing(&sim).all(|m| m.kind != 0));
+    world.load_column(i64vec2(0, 0));
+    world.set_edit(cell, Block::AIR);
+    players[0].feet = frog;
+    sim.step(&world, &mut players, DT);
+    assert!(crossing(&sim).all(|m| m.kind != 0));
+    players[0].feet = spawn(false).into();
+    sim.step(&world, &mut players, DT);
+    assert_eq!(starter(&sim, 0).feet, frog);
+}
+
+#[test]
+fn changing_view_distance_keeps_nearby_homes_stable_at_64_bit_coordinates() {
+    let world = World::seeded(42);
     let origin = i64vec3(1 << 60, 12, -(1 << 60));
-    let mut world = World::default();
     let mut players = [Fighter::new(1, Position::new(origin, vec3(0.5, 0., 0.5)))];
     let mut sim = Combat::default();
     sim.step(&world, &mut players, DT);
-    assert!(sim.monsters.is_empty());
-    assert_eq!(world.loaded_columns().count(), 0);
-    for x in -11..=11 {
-        for z in -11..=11 {
-            world.set(origin + i64vec3(x, -1, z), Block::STONE);
-        }
-    }
-    for _ in 0..100 {
-        sim.step(&world, &mut players, DT);
-    }
-    assert_eq!(sim.monsters.len(), 3);
-    for m in &sim.monsters {
-        let delta = m.feet.relative_to(origin) - players[0].feet.offset;
-        assert!((9.0..11.0).contains(&delta.length()));
-    }
-    assert_eq!(players[0].hearts, HEARTS);
+    let initial = sim.monsters.clone();
+    assert!(!initial.is_empty());
+    players[0].view = 8;
+    sim.step(&world, &mut players, DT);
+    assert!(sim.monsters.len() > initial.len());
+    assert!(initial.iter().all(|a| {
+        sim.monsters
+            .iter()
+            .any(|b| a.id == b.id && a.feet == b.feet)
+    }));
+    players[0].view = 2;
     players[0].feet.block.x += 1024;
     sim.step(&world, &mut players, DT);
-    assert!(sim.monsters.is_empty());
-    assert_eq!(sim.packs.len(), 1);
+    assert!(sim.packs.len() <= 25);
+    assert!(
+        sim.monsters
+            .iter()
+            .all(|m| m.feet.block.x.abs_diff(origin.x) > 900)
+    );
+    assert_eq!(world.loaded_columns().count(), 0);
 }

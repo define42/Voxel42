@@ -72,6 +72,14 @@ For your first fight in single-player, look down and to the right for the green 
 | Cinderhorn | 5 | 2 | When it lowers its horns, sidestep the charge. |
 | Riftwing | 4 | 1 | This purple flier can cross the river. Aim between the wings. |
 
+**Every monster has a home.** You can spot monsters out to your terrain view distance (2–8 chunks, or 32–128 blocks), with fog at the horizon. To find the Riftwing below, start the game locally and open either view on seed 42. Look slightly up toward the north.
+
+| [Across the water, 38 blocks away](http://localhost:8080/?seed=42&distance=4&x=28&z=16) | [The same Riftwing from 12 blocks away](http://localhost:8080/?seed=42&distance=4&x=28&z=-10) |
+| --- | --- |
+| ![A purple Riftwing above the crosshair on the far bank, with a Cinderhorn on the left](docs/riftwing-38-blocks.jpg) | ![The Riftwing hovering over flowers at its home on the far bank](docs/riftwing-12-blocks.jpg) |
+
+The crossing and Ember Isles have hand-picked homes. Elsewhere, the world seed determines up to one home per 24×24 area on clear, dry ground. Mirelings favor meadows and wetlands, Cinderhorns favor savannas and deserts, and Riftwings favor mountains and colder forests. Monsters leave you alone near spawn unless you attack them. Move more than 14 blocks from a monster's home and it breaks off the chase.
+
 Each swing can hit one monster within **3.5 blocks**. Solid walls block attacks in both directions. In [multiplayer](docs/hosting.md#multiplayer-combat), friends fight the same monsters and can't hurt each other. The player who lands the final blow gets credit. The crossed swords beside your hearts show your kill count.
 
 | Trading hits with a Mireling | A Riftwing over the river |
@@ -82,7 +90,7 @@ Each swing can hit one monster within **3.5 blocks**. Solid walls block attacks 
 
 **Players return immediately.** Lose your last heart and you reappear on your bank with **10 hearts** and **four seconds of protection**. If someone built over your starting spot, the game looks for a clear spot nearby. Your kill count survives death. Pressing **R** returns you to spawn without healing.
 
-**Monsters can return after 24 seconds.** Each defeated monster has its own timer. When the timer ends, the monster returns at full health if a player is in the area and there’s room to spawn. In multiplayer, everyone shares the same timer for that monster. Monsters leave you alone near spawn unless you attack them.
+**Monsters return to their own homes after five real minutes** with full health. The timer keeps running when you leave the area. A player standing there, a new wall or a missing floor can delay the return until the same spot is clear again. Solo saves remember the timer across reloads. In multiplayer everyone shares the timer, which survives restarts when the server keeps its SQLite database.
 
 | The player respawns with ten hearts | The Mireling respawns at full health |
 | --- | --- |

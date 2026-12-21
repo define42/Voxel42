@@ -1,24 +1,83 @@
 use super::*;
-use crate::{chunk_of, in_bounds, noise, spawn};
-use glam::{I64Vec3, Vec3Swizzles, i64vec3};
+use crate::{
+    SIDE, chunk_of, in_bounds, noise, spawn,
+    terrain::habitat::{REGION_OFFSET, REGION_SIZE, wild_home},
+};
+use glam::{I64Vec2, I64Vec3, Vec3Swizzles, i64vec3};
 
-// One encounter belongs to a region, regardless of how many players share
-// it. Align the initial region with both riverbanks.
 pub(super) type Region = [i64; 2];
 
-fn region(p: I64Vec3) -> Region {
-    [(p.x + 12).div_euclid(24), (p.z + 8).div_euclid(24)]
+pub(super) fn region(p: I64Vec3) -> Region {
+    (p.xz() + REGION_OFFSET)
+        .div_euclid(I64Vec2::splat(REGION_SIZE))
+        .to_array()
 }
 
 pub(super) struct Pack {
-    origin: I64Vec3,
-    pub slots: [Slot; 3],
+    pub slots: Vec<Slot>,
+    visible: bool,
 }
 
-#[derive(Default)]
 pub(super) struct Slot {
+    pub id: HomeId,
+    home: Position,
     pub live: Option<Actor>,
-    pub delay: f32,
+}
+
+impl Pack {
+    fn new(world: &World, key: Region) -> Self {
+        let [x, z] = key;
+        let mut slots = Vec::new();
+        let mut add = |kind, home| {
+            slots.push(Slot {
+                id: HomeId { x, z, kind },
+                home,
+                live: None,
+            })
+        };
+        if key == [0, 0] {
+            // Fixed landmarks at the two original crossings.
+            let sites = if world.seed().is_some() {
+                [
+                    vec3(2.35, 6., 7.85),
+                    vec3(2.5, 6., 0.5),
+                    vec3(-2.5, 7.15, 5.5),
+                ]
+            } else {
+                [
+                    vec3(2.35, 6., 7.85),
+                    vec3(-1.5, 6., 5.5),
+                    vec3(4.5, 7.15, 2.5),
+                ]
+            };
+            for (kind, site) in sites.into_iter().enumerate() {
+                add(kind as u8, site.into());
+            }
+        } else if let Some(seed) = world.seed() {
+            if let Some((kind, home)) = wild_home(seed, key) {
+                add(kind, home);
+            }
+        } else {
+            // Ember Isles' authored outcrops have no procedural climate.
+            for (kind, p) in [
+                (0, vec3(-25.5, 7., -11.5)),
+                (1, vec3(14.5, 4., -9.5)),
+                (2, vec3(-8.5, 8., -24.5)),
+                (0, vec3(-8.5, 1., 43.5)),
+                (1, vec3(28.5, 9., 33.5)),
+                (2, vec3(43.5, -4., 9.5)),
+            ] {
+                let home = Position::from(p);
+                if region(home.block) == key {
+                    add(kind, home);
+                }
+            }
+        }
+        Self {
+            slots,
+            visible: true,
+        }
+    }
 }
 
 pub(super) struct Actor {
@@ -30,66 +89,89 @@ pub(super) struct Actor {
 }
 
 impl Combat {
-    /// Advance once per simulation tick. The caller handles the actual
-    /// return to spawn when a fighter's cumulative death counter increases.
+    // Keep home sites out to the terrain horizon. Recompute the union only
+    // when a player crosses a region boundary or changes viewing distance.
+    fn stream(&mut self, world: &World, views: BTreeMap<Region, u8>) {
+        if self.views == views {
+            return;
+        }
+        for (&[x, z], &view) in &views {
+            let reach = i64::from(view.clamp(2, 8)) * SIDE + 2;
+            let radius = (reach + REGION_SIZE - 1) / REGION_SIZE;
+            for a in x - radius..=x + radius {
+                for b in z - radius..=z + radius {
+                    let key = [a, b];
+                    self.packs
+                        .entry(key)
+                        .or_insert_with(|| Pack::new(world, key))
+                        .visible = true;
+                }
+            }
+        }
+        self.packs
+            .retain(|_, pack| std::mem::take(&mut pack.visible));
+        self.views = views;
+    }
+
+    /// Keep a cheap pose for visible distant residents. Only nearby players
+    /// need collision, line of sight or moving AI. The server never needs to
+    /// generate the full terrain of a distant home.
     pub fn step(&mut self, world: &World, players: &mut [Fighter], dt: f32) {
         let dt = dt.clamp(0., 0.1);
+        if !self.external_clock {
+            self.now_ms = self.now_ms.saturating_add((dt * 1000.).round() as u64);
+        }
+        self.cooldowns.retain(|_, until| *until > self.now_ms);
+        // Distribute players to the nine regions that could interact with
+        // them, rather than scanning the horizon for every player.
         let mut nearby = BTreeMap::<Region, Vec<usize>>::new();
+        let mut views = BTreeMap::<Region, u8>::new();
         for (i, player) in players.iter_mut().enumerate() {
             player.swing = (player.swing - dt).max(0.);
             player.immunity = (player.immunity - dt).max(0.);
             player.provoked = (player.provoked - dt).max(0.);
-            nearby.entry(region(player.feet.block)).or_default().push(i);
-        }
-        for (&key, group) in &nearby {
-            self.packs.entry(key).or_insert_with(|| {
-                let first = group
-                    .iter()
-                    .map(|&i| players[i])
-                    .min_by_key(|p| p.id)
-                    .unwrap();
-                Pack {
-                    origin: first.feet.block,
-                    slots: Default::default(),
-                }
-            });
-        }
-        self.monsters.clear();
-        let mut observers = Vec::new();
-        self.packs.retain(|&[x, z], pack| {
-            observers.clear();
+            let key = region(player.feet.block);
+            let [x, z] = key;
             for a in x - 1..=x + 1 {
                 for b in z - 1..=z + 1 {
-                    if let Some(group) = nearby.get(&[a, b]) {
-                        observers.extend_from_slice(group);
-                    }
+                    nearby.entry([a, b]).or_default().push(i);
                 }
             }
-            let active = nearby.contains_key(&[x, z]);
-            for (kind, slot) in pack.slots.iter_mut().enumerate() {
-                slot.delay = (slot.delay - dt).max(0.);
-                if slot.live.is_none() && slot.delay == 0. && active {
-                    let Some(feet) = start(world, [x, z], pack.origin, kind) else {
-                        slot.delay = 1.;
+            let view = views.entry(key).or_default();
+            *view = (*view).max(player.view);
+        }
+        self.stream(world, views);
+        self.monsters.clear();
+        for (key, pack) in &mut self.packs {
+            let observers = nearby.get(key).map_or(&[][..], Vec::as_slice);
+            for slot in &mut pack.slots {
+                if slot.live.is_none() {
+                    if self.cooldowns.contains_key(&slot.id)
+                        || !can_spawn(world, slot, players, observers)
+                    {
                         continue;
-                    };
-                    self.serial = self.serial.wrapping_add(1);
-                    slot.live = Some(Actor::new(self.serial, kind, feet));
-                }
-                if let Some(actor) = &mut slot.live
-                    && !observers.is_empty()
-                    && resident(world, actor.body.feet.block)
-                {
-                    if actor.tick(world, players, &observers, dt) {
-                        self.monsters.push(actor.body);
-                    } else {
-                        slot.live = None;
-                        slot.delay = 5.;
                     }
+                    self.serial = self.serial.wrapping_add(1);
+                    // Publish the exact home first, even if a player is
+                    // already close enough for a chase on the next tick.
+                    let actor = Actor::new(self.serial, slot.id.kind as usize, slot.home);
+                    self.monsters.push(actor.body);
+                    slot.live = Some(actor);
+                    continue;
                 }
+                let actor = slot.live.as_mut().unwrap();
+                if !observers.is_empty()
+                    && resident(world, actor.body.feet.block)
+                    && !actor.tick(world, players, observers, dt)
+                {
+                    self.cooldowns
+                        .insert(slot.id, self.now_ms.saturating_add(RESPAWN_MS));
+                    slot.live = None;
+                    continue;
+                }
+                self.monsters.push(actor.body);
             }
-            !observers.is_empty() || pack.slots.iter().any(|slot| slot.delay > 0.)
-        });
+        }
     }
 }
 
@@ -97,56 +179,33 @@ fn resident(world: &World, p: I64Vec3) -> bool {
     in_bounds(p) && world.is_loaded(chunk_of(p).xz())
 }
 
-// Place the starter trio beside the crossing. Out in the wild, choose
-// sites in a ring outside detection range, varying the angle with the seed.
-fn start(world: &World, region: Region, origin: I64Vec3, kind: usize) -> Option<Position> {
-    if region == [0, 0] {
-        let sites = if world.seed().is_some() {
-            [
-                vec3(2.35, 6., 7.85),
-                vec3(2.5, 6., 0.5),
-                vec3(-2.5, 7.15, 5.5),
-            ]
+// Sites are immutable. If a builder blocks the spawn or removes the floor,
+// try the very same site later. Saved edits are available after eviction.
+fn can_spawn(world: &World, slot: &Slot, players: &[Fighter], observers: &[usize]) -> bool {
+    let p = slot.home.block;
+    let kind = slot.id.kind as usize;
+    if observers.iter().any(|&i| {
+        let d = players[i].feet.relative_to(p) - slot.home.offset;
+        d.xz().abs().max_element() < RADIUS[kind] + 0.3 && d.y < HEIGHT[kind] && d.y > -1.8
+    }) {
+        return false;
+    }
+    if world.seed().is_none() && !resident(world, p) {
+        return false;
+    }
+    let block = |point| {
+        if resident(world, point) {
+            Some(world.get(point))
         } else {
-            [
-                vec3(2.35, 6., 7.85),
-                vec3(-1.5, 6., 5.5),
-                vec3(4.5, 7.15, 2.5),
-            ]
-        };
-        let spot: Position = sites[kind].into();
-        if resident(world, spot.block)
-            && !world.solid(spot.block)
-            && !world.solid(spot.block + I64Vec3::Y)
-        {
-            return Some(spot);
+            world.edited(point)
         }
+    };
+    if slot.id.kind != 2 && block(p - I64Vec3::Y).is_some_and(|b| !b.is_solid()) {
+        return false;
     }
-    let roll = noise(origin.with_y(i64::from(world.seed().unwrap_or_default())));
-    for attempt in 0..8 {
-        let angle = ((roll % 360) as f32).to_radians()
-            + kind as f32 * std::f32::consts::TAU / 3.
-            + (attempt as f32 - 3.5) * 0.21;
-        let (s, c) = angle.sin_cos();
-        let x = origin.x + (s * 10.).round() as i64;
-        let z = origin.z + (c * 10.).round() as i64;
-        if !resident(world, i64vec3(x, 0, z)) {
-            continue;
-        }
-        let Some(y) = world.surface_y(x, z) else {
-            continue;
-        };
-        let feet = i64vec3(x, y + 1, z);
-        if feet.y.abs_diff(origin.y) > 5 || world.get(feet).is_water() {
-            continue;
-        }
-        let offset = vec3(0.5, if kind == 2 { 1. } else { 0. }, 0.5);
-        let site = Position::new(feet, offset);
-        if site.is_valid() {
-            return Some(site);
-        }
-    }
-    None
+    clear_body(slot.home, kind, |cell| {
+        !block(cell).is_some_and(|b| b.is_solid() || b.is_water())
+    })
 }
 
 fn sanctuary(feet: Position) -> bool {
@@ -163,7 +222,7 @@ impl Actor {
                 id,
                 kind: kind as u8,
                 feet,
-                yaw: 0.,
+                yaw: (noise(feet.block) % 360) as f32 * std::f32::consts::PI / 180.,
                 health: MAX_HEALTH[kind],
                 hurt: 0.,
                 attack: 0.,
@@ -202,7 +261,11 @@ impl Actor {
             }
             let range = [5., 6., 7.][kind];
             let angry = player.provoked > 0. && player.opponent == self.body.id;
+            // Break pursuit before a monster can be dragged away from
+            // its home indefinitely and disappear in front of the player.
+            let from_home = player.feet.relative_to(self.home.block) - self.home.offset;
             if dist >= best
+                || from_home.length_squared() > 14. * 14.
                 || dist > range * range
                 || player.immunity > 1.
                 || (!angry && sanctuary(player.feet))
@@ -270,7 +333,10 @@ impl Actor {
         if self.body.kind == 2 {
             let motion = direction.clamp_length_max(2.65 * dt);
             let next = Position::new(feet.block, feet.offset + motion);
-            if next != feet && resident(world, next.block) && clear_flight(world, next) {
+            if next != feet
+                && resident(world, next.block)
+                && clear_body(next, 2, |p| !world.solid(p))
+            {
                 return next;
             }
             return feet;
@@ -290,11 +356,10 @@ impl Actor {
 }
 
 // Check the central body against walls and ceilings, leaving wings free.
-fn clear_flight(world: &World, feet: Position) -> bool {
-    let r = RADIUS[2];
+fn clear_body(feet: Position, kind: usize, clear: impl Fn(I64Vec3) -> bool) -> bool {
+    let r = RADIUS[kind];
     let lo = (feet.offset - vec3(r, 0., r)).floor().as_i64vec3();
-    let hi = (feet.offset + vec3(r, HEIGHT[2], r)).ceil().as_i64vec3();
-    (lo.x..hi.x).all(|x| {
-        (lo.z..hi.z).all(|z| (lo.y..hi.y).all(|y| !world.solid(feet.block + i64vec3(x, y, z))))
-    })
+    let hi = (feet.offset + vec3(r, HEIGHT[kind], r)).ceil().as_i64vec3();
+    (lo.x..hi.x)
+        .all(|x| (lo.z..hi.z).all(|z| (lo.y..hi.y).all(|y| clear(feet.block + i64vec3(x, y, z)))))
 }

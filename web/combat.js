@@ -3,7 +3,7 @@
 const names = ["Mireling", "Cinderhorn", "Riftwing"];
 const el = id => document.getElementById(id);
 
-export function combatHud(game, sound, notify) {
+export function combatHud(game, sound, notify, saveRespawn) {
   const meter = el("hearts");
   const hearts = meter.children;
   while (hearts.length < 10) meter.append(hearts[0].cloneNode(true));
@@ -38,7 +38,11 @@ export function combatHud(game, sound, notify) {
       }
       if (room) return room.attack(radius);
       const kind = game.strike();
-      if (kind !== undefined) hit(kind);
+      if (kind !== undefined) {
+        hit(kind);
+        const record = game.take_respawn();
+        if (record) saveRespawn(record);
+      }
     },
     update(resetInput) {
       const [hp, count, falls, species, lifeLeft, maximum, near] = game.combat_info();

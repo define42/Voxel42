@@ -1,10 +1,10 @@
 //! Per-connection views. All view changes, edits and flushes run in room order.
 //! A movement may supersede an older movement, never an edit or a snapshot.
 use super::{Edit, Peer, wire};
-use glam::{I64Vec2, I64Vec3};
+use glam::{I64Vec2, I64Vec3, Vec3Swizzles};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc;
-use voxel42_world::{SIDE, World, combat::Monster};
+use voxel42_world::{SIDE, World, combat::Monster, player::Player};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct View {
@@ -265,10 +265,10 @@ impl Interest {
     }
 
     pub fn combat(&mut self, peers: &HashMap<u32, Peer>, monsters: &[Monster]) {
-        // The smallest view is two columns. Index the creatures once per
-        // broadcast so remote settlements don't scan each other's monsters.
+        // Index once per broadcast. Visitors with a longer view can see the
+        // same creature before they are close enough for it to pursue them.
         let mut areas: HashMap<_, Vec<_>> = HashMap::new();
-        let area = |p: I64Vec3| column(p).div_euclid(I64Vec2::splat(2));
+        let area = |p: I64Vec3| column(p).div_euclid(I64Vec2::splat(4));
         for monster in monsters {
             areas
                 .entry(area(monster.feet.block))
@@ -281,12 +281,23 @@ impl Interest {
             if viewer.revision == 0 {
                 continue;
             }
-            let center = viewer.fighter.feet.block;
-            let nearby = square(area(center), 1)
+            // Match the renderer's two-block allowance for bodies extending
+            // across the view boundary. Only subtract nearby integer cells.
+            let eye = Player::new(viewer.fighter.feet).eye();
+            let reach = viewer.view.radius * SIDE + 2;
+            let height = (viewer.view.radius + 1) * SIDE;
+            let lo = area(eye.block - I64Vec3::splat(reach));
+            let hi = area(eye.block + I64Vec3::splat(reach));
+            let nearby = (lo.x..=hi.x)
+                .flat_map(move |x| (lo.y..=hi.y).map(move |z| I64Vec2::new(x, z)))
                 .filter_map(|cell| areas.get(&cell))
                 .flatten()
                 .copied()
-                .filter(|m| (m.feet.block - center).abs().max_element() <= SIDE * 2);
+                .filter(|m| {
+                    let delta = m.feet.relative_to(eye.block) - eye.offset;
+                    delta.y.abs() <= height as f32
+                        && delta.xz().length_squared() <= (reach * reach) as f32
+                });
             state.clear();
             wire::combat(&mut state, &viewer.fighter, nearby);
             if state != observer.last_combat {

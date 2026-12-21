@@ -1,13 +1,15 @@
 //! Solo runs the same 20 Hz simulation as a room. Remote clients only
 //! present snapshots, so an interpolated pose never awards damage or kills.
 use super::{Game, I64Vec3, Position, vec3, wasm_bindgen};
-use voxel42_world::combat::{self, Combat, Fighter, MAX_HEALTH, Monster};
+use voxel42_world::combat::{self, Combat, Fighter, HomeId, MAX_HEALTH, Monster};
+use web_sys::js_sys::Date;
 
 pub(super) struct Battle {
     simulation: Combat,
     fighter: Fighter,
     online: bool,
     elapsed: f32,
+    killed: Option<(HomeId, u64)>,
 }
 
 impl Game {
@@ -19,8 +21,11 @@ impl Game {
         if !battle.online {
             let fighter = &mut battle.fighter;
             fighter.feet = self.player.feet;
+            fighter.view = self.radius as u8;
             let deaths = fighter.deaths;
-            // Do not simulate time spent in a background tab.
+            // Deadlines continue while away, but we don't play back attacks
+            // that could have happened while the tab was in the background.
+            battle.simulation.set_time_ms(Date::now() as u64);
             battle.elapsed += seconds.clamp(0., 0.25);
             while battle.elapsed >= 0.05 {
                 battle.elapsed -= 0.05;
@@ -61,7 +66,29 @@ impl Game {
             fighter: Fighter::new(1, self.player.feet),
             online,
             elapsed: 0.,
+            killed: None,
         });
+    }
+
+    /// Saved deadlines use exact region coordinates, scoped to this world.
+    pub fn restore_respawns(&mut self, records: &[i64]) {
+        let Some(battle) = self.battle.as_mut().filter(|b| !b.online) else {
+            return;
+        };
+        let now = Date::now() as u64;
+        battle.simulation.set_time_ms(now);
+        for &[x, z, kind, ready] in records.as_chunks::<4>().0 {
+            if let (Ok(kind), Ok(ready)) = (u8::try_from(kind), u64::try_from(ready)) {
+                battle
+                    .simulation
+                    .restore_cooldown(HomeId { x, z, kind }, ready.saturating_sub(now));
+            }
+        }
+    }
+
+    pub fn take_respawn(&mut self) -> Option<Vec<i64>> {
+        let (home, ready) = self.battle.as_mut()?.killed.take()?;
+        Some(vec![home.x, home.z, i64::from(home.kind), ready as i64])
     }
 
     /// The room supplies the full nearby set. Keep block addresses out of
@@ -123,9 +150,12 @@ impl Game {
             return None;
         }
         battle.fighter.feet = self.player.feet;
-        battle
+        battle.simulation.set_time_ms(Date::now() as u64);
+        let kind = battle
             .simulation
-            .strike(&self.world, &mut battle.fighter, dir)
+            .strike(&self.world, &mut battle.fighter, dir)?;
+        battle.killed = battle.simulation.take_kill();
+        Some(kind)
     }
 
     /// Personal stats followed by the target's species, health, maximum

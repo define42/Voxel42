@@ -71,9 +71,9 @@ make standalone
 node tools/combat.mjs "file://$PWD/dist/Voxel42.html" --touch
 ```
 
-The [test](../tools/combat.mjs) aims at the Mireling, checks the first hit and holds X to finish the fight. It then walks toward the Riftwing, takes damage, and waits for automatic respawn. It checks the spawn coordinates, all ten hearts and the retained kill. The two-browser run verifies that both players see the monster disappear and only the attacker earns the kill. The offline run disables networking and tests the touch Attack button.
+The [test](../tools/combat.mjs) aims at the Mireling, checks the first hit and holds X to finish the fight. It then walks toward the Riftwing, takes damage and waits for automatic player respawn. It checks the spawn coordinates, all ten hearts and the retained kill. Solo tests reload the save and advance the browser clock to verify the Mireling returns at full health after five minutes. The two-browser run checks visibility beyond 32 blocks, removal for both players and credit for the attacker. The offline run disables networking and tests the touch Attack button.
 
-The [Rust tests](../crates/world/src/combat/tests.rs) exercise every monster, shared kills, cooldowns, charges, walls, spawn protection and distant coordinates. The server tests cover respawn subscriptions and delayed actions from a previous life.
+The [Rust tests](../crates/world/src/combat/tests.rs) check the same home from opposite directions, a blocked home, the last millisecond before respawn, all nine Ember Isles sites and distant coordinates. [Habitat tests](../crates/world/src/terrain/habitat.rs) check generated sites in every biome. The [server tests](../crates/server/src/room/tests.rs) cover SQLite restarts, view distance and delayed actions from a previous life.
 
 ## Coordinate and browser save tests
 

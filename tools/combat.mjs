@@ -15,7 +15,7 @@ if (webgpu) args.push("--enable-unsafe-webgpu", "--use-angle=vulkan",
 const browser = await chromium.launch({ args });
 const errors = [];
 const url = new URL(origin);
-url.search = "?seed=42&distance=2" + (online ? "&multiplayer" : "") + (webgpu ? "" : "&backend=webgl");
+url.search = "?seed=42&distance=" + (online ? "4&multiplayer" : "2") + (webgpu ? "" : "&backend=webgl");
 
 async function enter(mobile) {
   const page = await browser.newPage({
@@ -91,10 +91,13 @@ try {
   assert.match(await page.textContent("#message"), /Mireling defeated/);
   if (online) {
     const first = updates[0];
-    assert.deepEqual(Array.from(first.poses.filter((_, i) => i % 8 === 4)).sort(), [0, 1, 2]);
+    // The local view includes distant homes as well as the starter trio.
+    const frog = first.ids.find((_, i) => first.blocks[i * 3] === 2n && first.blocks[i * 3 + 2] === 7n);
+    assert.ok(frog);
+    assert.ok(first.ids.some((_, i) => Math.abs(Number(first.blocks[3*i])) > 32));
     for (const records of [updates, witness.updates]) {
-      assert.ok(records.some(r => r.ids.length === 3));
-      assert.ok(records.some(r => r.ids.length === 2));
+      assert.ok(records[0].ids.includes(frog));
+      assert.ok(!records.at(-1).ids.includes(frog));
     }
     assert.equal(witness.updates.at(-1).kills, 0);
   } else if (url.protocol !== "file:") {
@@ -126,6 +129,25 @@ try {
   if (online) {
     assert.equal(updates.at(-1).deaths, 1);
     assert.ok(witness.updates.every(r => r.hearts === 10 && r.deaths === 0));
+  } else {
+    // Reload on the same origin. A five-minute deadline must outlive
+    // the old WASM instance, including when started from a local file.
+    await page.reload();
+    await page.waitForSelector("#hud");
+    await tick();
+    await page.mouse.move(70, 165);
+    await page.mouse.down();
+    await page.mouse.move(273, 235);
+    await page.mouse.up();
+    await tick();
+    assert.equal(await page.locator("#enemy").isVisible(), false);
+    await tick(270_000);
+    assert.equal(await page.locator("#enemy").isVisible(), false);
+    await tick(30_000);
+    assert.equal(await page.locator("#enemy").isVisible(), true);
+    assert.equal(await page.textContent("#enemy strong"), "Mireling");
+    assert.equal(await page.textContent("#enemy span"), "3 / 3");
+    assert.equal(await page.textContent("#kills"), "0");
   }
   assert.deepEqual(errors, []);
   console.log("Passed combat, kill credit, damage and automatic respawn");

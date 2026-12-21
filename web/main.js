@@ -104,7 +104,8 @@ async function boot() {
     notify("Location unavailable · Back at spawn");
   }
   game.enable_combat(multiplayer);
-  const combat = combatHud(game, sound, notify);
+  if (save) game.restore_respawns(save.respawns);
+  const combat = combatHud(game, sound, notify, record => save?.putRespawn(record).catch(noSave));
   let disconnected = false;
   function edited(value) {
     sound.play((value & 65535) === 106 || (value === 0 && bar.water) ? "splash" : value === 0 ? "break" : "place");
