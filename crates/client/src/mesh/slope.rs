@@ -98,28 +98,32 @@ impl Side {
             }
             return;
         };
-        let [a, b, c, d] = quad;
+        let [a, b, _, d] = quad;
         let origin = Vec3::from_array(a.position);
         let u = Vec3::from_array(b.position) - origin;
+        let visibility = quad.map(Vertex::visibility);
         let vertex = |s: Span, y: f32| {
             let mut v = a;
             let position = origin + u * s.x + Vec3::Y * y;
             v.position = position.to_array();
             // The UV mapping may be turned or flipped by the block rotation.
-            for i in 0..2 {
-                let base = f32::from(a.material[i]);
-                let du = f32::from(b.material[i]) - base;
-                let dv = f32::from(d.material[i]) - base;
-                v.material[i] = (base + du * s.x + dv * y).round() as i8;
+            for (i, uv) in v.material[..2].iter_mut().enumerate() {
+                let base = f32::from(a.uv()[i]);
+                let du = f32::from(b.uv()[i]) - base;
+                let dv = f32::from(d.uv()[i]) - base;
+                *uv = (base + du * s.x + dv * y).round() as i8;
             }
             if grass {
                 v.material[1] = ((s.turf - y).abs() * f32::from(UV_SCALE)).round() as i8;
             }
+            // Repack only after interpolating visibility independently of UV.
+            let interpolate = |[a, b, c, d]: [u8; 4]| {
+                let lerp = |v, w| f32::from(v) * (1. - s.x) + f32::from(w) * s.x;
+                (lerp(a, b) * (1. - y) + lerp(d, c) * y).round() as u8
+            };
+            v.set_visibility([0, 1].map(|i| interpolate(visibility.map(|levels| levels[i]))));
             for i in 0..3 {
-                let lerp = |v: Vertex, w: Vertex| {
-                    f32::from(v.light[i]) * (1. - s.x) + f32::from(w.light[i]) * s.x
-                };
-                v.light[i] = (lerp(a, b) * (1. - y) + lerp(d, c) * y).round() as u8;
+                v.light[i] = interpolate(quad.map(|corner| corner.light[i]));
             }
             // Owner bits are the corners shared by both horizontal endpoints,
             // plus the axis at its high end for an original left/right vertex.
@@ -225,7 +229,7 @@ mod tests {
                 let p = Vec3::from_array(v.position);
                 let high = [1, 2, 4].map(|mask| f32::from(v.light[3] & mask != 0));
                 assert_eq!(p.floor() - Vec3::from_array(high), local);
-                assert!(v.material[..2].iter().all(|n| (0..=UV_SCALE).contains(n)));
+                assert!(v.uv().iter().all(|n| (0..=UV_SCALE).contains(n)));
                 p - local
             });
             [[a, b, c], [a, c, d]]
@@ -367,6 +371,35 @@ mod tests {
     }
 
     #[test]
+    fn clipped_intersections_interpolate_each_visibility_channel_separately_from_uv() {
+        let upright = Block::GRASS.with_shape(Shape::Ramp).unwrap();
+        let id = Block::AMBER.with_shape(Shape::LowRamp).unwrap().id();
+        let hanging = Block::new(id, 0, 2).unwrap();
+        let quad = [(0, 0), (1, 0), (1, 1), (0, 1)].map(|(x, y)| {
+            let p = Vec3::new(f32::from(x), f32::from(y), 0.);
+            let mut v = Vertex::new(p, [x, 1 - y, 1, 0], Vec3::ONE);
+            v.set_visibility([15 * x as u8, 15 * y as u8]);
+            v
+        });
+        for grass in [false, true] {
+            let mut vertices = Vec::new();
+            Side::between(upright, hanging, IVec3::X).emit(&mut vertices, quad, grass);
+            assert_eq!(vertices.len(), 8);
+            for v in vertices {
+                let [x, y, _] = v.position;
+                assert_eq!(v.visibility(), [x, y].map(|n| (n * 15.).round() as u8));
+                assert_eq!(v.uv()[0], (x * 12.).round() as i8);
+                let top = if grass {
+                    upright.surface_height(1., 1. - x)
+                } else {
+                    1.
+                };
+                assert_eq!(v.uv()[1], ((top - y) * 12.).round() as i8);
+            }
+        }
+    }
+
+    #[test]
     fn a_crossing_can_expose_two_quads_without_highlighting_an_interior_edge() {
         let mut world = World::default();
         let p = i64vec3(SIDE - 1, 2, 3);
@@ -389,7 +422,7 @@ mod tests {
             assert!((v.position[2] - 10. / 3.).abs() < 1e-5);
             // No left or right outline at the shared cut.
             assert_eq!(v.light[3] >> 6, 0);
-            assert_eq!(v.material[0], 8);
+            assert_eq!(v.uv()[0], 8);
         }
     }
 

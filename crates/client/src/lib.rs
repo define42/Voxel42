@@ -4,6 +4,8 @@ mod game;
 mod lighting;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod mesh;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod pbr;
 #[cfg(target_arch = "wasm32")]
 mod renderer;
 #[cfg(any(test, target_arch = "wasm32"))]

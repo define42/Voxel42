@@ -97,6 +97,23 @@ The [client lighting code](../crates/client/src/lighting.rs) computes a skyline 
 
 The Rust tests check channel arithmetic, blocked diagonals, opposite sides of chunk seams, distant roofs, light removal, overlapping sources, and the full height range.
 
+## Material rendering
+
+Run these checks against `make run` with the same Playwright installation.
+
+```sh
+node tools/pbr.mjs http://localhost:8080
+node tools/pbr.mjs http://localhost:8080 --webgpu
+```
+
+The test builds a [sunlit terrace](pbr.png) and observes the same tile from two directions at equal distance and elevation. One camera looks into the sun's reflection. The other looks across the path. Switching between slate, grass and sun crystal isolates the material response from the warm horizon haze. The test requires slate to brighten more than grass and the crystal to retain a highlight. Captures go to `dist/pbr-art/`.
+
+In a Chromium software rendering run, the mean of the three color channels on the slate patch increased by 50 on a 0–255 scale on both backends. Grass increased by 15. With the previous shader, slate increased by 4 and grass by 8–9.
+
+The [shader](../crates/client/src/voxel.wgsl) reconstructs each triangle's normal from camera-relative position derivatives. Gradients in the same coordinates as the pigment perturb that normal and fade as the projected detail gets smaller. This keeps rotated grain and clipped faces aligned. The shader combines the existing diffuse light with GGX highlights, Smith visibility, Schlick Fresnel and a sky approximation in linear color space. Sky and direct sun visibility occupy the upper four bits of the two existing UV bytes. No additional terrain passes or vertex bytes are required.
+
+The [registry](../crates/client/src/pbr.rs) uploads two four-component vectors per atlas row (992 bytes total). An additional 48×176 RGBA8 texture stores height gradients and roughness offsets for tiled materials (33 KiB). Both are generated locally. Rust tests check the shader's table layout, block and plant lookups, clipped UVs, visibility, emission and texture data.
+
 ## Rendering benchmark
 
 Run `make run`, then use a second terminal.
@@ -105,13 +122,15 @@ Run `make run`, then use a second terminal.
 node tools/benchmark.mjs http://localhost:8080
 ```
 
-The benchmark uses a stationary camera at the seed 42 spawn with terrain generator 4. For each radius it waits until the mesh queue is empty, skips six warmup frames and samples 40 animation frame intervals. The table shows a run with dynamic lighting, connected materials and 3D vegetation on headless Chromium 161 with WebGL 2 and ANGLE SwiftShader at 800×450 and device pixel ratio 1. This measures browser frame intervals on a software renderer. Results on physical GPUs will differ.
+The benchmark uses a stationary camera at the seed 42 spawn with terrain generator 4. For each radius it waits until the mesh queue is empty, skips six warmup frames and samples 40 animation frame intervals. The table shows a run with physically based shading, dynamic lighting, connected materials and 3D vegetation on headless Chromium 161 with WebGL 2 and ANGLE SwiftShader at 800×450 and device pixel ratio 1. This measures browser frame intervals on a software renderer. Results on physical GPUs will differ.
 
 | Radius in chunks | Median frame | 95th percentile | Visible / resident meshes | Submitted triangles |
 | --- | ---: | ---: | ---: | ---: |
-| 2 | 50.0 ms | 50.0 ms | 12 / 40 | 20,912 |
-| 4 | 66.7 ms | 83.3 ms | 42 / 136 | 51,184 |
-| 8 | 133.3 ms | 150.0 ms | 140 / 510 | 159,800 |
+| 2 | 66.6 ms | 66.7 ms | 12 / 40 | 20,912 |
+| 4 | 83.4 ms | 100.0 ms | 42 / 136 | 51,184 |
+| 8 | 166.6 ms | 183.4 ms | 140 / 510 | 159,800 |
+
+At radius 4, the previous 7.1 reference run measured 66.7 ms median. With 7.2 shading, the median was 116.6 ms before back-face culling and 83.4 ms with it enabled. The rasterizer skips back faces on solid terrain and explorers. Both sides of plant leaves and cutouts remain visible.
 
 The renderer combines four packed vertices per face with one shared index buffer. It skips buried faces, culls distant meshes and meshes outside the camera frustum, and submits visible geometry front to back. The client prioritizes nearby terrain and keeps an extra border of CPU blocks for lighting and face checks. On a block edit it rebuilds only meshes that can be affected.
 

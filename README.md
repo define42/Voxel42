@@ -85,6 +85,16 @@ The [lighting test](docs/testing.md#dynamic-lighting) builds this hall. Direct s
 
 The client calculates light from the blocks in view and their neighbors. It stores four 4-bit channels separately from the 32-bit block. World saves and multiplayer messages still contain just the usual edits.
 
+### Material finishes
+
+Lay a path of slate beside grass and cedar. Look along the path toward the low sun, then walk around it. The warm highlight travels across the slate, follows the rings in the wood and spreads into a faint sheen on the grass. Place a sun crystal to see the light catch its polished facets. Press **F3** and aim at a nearby block to inspect its base roughness and metallic value.
+
+![Sunlight reflected on a slate walkway between cedar beams, flowers and faceted sun crystals](docs/pbr.png)
+
+The [material registry](crates/client/src/pbr.rs) defines the finish of each solid and plant species. A ramp or corner inherits the finish of its base material. Roughness ranges from 0% for a perfectly smooth surface to 100% for a very rough surface. Sun crystals start at 8%, slate at 65%, cedar at 75% and grass at 95%. All current materials are nonmetallic.
+
+Both WebGPU and WebGL 2 use the same [physically based shading](docs/testing.md#material-rendering). Surface normals follow the geometry and fine details such as brick mortar, wood grain and mineral veins. The reflected color comes from the sun and a simplified sky. Reflections of nearby objects are planned for 7.6.
+
 ### Growing and harvesting plants
 
 Select **7** for wildflowers, **8** for mushrooms, **9** for berry bushes, **0** for wheat or **−** (minus) for long grass. Aim at a clear, flat patch of grass or soil and press **E**, right-click or tap **Plant**. Seeds are unlimited.
@@ -262,7 +272,18 @@ The Phase 6 browser test covers the following sequence. It restarts the server i
 
 The prototype implements the goals for Phases 1–6. See [the hosting guide](docs/hosting.md) for multiplayer limits and [the tests](docs/testing.md) for what has been verified.
 
-**Phase 7 is in progress.** Vegetation and [7.1 dynamic lighting](#lighting-a-shelter) are playable. Next is 7.2, a day and night cycle synchronized across players. Water, biomes, weather and underground environments follow.
+**Phase 7 is in progress.** Vegetation, [7.1 dynamic lighting](#lighting-a-shelter) and [7.2 physically based materials and surface normals](#material-finishes) are playable.
+
+| Milestone | Planned work |
+| --- | --- |
+| 7.3 | High dynamic range (HDR) rendering, tone mapping and bloom |
+| 7.4 | Moving sunlight and cascaded shadow maps |
+| 7.5 | Day and night synchronized across players |
+| 7.6 | Reflections of the surrounding world and improved ambient occlusion |
+| 7.7 | Atmosphere and volumetric light |
+| 7.8 | Water |
+| 7.9 | Biomes and weather |
+| 7.10 | Underground environments |
 
 | Phase | Focus | Completion goal |
 | --- | --- | --- |

@@ -146,6 +146,14 @@ const MOSS: [u32; 6] = [0x174953, 0x185f5a, 0x24735a, 0x338763, 0x47a976, 0x70bf
 const CRYSTAL: [u32; 6] = [0x147c91, 0x14b3bb, 0x0fdfd2, 0x43f4d0, 0x91fff0, 0xf1fff8];
 const WOOD: [u32; 5] = [0x512d39, 0x69393b, 0x7e4037, 0x925339, 0xad673d];
 
+// Stagger each course by half a brick. Keep the recessed mortar in the same
+// place in both the pigment and the relief, including across tile boundaries.
+fn brick_cell(x: usize, y: usize) -> Option<(usize, usize)> {
+    let col = (x + (y / 4) * 4) % 8;
+    let row = y % 4;
+    (col != 7 && row != 3).then_some((col, row))
+}
+
 fn texels(x: usize, y: usize) -> [(Block, [u32; 3]); Block::MATERIAL_COUNT - 1] {
     let shade = |mask: &Mask| usize::from(mask[y][x] - b'0');
     let earth = SOIL[shade(&EARTH)];
@@ -173,12 +181,10 @@ fn texels(x: usize, y: usize) -> [(Block, [u32; 3]); Block::MATERIAL_COUNT - 1] 
         0x9c5037, 0xd78947, 0xb5693a, 0xde9253, 0xe8a663, 0xb87142, 0xecad66, 0x974d35, 0x69393b,
     ][radius];
 
-    // Alternate the mortar joints by half a brick on each course.
-    let col = (x + (y / 4) * 4) % 8;
-    let brick = match (col, y % 4) {
-        (7, _) | (_, 3) => 0x774453,
-        (0..=4, 0) => 0xe28e5a,
-        (6, _) | (_, 2) => 0xa55245,
+    let brick = match brick_cell(x, y) {
+        None => 0x774453,
+        Some((0..=4, 0)) => 0xe28e5a,
+        Some((6, _) | (_, 2)) => 0xa55245,
         _ if rock > 2 => 0xd57652,
         _ => 0xbd6146,
     };
@@ -195,6 +201,68 @@ fn texels(x: usize, y: usize) -> [(Block, [u32; 3]); Block::MATERIAL_COUNT - 1] 
         (Block::MOSS, [MOSS[leaf]; 3]),
         (Block::SAND, [SAND[rock]; 3]),
     ]
+}
+
+// Signed tile-space height derivatives and roughness offset. Each shape
+// reuses the same tile, projected into its own face plane by the shader.
+fn surface(block: Block, x: usize, y: usize) -> [i16; 3] {
+    match block {
+        Block::BRICK => match brick_cell(x, y) {
+            None => [0, 0, 110],
+            Some((u, v)) => {
+                let bevel = |n, end| match n {
+                    0 => 85,
+                    n if n == end => -85,
+                    _ => 0,
+                };
+                [bevel(u, 6), bevel(v, 2), -25]
+            }
+        },
+        Block::CRYSTAL => {
+            // Four planar facets meet at the bright diagonal ridge. Use a
+            // steeper bevel around the perimeter and polish the narrow crest.
+            let u = (2 * x) as i16 - (SIZE - 1) as i16;
+            let v = (2 * y) as i16 - (SIZE - 1) as i16;
+            let rim = (SIZE - 3) as i16;
+            if FACETS[y][x] == b'5' {
+                [0, 0, -100]
+            } else if u.abs().max(v.abs()) >= rim {
+                let bevel = |n: i16| if n.abs() >= rim { -85 * n.signum() } else { 0 };
+                [bevel(u), bevel(v), 64]
+            } else {
+                let ridge = -57 * (u + v + 1).signum();
+                let cut = -24 * (u - v).signum();
+                [ridge + cut, ridge - cut, 0]
+            }
+        }
+        Block::AMBER | Block::RED | Block::MOSS => {
+            // The same rounded clusters underlie all three leaf palettes.
+            // Take central differences within this tile, wrapping each edge.
+            let leaf = |x: usize, y: usize| i16::from(FOLIAGE[y % SIZE][x % SIZE] - b'0');
+            [
+                14 * (leaf(x + 1, y) - leaf(x + SIZE - 1, y)),
+                14 * (leaf(x, y + 1) - leaf(x, y + SIZE - 1)),
+                50 - 20 * leaf(x, y),
+            ]
+        }
+        _ => [0; 3],
+    }
+}
+
+/// RGBA8 companion to the solid rows of the color atlas. A byte value of 128
+/// means zero slope or unchanged roughness. Continuous fields use WGSL detail.
+pub fn surface_atlas() -> Vec<u8> {
+    let mut image = Vec::with_capacity(Block::MATERIAL_COUNT * SIZE * WIDTH * 4);
+    for id in 0..Block::MATERIAL_COUNT {
+        let block = Block::new(id as u16, 0, 0).unwrap();
+        for y in 0..SIZE {
+            for x in 0..WIDTH {
+                let [du, dv, roughness] = surface(block, x % SIZE, y).map(|v| (128 + v) as u8);
+                image.extend_from_slice(&[du, dv, roughness, 255]);
+            }
+        }
+    }
+    image
 }
 
 /// Each material occupies one row of three RGBA8 tiles (top, side, bottom).
@@ -230,6 +298,62 @@ pub fn atlas() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use voxel42_world::Mapping;
+
+    #[test]
+    fn surface_tiles_align_with_individually_mapped_solids() {
+        let detail = surface_atlas();
+        let row_bytes = WIDTH * SIZE * 4;
+        assert_eq!(detail.len(), Block::MATERIAL_COUNT * row_bytes);
+        for (id, row) in detail.chunks_exact(row_bytes).enumerate() {
+            let block = Block::new(id as u16, 0, 0).unwrap();
+            let pixels = row.as_chunks::<4>().0;
+            let has_detail = pixels.iter().any(|p| p[..3] != [128; 3]);
+            assert_eq!(
+                has_detail,
+                !block.is_air() && block.mapping() == Mapping::Individual
+            );
+            assert!(pixels.iter().all(|p| p[3] == 255 && !p.contains(&0)));
+            for line in pixels.as_chunks::<WIDTH>().0 {
+                let tiles = line.as_chunks::<SIZE>().0;
+                assert!(tiles.iter().all(|face| *face == tiles[0]));
+            }
+        }
+    }
+
+    #[test]
+    fn brick_bevels_follow_staggered_mortar() {
+        let color = atlas();
+        let detail = surface_atlas();
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let i = ((usize::from(Block::BRICK.id()) * SIZE + y) * WIDTH + x) * 4;
+                let mortar = color[i..i + 3] == [0x77, 0x44, 0x53];
+                assert_eq!(mortar, detail[i + 2] > 128);
+                if mortar {
+                    assert_eq!(&detail[i..i + 2], &[128, 128]);
+                }
+            }
+        }
+        for (x, y) in [(0, 0), (4, 4)] {
+            assert!(surface(Block::BRICK, x, y + 1)[0] > 0);
+            assert!(surface(Block::BRICK, x + 6, y + 1)[0] < 0);
+            assert!(surface(Block::BRICK, x + 3, y)[1] > 0);
+            assert!(surface(Block::BRICK, x + 3, y + 2)[1] < 0);
+        }
+    }
+
+    #[test]
+    fn crystal_planes_share_a_slope_and_leaves_wrap_at_the_seams() {
+        let crystal = |x, y| surface(Block::CRYSTAL, x, y);
+        assert_eq!(crystal(5, 3), crystal(6, 3));
+        assert!(crystal(5, 3)[0] > 0 && crystal(9, 11)[0] < 0);
+        assert!(crystal(8, 7)[2] < crystal(5, 3)[2]);
+        for block in [Block::AMBER, Block::RED, Block::MOSS] {
+            let [du, dv, _] = surface(block, 0, 0);
+            assert!(du > 0 && dv < 0);
+        }
+    }
 
     #[test]
     fn garden_and_air_allow_transparency_but_solid_tiles_do_not() {

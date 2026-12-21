@@ -23,8 +23,9 @@ const MAX_QUADS: u32 = 2 + 1 + 4 * 2;
 #[repr(C)]
 pub struct Vertex {
     position: [f32; 3],
-    // UV in twelfths, face + 4 * mapping, atlas row. Negative rows
-    // are sky (-1) and explorer fabric (-3).
+    // UV in twelfths in the low nibbles, sky and direct sun visibility
+    // in the high nibbles. Then face + 4 * mapping and atlas row.
+    // Negative rows are sky (-1) and explorer fabric (-3).
     material: [i8; 4],
     // RGB lighting. Last byte holds XYZ high corner bits (0..2), downward
     // face (bit 3), and clipped side edges (bits 4..7).
@@ -38,6 +39,21 @@ impl Vertex {
     #[cfg(test)]
     fn face(self) -> i8 {
         self.material[2] & 3
+    }
+
+    fn uv(self) -> [i8; 2] {
+        [self.material[0] & 15, self.material[1] & 15]
+    }
+
+    fn visibility(self) -> [u8; 2] {
+        [self.material[0] as u8 >> 4, self.material[1] as u8 >> 4]
+    }
+
+    fn set_visibility(&mut self, values: [u8; 2]) {
+        for (byte, level) in self.material.iter_mut().zip(values) {
+            debug_assert!(level <= 15);
+            *byte = (*byte & 15) | (level << 4) as i8;
+        }
     }
 
     fn new(position: Vec3, material: [i8; 4], light: Vec3) -> Self {
@@ -77,6 +93,13 @@ pub fn quad_indices() -> Vec<u32> {
     (0..MAX_QUADS * (SIDE as u32).pow(3))
         .flat_map(|i| [0, 1, 2, 0, 2, 3].map(|j| i * 4 + j))
         .collect()
+}
+
+struct CornerLight {
+    sky: f32,
+    direct: f32,
+    rgb: Vec3,
+    ao: f32,
 }
 
 /// Cache the chunks needed by face, occlusion and shadow samples. Meshing a
@@ -156,7 +179,7 @@ impl<'a> Neighbors<'a> {
         du: IVec3,
         dv: IVec3,
         point: IVec3,
-    ) -> (f32, Vec3, f32) {
+    ) -> CornerLight {
         let cells = [outer, outer + du, outer + dv, outer + du + dv];
         let blocks = cells.map(|p| self.get(p));
         let [a, b, c] = [1, 2, 3].map(|i| Self::occludes(blocks[i], cells[i], point));
@@ -167,16 +190,27 @@ impl<'a> Neighbors<'a> {
         // result even when they visit the four cells in a different order.
         let mut sum = [0u8; 4];
         let mut count = 0u8;
+        let mut exposed = 0u8;
         for i in 0..if closed { 3 } else { 4 } {
             if !blocks[i].is_solid() {
-                for (channel, level) in sum.iter_mut().zip(lights.get(cells[i]).levels()) {
+                let levels = lights.get(cells[i]).levels();
+                // Propagated skylight can brighten a cave mouth, but only
+                // unattenuated sky samples contribute a direct sun highlight.
+                exposed += u8::from(levels[0] == 15);
+                for (channel, level) in sum.iter_mut().zip(levels) {
                     *channel += level;
                 }
                 count += 1;
             }
         }
-        let [sky, r, g, b] = sum.map(|v| f32::from(v) / f32::from(15 * count.max(1)));
-        (sky, vec3(r, g, b), ao)
+        let count = count.max(1);
+        let [sky, r, g, b] = sum.map(|v| f32::from(v) / f32::from(15 * count));
+        CornerLight {
+            sky,
+            direct: f32::from(exposed) / f32::from(count),
+            rgb: vec3(r, g, b),
+            ao,
+        }
     }
 }
 
@@ -275,27 +309,34 @@ pub fn build_chunk(
                 ((1 - local_y) as i8, tex_v.cross(normal), tex_v)
             };
             let daylight = face_light(normal);
+            let sun_facing = top || normal == IVec3::NEG_Z;
             let quad = CORNERS.map(|(i, j)| {
                 let (du, dv) = (u * i, v * j);
                 let corner = du + dv;
                 let offset = (IVec3::ONE + normal + corner) / 2;
                 let point = local + offset;
-                let (light, sun) = if material == Block::CRYSTAL {
+                let CornerLight {
+                    sky,
+                    direct,
+                    rgb,
+                    ao,
+                } = neighbors.corner_light(lights, outer, du, dv, point);
+                let shadow = if direct > 0. || (sky > 0. && sun_facing) {
+                    neighbors.shadow(point)
+                } else {
+                    0.
+                };
+                let (light, sun) = if crate::pbr::get(material).emission != [0; 3] {
                     (Vec3::splat(1.12), Vec3::ZERO)
                 } else {
-                    let (sky, rgb, ao) = neighbors.corner_light(lights, outer, du, dv, point);
-                    let shadow = if sky > 0. && (top || normal == IVec3::NEG_Z) {
-                        neighbors.shadow(point)
-                    } else {
-                        0.
-                    };
-                    let face = daylight.lerp(vec3(0.66, 0.76, 0.88), shadow);
+                    let diffuse_shadow = if sun_facing { shadow } else { 0. };
+                    let face = daylight.lerp(vec3(0.66, 0.76, 0.88), diffuse_shadow);
                     let light = shade(sky, rgb, face) * ao;
                     // Only the sun contribution changes direction on a
                     // folded cap. Keep crystal light and ambient color intact.
                     let sun = if bent {
                         (shade(sky, rgb, Vec3::ONE) - shade(sky, rgb, Vec3::ZERO))
-                            * ((1. - shadow) * ao * tint)
+                            * ((1. - diffuse_shadow) * ao * tint)
                     } else {
                         Vec3::ZERO
                     };
@@ -310,6 +351,9 @@ pub fn build_chunk(
                         row,
                     ],
                     light * tint,
+                );
+                vertex.set_visibility(
+                    [sky * ao, direct * ao * (1. - shadow)].map(|v| (v * 15.).round() as u8),
                 );
                 vertex.grain = if top && occupant.is_plant() && block.supports_plant() {
                     [(occupant.plant_radius() * 1000.) as i16, 0]
@@ -361,6 +405,34 @@ mod tests {
     }
 
     #[test]
+    fn sky_and_sun_visibility_distinguish_scattered_light_and_directional_shadow() {
+        let mut world = World::default();
+        world.set(I64Vec3::ZERO, Block::GRASS);
+        let corner = |w: &World| lit_turf(w, I64Vec3::ZERO)[0].visibility();
+        assert_eq!(corner(&world), [15, 15]);
+        // Occluding one adjacent cell reduces both channels through AO.
+        world.set(i64vec3(-1, 1, 1), Block::STONE);
+        assert_eq!(corner(&world), [13, 13]);
+        world.set(i64vec3(-1, 1, 1), Block::AIR);
+        // Directional shadows leave the open sky visible.
+        world.set(i64vec3(-1, 2, -2), Block::STONE);
+        assert_eq!(corner(&world), [15, 8]);
+        world.set(I64Vec3::NEG_X, Block::GRASS);
+        assert_eq!(lit_turf(&world, I64Vec3::NEG_X)[1].visibility(), [15, 8]);
+        world.set(i64vec3(0, 2, -2), Block::STONE);
+        assert_eq!(corner(&world), [15, 0]);
+        world.set(i64vec3(-1, 2, -2), Block::AIR);
+        world.set(i64vec3(0, 2, -2), Block::AIR);
+        // Cover three of the four sampled columns, then the last one.
+        for (x, z) in [(-1, 0), (-1, 1), (0, 1)] {
+            world.set(i64vec3(x, 3, z), Block::STONE);
+        }
+        assert_eq!(corner(&world), [14, 4]);
+        world.set(i64vec3(0, 3, 0), Block::STONE);
+        assert_eq!(corner(&world), [14, 0]);
+    }
+
+    #[test]
     fn sealed_corners_exclude_diagonal_daylight_and_respond_to_crystals() {
         let mut world = World::default();
         let center = i64vec3(5, 5, 5);
@@ -377,6 +449,10 @@ mod tests {
             assert!(r < g && g < b && b < 20);
         }
         world.set(ceiling, Block::CRYSTAL);
+        assert_eq!(
+            lit_turf(&world, I64Vec3::ZERO).map(Vertex::visibility),
+            [[0, 0]; 4]
+        );
         for [r, g, b, _] in floor(&world) {
             assert!(g > 90 && g > b && b > r);
         }
@@ -397,7 +473,10 @@ mod tests {
             let (vertices, _) = build_chunk(&world, I64Vec3::ZERO, &dark);
             let glow = &vertices[0].light[..3];
             assert!(glow.iter().all(|&channel| channel > 200));
-            for v in vertices.iter().chain(&build(&world, I64Vec3::ZERO)) {
+            let bright = build(&world, I64Vec3::ZERO);
+            assert!(vertices.iter().all(|v| v.visibility() == [0, 0]));
+            assert!(bright.iter().any(|v| v.visibility() == [15, 15]));
+            for v in vertices.iter().chain(&bright) {
                 assert_eq!(&v.light[..3], glow);
             }
         }
@@ -483,7 +562,7 @@ mod tests {
             let wood = Block::new(Block::WOOD.id(), 0, rotation).unwrap();
             let rotated = single(wood);
             assert_eq!(rotated.len(), 24);
-            let tile = |v: &Vertex| [v.material[0], v.material[1], v.face(), v.material[3]];
+            let tile = |v: &Vertex| (v.uv(), v.face(), v.material[3]);
             mappings.insert(rotated.iter().map(tile).collect::<Vec<_>>());
             for (face, quad) in NORMALS.into_iter().zip(base.as_chunks::<4>().0) {
                 let world_face = wood.rotate(face);
@@ -531,7 +610,7 @@ mod tests {
             );
             world.set(p, Block::new(kind.id(), 31, 9).unwrap());
             let rotated = build(&world, p);
-            let lit_face = |v: &Vertex| (v.position, v.light);
+            let lit_face = |v: &Vertex| (v.position, v.light, v.visibility());
             assert!(
                 original
                     .iter()

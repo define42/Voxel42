@@ -1,6 +1,7 @@
 //! Lighting is derived from the client's resident blocks. Each mesh needs one
 //! extra cell for smooth corner samples. At most 14 steps of attenuated light
 //! plus that cell fit inside Stream's existing one-column terrain border.
+use crate::pbr;
 use glam::{I64Vec2, I64Vec3, IVec3, Vec3, Vec3Swizzles, i64vec2, i64vec3, vec3};
 use std::collections::{HashMap, HashSet};
 use voxel42_world::{Block, MIN_Y, SIDE, World, chunk_of};
@@ -16,8 +17,10 @@ pub struct Light(u16);
 impl Light {
     pub const DARK: Self = Self(0);
     pub const SKY: Self = Self(15);
-    // Turquoise, like the bright facets of the sun-crystal texture.
-    const CRYSTAL: Self = Self(8 << 4 | 15 << 8 | 13 << 12);
+    fn emission(block: Block) -> Self {
+        let [r, g, b] = pbr::get(block).emission.map(u16::from);
+        Self(r << 4 | g << 8 | b << 12)
+    }
 
     pub fn sky(self) -> u8 {
         (self.0 & 15) as u8
@@ -59,8 +62,7 @@ pub fn shade(sky: f32, rgb: Vec3, face: Vec3) -> Vec3 {
 }
 
 pub fn affects_light(before: Block, after: Block) -> bool {
-    before.is_solid() != after.is_solid()
-        || (before.material() == Block::CRYSTAL) != (after.material() == Block::CRYSTAL)
+    before.is_solid() != after.is_solid() || Light::emission(before) != Light::emission(after)
 }
 
 #[derive(PartialEq, Eq)]
@@ -220,9 +222,12 @@ impl Solver {
                                     if bottom + h as i32 > self.roof[base + x] {
                                         self.field[i] = Light::SKY;
                                     }
-                                } else if block.material() == Block::CRYSTAL {
-                                    self.field[i] = Light::CRYSTAL;
-                                    self.queue.push(i);
+                                } else {
+                                    let source = Light::emission(block);
+                                    if source != Light::DARK {
+                                        self.field[i] = source;
+                                        self.queue.push(i);
+                                    }
                                 }
                             }
                         }
@@ -429,7 +434,7 @@ mod tests {
                 light.levels().map(|n| n.max(15 - n))
             );
         }
-        let lit = Light::CRYSTAL.color();
+        let lit = Light::emission(Block::CRYSTAL).color();
         assert!(lit.y > lit.z && lit.z > lit.x);
         assert!(Light::DARK.color().max_element() <= 0.1);
         assert!(Light::SKY.color().abs_diff_eq(Vec3::ONE, 1e-6));
@@ -506,7 +511,7 @@ mod tests {
         lights.load(&world, west);
         assert_eq!(
             lights.sample(&world, seam),
-            Light::CRYSTAL.dim().dim().dim().dim()
+            Light::emission(Block::CRYSTAL).dim().dim().dim().dim()
         );
         assert_eq!(lights.sample(&world, bend).levels(), [0, 1, 8, 6]);
         assert_eq!(lights.sample(&world, seam - I64Vec3::Z), Light::DARK);

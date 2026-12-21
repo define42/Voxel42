@@ -51,6 +51,7 @@ try {
   }
   await page.waitForFunction(() =>
     document.querySelector("#stats").textContent.includes("ID 3 · State 31 · Orientation 23"));
+  assert.match(await page.textContent("#stats"), /Base roughness 75% · Metallic 0%/);
   await page.keyboard.press("q");
   await waitForHeight(32767);
   await page.reload();
@@ -81,11 +82,22 @@ try {
   // Place a real ramp with the toolbar and verify the picked face after reload.
   await page.goto(home);
   const aim = async () => {
-    await page.waitForSelector("#hud");
+    await page.waitForFunction(() => document.querySelector("#stats").textContent.includes("· 0 queued"));
     await page.mouse.move(280, 80);
     await page.mouse.down();
     await page.mouse.move(280, 236);
     await page.mouse.up();
+  };
+  // The target can appear on screen before the IndexedDB write completes.
+  // Read back the packed edit before tearing down the document.
+  const reloadWith = async (id, orientation) => {
+    const stored = await page.evaluate(async packed => {
+      const { openSave } = await import("./save.js");
+      const { edits } = await openSave(42);
+      return edits.some((value, i) => i % 4 === 3 && BigInt.asUintN(32, value) === packed);
+    }, BigInt(id | (orientation << 21)));
+    assert.ok(stored, "Missing saved block " + id);
+    await page.reload();
   };
   const ramp = () => page.waitForFunction(() =>
     document.querySelector("#stats").textContent.includes("ID 11 · State 0 · Orientation 4\nRamp"));
@@ -94,7 +106,8 @@ try {
   await page.click("#turn-slope");
   await page.keyboard.press("e");
   await ramp();
-  await page.reload();
+  assert.match(await page.textContent("#stats"), /Base roughness 95% · Metallic 0%/);
+  await reloadWith(11, 4);
   await aim();
   await ramp();
   await page.keyboard.press("q");
@@ -108,7 +121,8 @@ try {
   const underside = () => page.waitForFunction(() =>
     document.querySelector("#stats").textContent.includes("ID 74 · State 0 · Orientation 6\nRamp · 26.6° upper · flipped"));
   await underside();
-  await page.reload();
+  assert.match(await page.textContent("#stats"), /Base roughness 62% · Metallic 0%/);
+  await reloadWith(74, 6);
   await aim();
   await underside();
   assert.deepEqual(errors, []);

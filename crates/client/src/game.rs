@@ -1,5 +1,6 @@
 use crate::{
     lighting::affects_light,
+    pbr,
     renderer::Renderer,
     stream::{Stream, prepare_spawn},
     texture,
@@ -244,11 +245,14 @@ impl Game {
 
     pub fn target_info(&self) -> Option<Vec<u32>> {
         let block = self.world.get(self.target()?.block);
+        let material = pbr::get(block);
         Some(vec![
             block.id().into(),
             block.state().into(),
             block.orientation().into(),
             block.shape() as u32,
+            (100. * material.roughness).round() as u32,
+            (100. * material.metallic).round() as u32,
         ])
     }
 

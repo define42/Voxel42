@@ -12,6 +12,14 @@ struct Camera {
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var pixels: sampler;
 
+// Indexed by atlas row, shared with pbr::table.
+struct Material {
+    surface: vec4f,  // perceptual roughness, metallic, dielectric F0, relief
+    emission: vec4f, // RGB emission and roughness variation
+}
+@group(0) @binding(3) var<uniform> materials: array<Material, 31>;
+@group(0) @binding(4) var surface_atlas: texture_2d<f32>;
+
 // Plant templates follow the 24 cedar orientations.
 const cutout = 26;
 const model = 27;
@@ -25,6 +33,7 @@ struct VertexOut {
     @location(4) edge: vec3f,
     @location(5) pattern: vec3f,
     @location(6) @interpolate(flat) contact: f32,
+    @location(7) exposure: vec2f, // sky, unoccluded sun
 }
 
 // Inverse of Block::rotate. Each of the 24 poses has its own local Y axis
@@ -50,20 +59,24 @@ fn to_wood(d: vec3f, orientation: i32) -> vec3f {
 @vertex
 fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) light: vec4f,
           @location(3) origin: vec3f, @location(4) grain: vec2i, @location(5) instance_light: vec4f) -> VertexOut {
-    let uv = vec2f(material.xy) / 12.;
+    let uv = vec2f(material.xy & vec2i(15)) / 12.;
     // Only editable cells encode their mapping in the high bits of the face.
     let mapping = select(0, material.z / 4, material.w > 0);
     let tile = vec2f(f32(material.z - mapping * 4), f32(material.w));
     var p = pos;
     var out: VertexOut;
     out.uv = uv;
+    out.exposure = vec2f((material.xy >> vec2u(4u)) & vec2i(15)) / 15.;
+    if mapping >= cutout {
+        out.exposure = vec2f(instance_light.w, step(0.99, instance_light.w));
+    }
     out.tile = vec3f(tile, f32(mapping));
     out.light = light.xyz * 1.275;
     if mapping >= cutout || tile.y == -3. {
         out.light *= instance_light.xyz * 1.275;
     }
     out.edge = vec3f(-1.);
-    out.pattern = vec3f(0.);
+    out.pattern = vec3f(uv, 0.);
     out.contact = select(0., f32(grain.x) * 0.001, mapping == 1);
     if tile.y > 0. {
         // Identify the owning cell, even where an exposed neighbor shares
@@ -162,37 +175,59 @@ fn sky(ray: vec3f) -> vec3f {
     return color;
 }
 
-// Wrap the four lattice corners before hashing so the noise interpolates
-// across the same 256-block boundary as the position supplied by the mesh.
-fn ground_noise(p: vec2f, period: f32) -> f32 {
-    let f = smoothstep(vec2f(0.), vec2f(1.), fract(p));
-    let cell = floor(p);
-    let k = fract(vec4f(cell, cell + 1.) / period) * period;
-    return mix(mix(hash(k.xy), hash(k.zy), f.x),
-               mix(hash(k.xw), hash(k.zw), f.x), f.y);
+struct Surface {
+    albedo: vec3f,
+    gradient: vec3f, // height derivatives in the same coordinates as the pigment
+    variation: f32,
 }
 
-fn ground(p: vec3f, tile: vec2f, uv: vec2f) -> vec3f {
+// Wrap the four lattice corners before hashing so the noise interpolates
+// across the same 256-block boundary as the position supplied by the mesh.
+// Compute the value and both partial derivatives with the same four hashes.
+fn ground_noise(p: vec2f, period: f32) -> vec3f {
+    let t = fract(p);
+    let f = t*t*(3. - 2.*t);
+    let df = 6.*t*(1. - t);
+    let cell = floor(p);
+    let k = fract(vec4f(cell, cell + 1.) / period) * period;
+    let a = vec2f(hash(k.xy), hash(k.xw));
+    let b = vec2f(hash(k.zy), hash(k.zw));
+    let h = mix(a, b, f.x);
+    return vec3f(mix(h.x, h.y, f.y), df.x * mix(b.x-a.x, b.y-a.y, f.y), df.y * (h.y-h.x));
+}
+
+fn ground(p: vec3f, tile: vec2f, uv: vec2f) -> Surface {
     // Sample one 3D field on a 1/16-block grid, including sloping cuts.
     // Two oblique projections keep vertical faces from stretching into stripes.
     let q = fract(floor(p * 16. + 0.004) / 4096.) * 256.;
-    let broad = ground_noise((2. * q.xz + vec2f(-q.z, q.x) + q.y * vec2f(1., -1.)) / 8. + 7., 32.);
-    let fine = ground_noise(3. * q.zx + vec2f(-q.x, q.z) + q.y * vec2f(-2., -3.) + 31., 256.);
+    let b = ground_noise((2. * q.xz + vec2f(-q.z, q.x) + q.y * vec2f(1., -1.)) / 8. + 7., 32.);
+    let f = ground_noise(3. * q.zx + vec2f(-q.x, q.z) + q.y * vec2f(-2., -3.) + 31., 256.);
+    let broad = b.x;
+    let fine = f.x;
+    let db = (b.y * vec3f(2.,1.,-1.) + b.z * vec3f(1.,-1.,2.)) / 8.;
+    let df = f.y * vec3f(-1.,-2.,3.) + f.z * vec3f(3.,-3.,1.);
+    let relief = db + 0.26 * df;
     let grit = hash(q.xz * 16. + q.y * vec2f(11., 23.));
     let shade = floor(8. * (0.44 * broad + 0.34 * fine + 0.22 * grit) + 0.5) / 8.;
 
+    let finish = clamp(1. - 2. * shade + 0.4 * (grit - 0.5), -1., 1.);
     if tile.y == 2. {
         // Inclined strata and thin mineral veins continue through exposed rock.
-        let layer = dot(q, vec3f(0.1875, 0.8125, -0.125)) + 0.66 * broad + 0.125 * fine;
-        let vein = abs(fract(layer) - 0.46);
+        let strata = vec3f(0.1875, 0.8125, -0.125);
+        let layer = dot(q, strata) + 0.66 * broad + 0.125 * fine;
+        let offset = fract(layer) - 0.46;
+        let vein = abs(offset);
+        let bevel = sign(offset) * (strata + 0.66 * db + 0.125 * df);
         let rock = mix(vec3f(0.30, 0.34, 0.45), vec3f(0.74, 0.76, 0.83), shade);
         if vein < 0.025 {
-            return mix(vec3f(0.27, 0.57, 0.61), vec3f(0.72, 0.91, 0.88), shade);
+            let mineral = mix(vec3f(0.27, 0.57, 0.61), vec3f(0.72, 0.91, 0.88), shade);
+            return Surface(mineral, 0.4 * relief, -1.);
         }
-        return rock * select(1., 0.77, vein < 0.069);
+        if vein < 0.069 { return Surface(rock * 0.77, relief + bevel, 0.75); }
+        return Surface(rock, relief, finish);
     }
     if tile.y == 10. {
-        return mix(vec3f(0.76, 0.45, 0.28), vec3f(1., 0.89, 0.59), shade);
+        return Surface(mix(vec3f(0.76, 0.45, 0.28), vec3f(1., 0.89, 0.59), shade), relief, finish);
     }
     if tile.y == 1. && tile.x < 2. {
         // Side UVs measure the distance below the actual sloping turf edge.
@@ -202,19 +237,19 @@ fn ground(p: vec3f, tile: vec2f, uv: vec2f) -> vec3f {
             var grass = mix(vec3f(0.12, 0.53, 0.41), vec3f(0.53, 0.90, 0.62), shade);
             grass += vec3f(0.23, 0.04, -0.12) * smoothstep(0.57, 0.9, shade);
             if grit > 0.993 && broad > 0.55 { grass = vec3f(1., 0.87, 0.52); }
-            return grass * (1. - 0.052 * depth);
+            return Surface(grass * (1. - 0.052 * depth), relief, finish);
         }
-        if depth == fringe { return vec3f(0.20, 0.46, 0.38); }
-        if depth == fringe + 1. { return vec3f(0.44, 0.24, 0.25); }
+        if depth == fringe { return Surface(vec3f(0.20, 0.46, 0.38), relief, finish); }
+        if depth == fringe + 1. { return Surface(vec3f(0.44, 0.24, 0.25), relief, finish); }
     }
     // Exposed soil and the earth beneath grass use the very same field.
-    return mix(vec3f(0.39, 0.21, 0.27), vec3f(0.88, 0.55, 0.31), shade);
+    return Surface(mix(vec3f(0.39, 0.21, 0.27), vec3f(0.88, 0.55, 0.31), shade), relief, finish);
 }
 
 // Slice a single irregular cylinder through the entire connected structure.
 // The two radial coordinates are signed distances from the original axis.
 // Only the longitudinal variation repeats, every 256 blocks.
-fn cedar(p: vec3f, side: bool) -> vec3f {
+fn cedar(p: vec3f, side: bool) -> Surface {
     let v = floor(p * 48. + 0.004) / 48.;
     let angle = v.y * (6.2831853 / 256.);
     let drift = vec2f(sin(angle * 17.), cos(angle * 11.));
@@ -235,13 +270,68 @@ fn cedar(p: vec3f, side: bool) -> vec3f {
     if side {
         c = c * (0.87 + 0.43 * fibre) - vec3f(0.035, 0.054, 0.035);
     }
-    return c;
+    let radial = d / max(length(d), 0.001);
+    let ridges = radial * (0.78 * sin(age * 6.2831853) + fibre);
+    return Surface(c, vec3f(ridges.x, 0.12 * speck, ridges.y), groove - 0.6 * band);
+}
+
+fn fifth(x: f32) -> f32 {
+    let square = x*x;
+    return square*square*x;
+}
+
+// GGX distribution with height-correlated Smith visibility and Schlick Fresnel.
+// Here the sky is an analytic environment. It never samples nearby geometry.
+fn shade(m: Material, s: Surface, light: vec3f, exposure: vec2f,
+         v: vec3f, face: vec3f, n: vec3f, detail: f32) -> vec3f {
+    let base = pow(max(s.albedo, vec3f(0.)), vec3f(2.2));
+    let rough = clamp(m.surface.x + detail * m.emission.w * s.variation, 0.065, 1.);
+    let metal = m.surface.y;
+    let f0 = mix(vec3f(m.surface.z), base, metal);
+    let nv = clamp(dot(n, v), 0.001, 1.);
+    let nl = max(dot(n, sun), 0.);
+    let direct = exposure.y * smoothstep(0., 0.07, dot(face, sun));
+
+    // The light volume and face tint already include diffuse sunlight. Change
+    // only its local slope here, preserving occlusion and colored cave light.
+    let slope = (nl - max(dot(face, sun), 0.)) * direct;
+    let irradiance = pow(light, vec3f(2.2)) * (1. + 0.9 * slope);
+    var result = base * irradiance * (1. - metal) * (1. - f0);
+    if any(m.emission.rgb > vec3f(0.)) {
+        // Emissive texels stay luminous even in a sealed cavern.
+        let pulse = 1. + 0.1 * sin(camera.eye_time.w * 2.);
+        result = base * m.emission.rgb * irradiance * (pulse * pulse);
+    }
+    if nl * direct > 0. {
+        let h = normalize(v + sun);
+        let nh = clamp(dot(n, h), 0., 1.);
+        let vh = clamp(dot(v, h), 0., 1.);
+        let a2 = rough * rough * rough * rough;
+        let d = (1. - nh*nh) + nh*nh*a2;
+        let distribution = a2 / (3.14159265 * d*d);
+        let visibility = 0.5 / max(0.00001,
+            nl * sqrt(nv*nv*(1. - a2) + a2) + nv * sqrt(nl*nl*(1. - a2) + a2));
+        let fresnel = f0 + (1. - f0) * fifth(1. - vh);
+        result += vec3f(0.84, 0.64, 0.43) * (direct * nl * distribution * visibility) * fresnel;
+    }
+    let reflected = reflect(-v, n);
+    let horizon = mix(vec3f(0.06,0.05,0.09), peach*peach, smoothstep(-0.15,0.03,reflected.y));
+    let sky_tint = mix(horizon, vec3f(0.09,0.09,0.41), smoothstep(0.05,0.60,reflected.y));
+    let environment = mix(sky_tint, vec3f(0.30,0.21,0.29), rough * rough);
+    let fresnel = f0 + (max(vec3f(1. - rough), f0) - f0) * fifth(1. - nv);
+    result += environment * fresnel * (0.42 * exposure.x * exposure.x);
+    return pow(max(result, vec3f(0.)), vec3f(1./2.2));
 }
 
 @fragment
 fn fragment(in: VertexOut) -> @location(0) vec4f {
     let ray = normalize(in.ray);
     let dist = length(in.ray);
+    // Take derivatives before any divergent control flow or cutout discard.
+    let dx = dpdx(in.ray);
+    let dy = dpdy(in.ray);
+    let px = dpdx(in.pattern);
+    let py = dpdy(in.pattern);
     var color: vec3f;
     if in.tile.y == -1. {
         color = sky(ray);
@@ -253,25 +343,44 @@ fn fragment(in: VertexOut) -> @location(0) vec4f {
             color = in.light * (0.73 + grain*0.50);
         } else {
             let plant = in.tile.z >= f32(cutout);
+            let m = materials[u32(in.tile.y)];
+            var s: Surface;
+            var light = in.light;
             if in.tile.z == f32(model) {
-                color = in.light;
+                s = Surface(in.light, vec3f(0.), 0.);
+                light = vec3f(1.);
             } else if in.tile.z >= 2. && !plant {
-                color = cedar(in.pattern, in.tile.x == 1.) * in.light;
+                s = cedar(in.pattern, in.tile.x == 1.);
             } else if in.tile.z == 1. {
-                color = ground(in.pattern, in.tile.xy, in.uv) * in.light;
+                s = ground(in.pattern, in.tile.xy, in.uv);
                 if in.contact > 0. {
                     let d = in.uv - 0.5;
-                    let shade = 1. - smoothstep(0.06, min(0.5, in.contact + 0.10), length(d));
+                    let contact = 1. - smoothstep(0.06, min(0.5, in.contact + 0.10), length(d));
                     let root = 1. - smoothstep(0.01, 0.17, length(d));
-                    color *= vec3f(1.) - shade*vec3f(0.44,0.32,0.18) - root*vec3f(0.23,0.24,0.19);
+                    light *= vec3f(1.) - contact*vec3f(0.44,0.32,0.18) - root*vec3f(0.23,0.24,0.19);
                 }
             } else {
                 let at = (in.tile.xy + clamp(in.uv, vec2f(0.002), vec2f(0.998))) * 16.;
                 let texel = textureSampleLevel(atlas, pixels, at / vec2f(textureDimensions(atlas)), 0.);
                 if texel.a < 0.5 { discard; }
-                color = texel.rgb * in.light;
+                var relief = vec3f(0.);
+                if !plant {
+                    let uv = at / vec2f(textureDimensions(surface_atlas));
+                    relief = (255. * textureSampleLevel(surface_atlas, pixels, uv, 0.).rgb - 128.) / 127.;
+                }
+                s = Surface(texel.rgb, vec3f(relief.xy, 0.), relief.z);
             }
-            if in.tile.y == 5. { color *= 1.0+0.1*sin(camera.eye_time.w*2.); }
+            // Reconstruct each triangle's true plane, including folded caps and
+            // two-sided blades. Project the pattern gradient onto that plane.
+            let area = cross(dx, dy);
+            let area2 = max(dot(area, area), 1e-20);
+            let unit = area * inverseSqrt(area2);
+            let face = select(unit, -unit, dot(unit, ray) > 0.);
+            let gradient = (cross(dy, area) * dot(px, s.gradient)
+                          + cross(area, dx) * dot(py, s.gradient)) / area2;
+            let detail = 1. - smoothstep(0.03, 0.12, max(length(dx), length(dy)));
+            let n = normalize(face - gradient * (m.surface.w * detail));
+            color = shade(m, s, light, in.exposure, -ray, face, n, detail);
             if in.edge.x > -0.5 {
                 // A selected plant glows only on the visible silhouette.
                 let outline = any(abs(in.edge - 0.5) > vec3f(0.478));
@@ -291,7 +400,7 @@ fn fragment(in: VertexOut) -> @location(0) vec4f {
         let edge = smoothstep(0.70,0.98,length(in.ray.xz) / camera.selected.w);
         if edge > 0. { color = mix(color,mix(haze,sky(ray),daylight),edge); }
     }
-    // Shading is authored in display space. Only convert on an sRGB attachment.
+    // Sky, fog and outlines use display space. Only convert on an sRGB attachment.
     if camera.front.w > 0.5 {
         color = pow(max(color,vec3f(0.)), vec3f(2.2));
     }

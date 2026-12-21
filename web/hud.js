@@ -253,7 +253,7 @@ export function monitor(game, radius) {
       const target = game.target_info();
       const inspection = [];
       if (target) {
-        const [id, state, orientation, shape] = target;
+        const [id, state, orientation, shape, roughness, metallic] = target;
         inspection.push("ID " + id + " · State " + state + " · Orientation " + orientation);
         const plant = plants[id - firstPlantId];
         if (plant) {
@@ -264,6 +264,7 @@ export function monitor(game, radius) {
           const suffix = rise ? " · " + rises[rise].textContent + (orientation % 4 === 2 ? " · flipped" : "") : "";
           inspection.push(shapes[profile].textContent + suffix);
         }
+        inspection.push("Base roughness " + roughness + "% · Metallic " + metallic + "%");
       }
       const pose = game.pose();
       const xyz = Array.from(game.block(), (block, i) => {

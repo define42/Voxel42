@@ -4,11 +4,11 @@ use crate::{
         self, Vertex, foliage,
         view::{Bounds, View},
     },
-    texture,
+    pbr, texture,
 };
 use glam::{I64Vec2, I64Vec3, Mat4, Vec3, i64vec3};
 use std::collections::{HashMap, HashSet};
-use voxel42_world::{SIDE, World, chunk_of, player::Position};
+use voxel42_world::{Block, SIDE, World, chunk_of, player::Position};
 use web_sys::HtmlCanvasElement;
 use wgpu::{
     util::{BufferInitDescriptor, DeviceExt},
@@ -40,7 +40,7 @@ impl Origin {
             position: position.to_array(),
             light: (light.color() * 200.)
                 .round()
-                .extend(0.)
+                .extend(f32::from(light.sky()) * 17.)
                 .to_array()
                 .map(|n| n as u8),
         }
@@ -120,14 +120,28 @@ struct Explorer {
     batch: Batch,
 }
 
+// Auto-generated bind group layouts are local to a pipeline. Both groups
+// reference the same camera, sampler, material table and texture views.
+struct DrawPipeline {
+    pipeline: RenderPipeline,
+    group: BindGroup,
+}
+
+impl DrawPipeline {
+    fn bind(&self, pass: &mut RenderPass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.group, &[]);
+    }
+}
+
 pub struct Renderer {
     surface: Surface<'static>,
     device: Device,
     queue: Queue,
     config: SurfaceConfiguration,
-    pipeline: RenderPipeline,
+    solid: DrawPipeline,
+    two_sided: DrawPipeline,
     camera: Buffer,
-    group: BindGroup,
     depth: TextureView,
     sky: Buffer,
     indices: Buffer,
@@ -214,8 +228,8 @@ impl Renderer {
         surface.configure(&device, &config);
         let scope = device.push_error_scope(ErrorFilter::Validation);
         let shader = device.create_shader_module(include_wgsl!("voxel.wgsl"));
-        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("voxel world"),
+        let mut descriptor = RenderPipelineDescriptor {
+            label: Some("plants and sky"),
             layout: None,
             vertex: VertexState {
                 module: &shader,
@@ -251,7 +265,13 @@ impl Renderer {
             }),
             multiview_mask: None,
             cache: None,
-        });
+        };
+        let two_sided = device.create_render_pipeline(&descriptor);
+        // Reject hidden backs of closed solids before evaluating the BRDF.
+        // Blades and crossed plant cutouts still need both sides of each face.
+        descriptor.label = Some("terrain and explorers");
+        descriptor.primitive.cull_mode = Some(Face::Back);
+        let solid = device.create_render_pipeline(&descriptor);
         if let Some(e) = scope.pop().await {
             return Err(e.to_string());
         }
@@ -273,24 +293,56 @@ impl Renderer {
             util::TextureDataOrder::LayerMajor,
             &texture::atlas(),
         );
-        let group = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("camera and block atlas"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: camera.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::TextureView(&atlas.create_view(&Default::default())),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: BindingResource::Sampler(&device.create_sampler(&Default::default())),
-                },
-            ],
+        let materials = device.create_buffer_init(&BufferInitDescriptor {
+            label: Some("surface properties by atlas row"),
+            contents: bytemuck::cast_slice(&pbr::table()),
+            usage: BufferUsages::UNIFORM,
         });
+        let detail = device.create_texture_with_data(
+            &queue,
+            &image(
+                3 * tile,
+                Block::MATERIAL_COUNT as u32 * tile,
+                TextureFormat::Rgba8Unorm,
+                TextureUsages::TEXTURE_BINDING,
+            ),
+            util::TextureDataOrder::LayerMajor,
+            &texture::surface_atlas(),
+        );
+        let atlas = atlas.create_view(&Default::default());
+        let detail = detail.create_view(&Default::default());
+        let pixels = device.create_sampler(&Default::default());
+        let bind = |pipeline: RenderPipeline| {
+            let group = device.create_bind_group(&BindGroupDescriptor {
+                label: Some("camera, materials and texture atlases"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: camera.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::TextureView(&atlas),
+                    },
+                    BindGroupEntry {
+                        binding: 2,
+                        resource: BindingResource::Sampler(&pixels),
+                    },
+                    BindGroupEntry {
+                        binding: 3,
+                        resource: materials.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 4,
+                        resource: BindingResource::TextureView(&detail),
+                    },
+                ],
+            });
+            DrawPipeline { pipeline, group }
+        };
+        let solid = bind(solid);
+        let two_sided = bind(two_sided);
         let depth = depth_view(&device, &config);
         let sky = device.create_buffer_init(&BufferInitDescriptor {
             label: Some("sky"),
@@ -314,9 +366,9 @@ impl Renderer {
             device,
             queue,
             config,
-            pipeline,
+            solid,
+            two_sided,
             camera,
-            group,
             depth,
             sky,
             indices,
@@ -528,8 +580,7 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.group, &[]);
+            self.solid.bind(&mut pass);
             pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
             let mut visible = Vec::new();
             for batch in &mut self.plants {
@@ -611,6 +662,7 @@ impl Renderer {
                 batch.draw(&mut pass, 1);
                 triangles += batch.indices / 3;
             }
+            self.two_sided.bind(&mut pass);
             for batch in &self.plants {
                 let instances = batch.origins.len() as u32;
                 if instances != 0 {
