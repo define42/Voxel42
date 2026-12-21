@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#201d35">
+  <title>Voxel42 · Ember Isles</title>
+  <link rel="icon" type="image/svg+xml" href="./mark.svg">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./main.js"></script>
+</head>
+<body>
+  <canvas id="world" aria-label="Voxel42 game"></canvas>
+  <div id="status" role="status"><img src="./mark.svg" alt="">Loading Ember Isles…</div>
+  <main id="hud" hidden>
+    <div id="brand">
+      <img src="./mark.svg" width="38" alt="">
+      <svg viewBox="0 0 89 11" role="img" aria-label="Voxel42" fill="currentColor">
+        <path d="M0 0h3v7h2v2h1V7h2V0h3v8H9v2H7v1H4v-1H2V8H0zM15 0h7v2h2v7h-2v2h-7V9h-2V2h2zm1 3v5h5V3z" fill-rule="evenodd"/>
+        <path d="M26 0h4v3h3V0h4v3h-2v2h-2v1h2v2h2v3h-4V8h-3v3h-4V8h2V6h2V5h-2V3h-2zM39 0h11v3h-8v1h6v3h-6v1h8v3H39zM52 0h3v8h7v3H52z"/>
+        <path fill="#ffca65" d="M65 0h3v5h3V2h3v3h2v3h-2v3h-3V8h-6zM78 0h9v2h2v5h-8v1h8v3H78V4h8V3h-8z"/>
+      </svg>
+    </div>
+    <div id="compass" aria-hidden="true"><canvas width="620" height="74"></canvas></div>
+    <div id="tools">
+      <button id="sound" title="Sound" aria-label="Sound" aria-pressed="false">
+        <svg viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3z"/><path class="off" d="m16 10 5 5m0-5-5 5"/><path class="on" d="M16 9q3 3 0 6m3-9q6 6 0 12"/></svg>
+      </button>
+      <button id="full" title="Fullscreen (F)" aria-label="Fullscreen" aria-pressed="false">
+        <svg viewBox="0 0 24 24"><path class="off" d="M4 9V4h5m6 0h5v5M4 15v5h5m11-5v5h-5"/><path class="on" d="M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5"/></svg>
+      </button>
+      <button id="menu" title="Game menu (M)" aria-label="Game menu">
+        <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      </button>
+    </div>
+    <div id="crosshair" aria-hidden="true"></div>
+    <div id="message" role="status"></div>
+    <div id="inventory">
+      <div id="material" aria-live="polite"></div>
+      <div id="slots" role="group" aria-label="Building blocks"></div>
+    </div>
+    <button id="help">Controls <kbd>H</kbd></button>
+    <div id="hint"><svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4"/></svg><span>Click to look around</span></div>
+    <div id="touch">
+      <div id="stick" aria-label="Movement joystick"><i></i></div>
+      <button id="jump" aria-label="Jump">↑</button>
+      <button id="mine">Break</button>
+      <button id="build">Place</button>
+    </div>
+  </main>
+  <dialog id="panel" aria-labelledby="heading">
+    <button id="close" aria-label="Close">×</button>
+    <h1 id="heading">Ember Isles</h1>
+    <section id="options">
+      <p id="details"></p>
+      <button id="resume">Resume game</button>
+      <button id="controls">Controls</button>
+      <button id="return">Return to spawn</button>
+      <label>Look sensitivity <input type="range" min="0.5" max="2" step="0.1" value="1" id="sensitivity"></label>
+    </section>
+    <section id="guide" hidden>
+      <dl>
+        <dt>Move</dt><dd>W A S D</dd>
+        <dt>Look around</dt><dd>Mouse / Arrow keys</dd>
+        <dt>Jump</dt><dd>Space</dd>
+        <dt>Sprint</dt><dd>Hold Shift</dd>
+        <dt>Break block</dt><dd>Left click / Q</dd>
+        <dt>Place block</dt><dd>Right click / E</dd>
+        <dt>Choose block</dt><dd>1 – 6 / Scroll</dd>
+        <dt>Return to spawn</dt><dd>R</dd>
+        <dt>Release mouse</dt><dd>Esc</dd>
+        <dt>Game menu</dt><dd>M</dd>
+      </dl>
+      <p>Click the world to capture the mouse. You can also drag to look around. Aim at a nearby block to edit it.</p>
+      <p id="touch-guide">Use the left stick to walk and swipe the world to look. Tap a material, then aim and tap Place or Break.</p>
+      <button id="done">Back to game</button>
+    </section>
+  </dialog>
+</body>
+</html>

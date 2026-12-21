@@ -1,0 +1,106 @@
+:root {
+  color-scheme: dark;
+  --glass: rgba(26, 22, 43, .69);
+  --line: 1px solid #fff4;
+  --gold: #ffd476;
+  --pad: clamp(16px, 2.4vw, 36px);
+  --slot: clamp(42px, 6vw, 68px);
+  font: 600 14px/1.35 system-ui, sans-serif;
+  color: #fffaf0;
+  background: #211e33;
+  user-select: none;
+  touch-action: none;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; overflow: hidden }
+#world { width: 100vw; height: 100dvh; display: block; cursor: crosshair }
+#status, #hud { position: fixed; inset: 0; pointer-events: none }
+#status { display: grid; place-content: center; justify-items: center; gap: 16px; background: #211e33; padding: 2rem; text-align: center }
+#status img { width: 54px }
+#hud { background: radial-gradient(ellipse at center, transparent 53%, #190f322a 100%), linear-gradient(#1b102931, transparent 21%, transparent 76%, #100c2b5e) }
+#brand, #tools, #hint, #help, #slots { position: absolute; display: flex; align-items: center }
+#brand { top: var(--pad); left: var(--pad); gap: 12px; filter: drop-shadow(0 3px 0 #282138bf) drop-shadow(0 2px 6px #24153166) }
+#brand svg { width: clamp(119px, 14vw, 176px) }
+#compass { position: absolute; top: var(--pad); left: 50%; transform: translateX(-50%); filter: drop-shadow(0 1px 3px #201732) }
+#compass canvas { width: 310px; mask-image: linear-gradient(90deg, transparent, black 18%, black 82%, transparent) }
+#compass::before { content: ""; position: absolute; left: calc(50% - 5px); top: -4px; border: 5px solid transparent; border-top: 7px solid var(--gold) }
+#tools { top: var(--pad); right: var(--pad); gap: 9px }
+button {
+  background: var(--glass); color: inherit; border: var(--line); cursor: pointer; pointer-events: auto;
+  border-radius: 10px; height: 42px; font: inherit; display: grid; place-items: center;
+  box-shadow: inset 0 1px #fff1, 0 2px 4px #180c2724; touch-action: manipulation;
+  transition: background .12s, transform .12s;
+}
+#tools button { width: 42px }
+button:hover { background: #38314bef; border-color: #fffa }
+button:active { transform: translateY(2px) }
+button:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px }
+button svg, #hint svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.1; stroke-linejoin: round; stroke-linecap: round }
+[aria-pressed=false] .on, [aria-pressed=true] .off { display: none }
+#crosshair { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); filter: drop-shadow(0 1px 1px #130d2d) }
+#crosshair::before, #crosshair::after { position: absolute; content: ""; background: #fff; transform: translate(-50%, -50%); width: 19px; height: 3px }
+#crosshair::after { height: 19px; width: 3px }
+#inventory, #message { position: absolute; bottom: var(--pad); left: 50%; transform: translateX(-50%); text-align: center }
+#inventory { padding-bottom: env(safe-area-inset-bottom) }
+#message { bottom: 36%; background: var(--glass); padding: 7px 15px; border-radius: 7px; white-space: nowrap }
+#message:empty { display: none }
+#material, #hint { text-shadow: 0 2px 4px #151127, 0 0 10px #17102eab }
+#material { margin-bottom: 10px; font-weight: 700; font-size: 15px; letter-spacing: .3px }
+#slots { position: relative; gap: 5px; background: #171628be; padding: 6px; border: var(--line); border-radius: 14px; box-shadow: 0 4px 12px #10092540; pointer-events: auto }
+#slots button { position: relative; width: var(--slot); height: var(--slot); padding: 0; border-radius: 8px; background: #48465a99; border-color: #fff2 }
+#slots button:hover { background: #7773849e }
+#slots [aria-pressed=true] { background: #92733f92; border-color: #ffe3a2; box-shadow: inset 0 0 0 2px #ffc660, 0 0 9px #f7b25852 }
+#slots canvas { width: 69%; margin-top: 6%; image-rendering: pixelated; filter: drop-shadow(0 3px 1px #16102570) }
+#slots small { position: absolute; left: 7px; top: 3px; font-size: 11px; font-weight: 700; color: #fffc; text-shadow: 1px 1px 3px #19142a }
+#help { left: var(--pad); bottom: var(--pad); gap: 10px; padding: 0 10px 0 15px }
+kbd { border: var(--line); border-bottom-width: 2px; padding: 1px 5px; border-radius: 4px; font: 600 12px/1.35 system-ui }
+#hint { right: var(--pad); bottom: calc(var(--pad) + 10px); gap: 7px; font-size: 13px }
+#hint svg { width: 17px }
+dialog { width: min(390px, 93vw); max-height: 90dvh; background: #211e33f5; color: inherit; border: var(--line); border-radius: 16px; padding: 28px; box-shadow: 0 20px 70px #10092355; touch-action: pan-y }
+dialog::backdrop { background: #19132566; backdrop-filter: blur(5px) }
+dialog h1 { font-size: 23px; margin: 0 0 12px }
+#close { position: absolute; top: 18px; right: 18px; background: none; box-shadow: none; border: 0; font-size: 23px; width: 42px }
+dialog section { display: grid; gap: 10px }
+dialog section button { background: #ffffff10; border-color: #ffffff26 }
+dialog section button:hover { background: #ffffff25 }
+dialog section #resume, #done { background: var(--gold); color: #231d34 }
+dialog p { color: #d7d4e6; line-height: 1.6; margin: 0 0 10px; font-weight: 500; font-size: 13px }
+dl { display: grid; grid-template-columns: auto auto; margin: 10px 0; gap: 9px 0 }
+dd { margin: 0; color: var(--gold); text-align: right }
+label { display: flex; align-items: center; justify-content: space-between; margin-top: 12px }
+input { accent-color: var(--gold); width: 40% }
+#touch, #touch-guide { display: none }
+@media (max-width: 870px) {
+  #hint { display: none }
+  #compass canvas { width: 220px }
+  :root { --slot: clamp(38px, 8.5vw, 57px) }
+}
+@media (max-width: 700px), (max-height: 500px) {
+  #brand { gap: 8px }
+  #brand img { width: 26px }
+  #brand svg { width: 100px }
+  #tools { gap: 6px }
+  #tools button { height: 36px; width: 36px; border-radius: 8px }
+  #compass, #help { display: none }
+  #material { margin-bottom: 5px; font-size: 13px }
+  #slots small { left: 5px; top: 2px; font-size: 9px }
+}
+@media (pointer: coarse) {
+  #touch, #touch-guide { display: block }
+  #hint, #help, #slots small, #guide dl, #guide dl+p { display: none }
+  #slots canvas { margin-top: 0 }
+  #touch > * { position: absolute; pointer-events: auto; touch-action: none; bottom: calc(var(--slot) + 82px); border: var(--line); background: var(--glass) }
+  #stick { left: var(--pad); width: 100px; height: 100px; border-radius: 50%; background: #22203940 }
+  #stick i { position: absolute; inset: 27px; background: #fff8; border-radius: 50%; pointer-events: none }
+  #touch button { right: var(--pad); width: 66px; height: 44px; font-size: 13px }
+  #touch #jump { margin-bottom: 54px; font-size: 24px }
+  #touch #mine { right: calc(var(--pad) + 74px) }
+}
+@media (pointer: coarse) and (orientation: landscape) and (min-width: 560px) {
+  #touch > * { bottom: var(--pad) }
+  :root { --slot: clamp(34px, 5.4vw, 50px) }
+}
+@media (max-width: 380px) {
+  :root { --slot: 13vw; --pad: 10px }
+}

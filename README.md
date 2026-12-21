@@ -8,6 +8,51 @@ Players will be able to explore procedurally generated worlds, craft tools, buil
 
 Voxel42 will have its own visual identity, with original textures, creatures, environments, and gameplay mechanics.
 
+## Play the Ember Isles prototype
+
+Explore a small group of floating islands in single-player. Cross the timber bridge, climb the stone arch, or build a path to another island. The prototype includes six building materials, collision detection, and local saves. The map is finite. Multiplayer and terrain streaming are still on the roadmap.
+
+![Ember Isles at sunset, with a timber bridge, glowing crystals, and autumn trees](docs/ember-isles.jpg)
+
+### Build and run
+
+With stable Rust, rustup, and Python 3 installed, run these commands from the repository root in a POSIX shell.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+./build.sh
+python3 -m http.server 8080 --bind 127.0.0.1 --directory web
+```
+
+Open [localhost:8080](http://localhost:8080/) and click the world to look around. The client tries WebGPU first and falls back to WebGL 2. Open the game menu to see which renderer is active, or [force WebGL 2](http://localhost:8080/?backend=webgl) for testing.
+
+For offline play, run `python3 tools/standalone.py` after building. Open the resulting `dist/Voxel42.html` in your browser. The file includes the WebAssembly client, shaders, textures, and audio. No server or network connection is required to play it.
+
+### Controls
+
+| Action | Keyboard and mouse |
+| --- | --- |
+| Move, sprint, jump | WASD, hold Shift, Space |
+| Look around | Mouse, drag, or arrow keys |
+| Choose a material | 1–6, scroll, or click a slot |
+| Break or place a block | Left or right click, or Q or E |
+| Return to spawn | R |
+| Release the mouse | Esc |
+| Controls, game menu, fullscreen | H, M, F |
+
+On touch screens, use the left stick to walk and swipe the world to look around. Aim the crosshair at a nearby block, then tap **Break** or **Place**.
+
+Block edits are saved in IndexedDB for the current browser and origin. A local file and a hosted copy can have separate saves. If storage is unavailable, the game runs in session-only mode.
+
+### Development
+
+- `crates/world` contains the browser-independent world, 16×16×16 chunks, player physics, and block targeting.
+- `crates/client` contains the Rust WebAssembly client, chunk meshing, pixel art, wgpu renderer, and WGSL shaders.
+- `web` contains the browser controls, interface, audio, and local storage. The build generates `web/pkg`.
+
+Run `cargo test --workspace --locked` for the native simulation, meshing, texture, and shader tests. Run `./build.sh` after Rust or shader changes to rebuild the browser client.
+
 ## First playable milestone
 
 **Two players follow the same link, build a bridge together, and return the next day to cross it.**

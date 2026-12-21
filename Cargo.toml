@@ -1,0 +1,14 @@
+[workspace]
+members = ["crates/world", "crates/client"]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+
+[workspace.dependencies]
+glam = "0.30"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = "debuginfo"

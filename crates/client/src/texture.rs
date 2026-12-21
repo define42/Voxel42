@@ -1,0 +1,230 @@
+//! Pixel art shared by the world renderer and block icons.
+use voxel42_world::Block;
+
+pub const SIZE: usize = 16;
+const WIDTH: usize = 3 * SIZE;
+
+// Each digit selects a shade from dark (0) to light (5). The masks wrap at
+// their edges so the same material can cover an entire wall or hillside.
+type Mask = [&'static [u8; SIZE]; SIZE];
+
+const MEADOW: Mask = [
+    b"2221133222233322",
+    b"2211222223322212",
+    b"3233221122222112",
+    b"2234421222123322",
+    b"1123222233222221",
+    b"2222222334221222",
+    b"2332212222222322",
+    b"2321112222122343",
+    b"2220123322122232",
+    b"1222223522232221",
+    b"2222322222342111",
+    b"2333222122222222",
+    b"2322211222122332",
+    b"2211222233223422",
+    b"1222222342222221",
+    b"2222332222112222",
+];
+const EARTH: Mask = [
+    b"2332112221333222",
+    b"2222212322232223",
+    b"1222343222112222",
+    b"1122332221001232",
+    b"1222223322111332",
+    b"2231123222222222",
+    b"3321022133322213",
+    b"4221122232221113",
+    b"3222233222221222",
+    b"2133234212233322",
+    b"2112222212235432",
+    b"2222111112223322",
+    b"1342211223322222",
+    b"1332222333222121",
+    b"2221122222211122",
+    b"2232112222232222",
+];
+const SLATE: Mask = [
+    b"1222233322222211",
+    b"2233333222222122",
+    b"2244322222111222",
+    b"2332221111122222",
+    b"2222110222233332",
+    b"2221122223344433",
+    b"1112222233333321",
+    b"2222233332222122",
+    b"2233322222211122",
+    b"3332222110122233",
+    b"4222211122222334",
+    b"2221222222233333",
+    b"1112223333332222",
+    b"2222333332222111",
+    b"2223432222111222",
+    b"1223322222222211",
+];
+const BARK: Mask = [
+    b"1223312321122321",
+    b"1234212331122310",
+    b"1233211231133210",
+    b"1233110221233210",
+    b"2231120121233111",
+    b"2331221121243112",
+    b"3321232121232123",
+    b"3321232121132133",
+    b"3211233121022143",
+    b"3211233221022143",
+    b"2211333221123133",
+    b"1211332111223112",
+    b"1121342111233112",
+    b"1121342111233212",
+    b"1122332121233211",
+    b"1122331221123321",
+];
+const FOLIAGE: Mask = [
+    b"3321144312233112",
+    b"2201332122332144",
+    b"1044221124452133",
+    b"1333122333311222",
+    b"2221022332114311",
+    b"4101232112033213",
+    b"3123442121222124",
+    b"2133321114421133",
+    b"1122210433312322",
+    b"3114312332113442",
+    b"2113222211223321",
+    b"1044311102332111",
+    b"1332123323442144",
+    b"1221145322221332",
+    b"2212332121112221",
+    b"4311221043322113",
+];
+const FACETS: Mask = [
+    b"1222233444433211",
+    b"2432223344333243",
+    b"3433322333334533",
+    b"3434333223345332",
+    b"3443433223453321",
+    b"2343343224533211",
+    b"2343333443322111",
+    b"1233334553211100",
+    b"1233345432111000",
+    b"1233453322110001",
+    b"1334533221211001",
+    b"1345332210122101",
+    b"2453322110013211",
+    b"2533221110001321",
+    b"2432211110000112",
+    b"1222111111111111",
+];
+
+const TURF: [u32; 6] = [0x319579, 0x46aa80, 0x58ba88, 0x70ca8e, 0x9bdb8b, 0xffdf84];
+const SOIL: [u32; 6] = [0x694052, 0x885051, 0xa46149, 0xb76f50, 0xc68157, 0xd9965e];
+const STONE: [u32; 5] = [0x64667e, 0x767892, 0x898aa1, 0x9496ac, 0xa7a6b8];
+const SAND: [u32; 5] = [0xbb764a, 0xd4965a, 0xe7ae69, 0xf0bf7a, 0xffdc99];
+const AMBER: [u32; 6] = [0xc75125, 0xe47424, 0xf89424, 0xffac27, 0xffca44, 0xffe07a];
+const RED: [u32; 6] = [0xad2c42, 0xd84332, 0xe7592f, 0xf56930, 0xff8639, 0xffac51];
+const MOSS: [u32; 6] = [0x174953, 0x185f5a, 0x24735a, 0x338763, 0x47a976, 0x70bf79];
+const CRYSTAL: [u32; 6] = [0x147c91, 0x14b3bb, 0x0fdfd2, 0x43f4d0, 0x91fff0, 0xf1fff8];
+const WOOD: [u32; 5] = [0x512d39, 0x69393b, 0x7e4037, 0x925339, 0xad673d];
+
+fn texels(x: usize, y: usize) -> [(Block, [u32; 3]); Block::COUNT - 1] {
+    let shade = |mask: &Mask| usize::from(mask[y][x] - b'0');
+    let earth = SOIL[shade(&EARTH)];
+    let grass = shade(&MEADOW);
+    let rock = shade(&SLATE);
+    let leaf = shade(&FOLIAGE);
+
+    // Darken the turf where it hangs over the soil and casts a narrow shadow.
+    let fringe = [4, 4, 5, 6, 4, 3, 3, 4, 5, 4, 4, 6, 5, 5, 3, 4][x];
+    let edge = if y < fringe {
+        TURF[grass.saturating_sub(y / 3)]
+    } else if y == fringe {
+        0x337560
+    } else if y == fringe + 1 {
+        0x713e40
+    } else {
+        earth
+    };
+
+    // Rounded, slightly off-center growth rings on the cut ends.
+    let dx = x.abs_diff(7);
+    let dy = y.abs_diff(8);
+    let radius = (dx.max(dy) + dx.min(dy) / 3).min(8);
+    let ring = [
+        0x9c5037, 0xd78947, 0xb5693a, 0xde9253, 0xe8a663, 0xb87142, 0xecad66, 0x974d35, 0x69393b,
+    ][radius];
+
+    // Alternate the mortar joints by half a brick on each course.
+    let col = (x + (y / 4) * 4) % 8;
+    let brick = match (col, y % 4) {
+        (7, _) | (_, 3) => 0x774453,
+        (0..=4, 0) => 0xe28e5a,
+        (6, _) | (_, 2) => 0xa55245,
+        _ if rock > 2 => 0xd57652,
+        _ => 0xbd6146,
+    };
+
+    [
+        (Block::Grass, [TURF[grass], edge, earth]),
+        (Block::Stone, [STONE[rock]; 3]),
+        (Block::Wood, [ring, WOOD[shade(&BARK)], ring]),
+        (Block::Amber, [AMBER[leaf]; 3]),
+        (Block::Crystal, [CRYSTAL[shade(&FACETS)]; 3]),
+        (Block::Brick, [brick; 3]),
+        (Block::Soil, [earth; 3]),
+        (Block::Red, [RED[leaf]; 3]),
+        (Block::Moss, [MOSS[leaf]; 3]),
+        (Block::Sand, [SAND[rock]; 3]),
+    ]
+}
+
+/// Each block occupies one row of three RGBA8 tiles (top, side, bottom).
+/// The air row is left transparent.
+pub fn atlas() -> Vec<u8> {
+    let mut image = vec![0; WIDTH * SIZE * Block::COUNT * 4];
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            for (block, faces) in texels(x, y) {
+                let row = block as usize * SIZE + y;
+                for (face, rgb) in faces.into_iter().enumerate() {
+                    let offset = 4 * (row * WIDTH + face * SIZE + x);
+                    let [_, r, g, b] = rgb.to_be_bytes();
+                    image[offset..offset + 4].copy_from_slice(&[r, g, b, 255]);
+                }
+            }
+        }
+    }
+    image
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_air_is_transparent() {
+        let image = atlas();
+        let row_bytes = WIDTH * SIZE * 4;
+        assert_eq!(image.len(), Block::COUNT * row_bytes);
+        assert!(image[..row_bytes].iter().all(|&v| v == 0));
+        assert!(image[row_bytes + 3..].iter().step_by(4).all(|&a| a == 255));
+    }
+
+    #[test]
+    fn grass_has_a_turf_edge_and_soil_base() {
+        let image = atlas();
+        let row = |block: Block, y: usize| {
+            let start = (block as usize * SIZE + y) * WIDTH * 4;
+            &image[start..start + WIDTH * 4]
+        };
+        let grass = row(Block::Grass, 0);
+        assert_eq!(&grass[..SIZE * 4], &grass[SIZE * 4..SIZE * 8]);
+        for y in 0..SIZE {
+            let bottom = 2 * SIZE * 4;
+            assert_eq!(
+                &row(Block::Grass, y)[bottom..],
+                &row(Block::Soil, y)[bottom..]
+            );
+        }
+    }
+}

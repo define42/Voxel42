@@ -1,0 +1,227 @@
+import init, { start, atlas } from "./pkg/voxel42.js";
+import { Sound } from "./sound.js";
+import { inventory, heading } from "./hud.js";
+import { openSave } from "./save.js";
+
+const el = id => document.getElementById(id);
+let canvas = el("world");
+const sound = new Sound();
+const panel = el("panel");
+
+function report(error) {
+  console.error(error);
+  el("hud").hidden = true;
+  el("status").hidden = false;
+  el("status").textContent = "Could not render Ember Isles. Enable WebGPU or WebGL 2 and reload. " + error;
+  document.exitPointerLock?.();
+}
+
+function size() {
+  const scale = Math.min(devicePixelRatio, 2, 2560 / Math.max(innerWidth, innerHeight));
+  canvas.width = Math.max(1, Math.round(innerWidth * scale));
+  canvas.height = Math.max(1, Math.round(innerHeight * scale));
+}
+
+async function boot() {
+  let save = await openSave().catch(() => null);
+  await init();
+  size();
+  const forceGL = new URLSearchParams(location.search).get("backend") === "webgl";
+  const edits = save?.edits || new Int32Array();
+  let game;
+  try {
+    game = await start(canvas, forceGL, edits);
+  } catch (error) {
+    if (forceGL) throw error;
+    // A canvas previously bound to WebGPU cannot also acquire a GL context.
+    const replacement = canvas.cloneNode();
+    canvas.replaceWith(replacement);
+    canvas = replacement;
+    game = await start(canvas, true, edits);
+  }
+  document.body.dataset.backend = game.backend();
+  const bar = inventory(atlas(), sound);
+  // A mouse click should return Space to the game. Keep focus for keyboard users.
+  el("hud").addEventListener("click", event => {
+    if (event.detail > 0) event.target.closest("button")?.blur();
+  }, true);
+  el("status").hidden = true;
+  el("hud").hidden = false;
+  window.addEventListener("resize", () => {
+    size();
+    game.resize(canvas.width, canvas.height);
+  });
+  let notification;
+  function notify(text) {
+    clearTimeout(notification);
+    el("message").textContent = text;
+    notification = setTimeout(() => el("message").textContent = "", 2000);
+  }
+  function noSave() {
+    save = null;
+    notify("Local saves unavailable · Session only");
+  }
+  if (!save) noSave();
+
+  function edit(place) {
+    const cell = game.edit(place ? bar.active : -1);
+    if (!cell) return notify("Aim at a nearby block");
+    sound.play(place ? "place" : "break");
+    el("message").textContent = "";
+    save?.put(cell).catch(noSave);
+  }
+
+  const keys = new Set();
+  let drag, stick, horizontal = 0, vertical = 0, jump = false;
+  const locked = () => document.pointerLockElement === canvas;
+  function resetInput() {
+    keys.clear();
+    jump = false;
+    drag = stick = null;
+    horizontal = vertical = 0;
+    el("stick").firstElementChild.style.transform = "";
+  }
+  function openMenu(guide) {
+    resetInput();
+    if (locked()) document.exitPointerLock();
+    el("heading").textContent = guide ? "Controls" : "Ember Isles";
+    el("options").hidden = guide;
+    el("guide").hidden = !guide;
+    el("details").textContent = game.backend() + (save ? " · Saves on this device" : " · Session only");
+    if (!panel.open) panel.showModal();
+  }
+  const respawn = () => { game.respawn(); notify("Back at spawn"); };
+  el("menu").onclick = () => openMenu(false);
+  el("help").onclick = el("controls").onclick = () => openMenu(true);
+  el("close").onclick = el("resume").onclick = el("done").onclick = () => panel.close();
+  el("return").onclick = () => { panel.close(); respawn(); };
+  el("sound").onclick = () => {
+    const on = sound.setEnabled(el("sound").ariaPressed !== "true");
+    el("sound").setAttribute("aria-pressed", on);
+    if (on) sound.play("select");
+  };
+  el("full").hidden = !document.fullscreenEnabled;
+  el("full").onclick = async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch { notify("Fullscreen unavailable"); }
+  };
+  document.addEventListener("fullscreenchange", () => el("full").setAttribute("aria-pressed", !!document.fullscreenElement));
+  document.addEventListener("pointerlockchange", () => {
+    resetInput();
+    el("hint").hidden = locked();
+  });
+  let dragOnly = !canvas.requestPointerLock;
+  const fallback = () => { dragOnly = true; el("hint").querySelector("span").textContent = "Drag to look around"; };
+  document.addEventListener("pointerlockerror", fallback);
+  if (!canvas.requestPointerLock) fallback();
+  window.addEventListener("blur", resetInput);
+  window.addEventListener("keydown", event => {
+    const key = event.code;
+    if (panel.open || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (key === "Space" && event.target instanceof HTMLButtonElement && event.target.matches(":focus-visible")) return;
+    if (key === "Space" || key.startsWith("Arrow")) event.preventDefault();
+    if (event.repeat) return;
+    keys.add(key);
+    if (/^Digit[1-6]$/.test(key)) bar.select(+key.slice(-1) - 1);
+    if (key === "KeyQ" || key === "KeyE") edit(key === "KeyE");
+    if (key === "KeyR") respawn();
+    if (key === "KeyH" || key === "KeyM") openMenu(key === "KeyH");
+    if (key === "KeyF" && !el("full").hidden) el("full").click();
+    if (key === "Space") jump = true;
+  });
+  window.addEventListener("keyup", event => keys.delete(event.code));
+  window.addEventListener("wheel", event => {
+    if (panel.open || event.ctrlKey) return;
+    event.preventDefault();
+    bar.select(bar.active + Math.sign(event.deltaY));
+  }, {passive: false});
+
+  const look = (x,y) => {
+    const scale = el("sensitivity").valueAsNumber * 0.003;
+    game.look(x * scale, y * scale);
+  };
+  canvas.oncontextmenu = event => event.preventDefault();
+  canvas.onpointerdown = event => {
+    if (locked() || event.button === 2) {
+      if (event.button === 0 || event.button === 2) edit(event.button === 2);
+    } else {
+      canvas.setPointerCapture(event.pointerId);
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
+    }
+  };
+  document.addEventListener("mousemove", e => {
+    if (locked()) look(e.movementX, e.movementY);
+  });
+  canvas.onpointermove = event => {
+    if (drag?.id !== event.pointerId || locked()) return;
+    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx,dy) < 3) return;
+    drag.moved = true;
+    look(dx, dy);
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+  };
+  canvas.onpointerup = event => {
+    if (event.pointerId !== drag?.id) return;
+    const capture = !drag.moved && event.pointerType === "mouse";
+    drag = null;
+    if (capture) {
+      if (!dragOnly) canvas.requestPointerLock()?.catch(fallback);
+      else edit(false);
+    }
+  };
+  canvas.onpointercancel = () => drag = null;
+  el("jump").onpointerdown = () => jump = true;
+  el("mine").onclick = () => edit(false);
+  el("build").onclick = () => edit(true);
+  const joystick = el("stick");
+  joystick.onpointerdown = e => {
+    stick = e.pointerId;
+    joystick.setPointerCapture(stick);
+    joystick.onpointermove(e);
+  };
+  joystick.onpointermove = e => {
+    if (stick !== e.pointerId) return;
+    const rect = joystick.getBoundingClientRect();
+    const x = e.clientX - rect.x - rect.width / 2, y = e.clientY - rect.y - rect.height / 2;
+    const distance = Math.max(32, Math.hypot(x,y));
+    horizontal = x / distance;
+    vertical = -y / distance;
+    joystick.firstElementChild.style.transform = 'translate(' + 28 * horizontal + 'px,' + -28 * vertical + 'px)';
+  };
+  joystick.onlostpointercapture = () => {
+    horizontal = vertical = 0;
+    stick = null;
+    joystick.firstElementChild.style.transform = "";
+  };
+
+  let last = performance.now(), lastStep = 0, grounded = false;
+  const axis = (plus, minus) => Number(keys.has(plus)) - Number(keys.has(minus));
+  function frame(now) {
+    const dt = Math.min((now - last) / 1000, 0.1);
+    last = now;
+    if (!panel.open) {
+      const forward = axis("KeyW","KeyS") + vertical;
+      const strafe = axis("KeyD","KeyA") + horizontal;
+      const sprint = keys.has("ShiftLeft") || keys.has("ShiftRight");
+      game.look(axis("ArrowRight","ArrowLeft") * dt * 2.2, axis("ArrowDown","ArrowUp") * dt * 1.8);
+      if (jump && grounded) sound.play("jump");
+      grounded = game.frame(dt, forward, strafe, jump, sprint);
+      jump = false;
+      if (grounded && (forward || strafe) && now - lastStep > (sprint ? 230 : 350)) {
+        sound.play("step");
+        lastStep = now;
+      }
+      heading(game.heading());
+    }
+    requestAnimationFrame(tick);
+  }
+  function tick(now) {
+    try { frame(now); } catch (error) { report(error); }
+  }
+  requestAnimationFrame(tick);
+}
+
+boot().catch(report);
