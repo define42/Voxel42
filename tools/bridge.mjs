@@ -9,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { DAY_SECONDS, MONSTER_STRIDE, decodeFrame } from "../web/wire.js";
+import { packed, plants, shape, solids, water as waterId } from "./blocks.mjs";
 
 async function until(check, label, attempts = 200) {
   for (let i = 0; i < attempts; i++) {
@@ -52,7 +53,7 @@ async function join(browser, url, side, startupDelay = 0) {
   assert.ok(await page.locator("#weather").isDisabled(), "Weather must follow the shared clock");
   assert.ok(sent.every(Buffer.isBuffer));
   const radius = Number(new URL(url).searchParams.get("distance") || 4);
-  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 16, radius]);
+  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 17, radius]);
   const records = type => frames.flatMap(frame => frame.records.filter(r => r.type === type));
   const lastMove = () => sent.findLast(b => b[0] === 2);
   let dy = 0;
@@ -151,7 +152,7 @@ export async function testBridge(url, restart, extraArgs = []) {
       assert.equal(await client.page.textContent("#material"), "Cedar · East 90°");
     }
     await until(() => pair.every(p => p.records("delta").length), "relative positions");
-    const cedar = 3 | (5 << 21);
+    const cedar = packed(solids.cedar, { orientation: 5 });
     const expected = [];
     async function edit(client, z, value) {
       if (value) await client.page.keyboard.press("e");
@@ -176,7 +177,7 @@ export async function testBridge(url, restart, extraArgs = []) {
         for (const p of pair) await p.page.keyboard.press("F3");
         const before = await green();
         await client.page.keyboard.press("5");
-        await edit(client, z, 5 | (5 << 21));
+        await edit(client, z, packed(solids.crystal, { orientation: 5 }));
         const lit = await green();
         assert.ok(lit.every((n, i) => n > before[i]), "Both players should receive crystal light");
         await edit(client, z, 0);
@@ -201,13 +202,17 @@ export async function testBridge(url, restart, extraArgs = []) {
     await builder.aim(2.8);
     await builder.page.keyboard.press("g");
     const pieces = [];
-    for (const [keys, id] of [
-      ["b", 11], ["b", 21], ["b", 31],
-      ["b4v", 44], ["v", 74], ["bbt", 94],
+    for (const [keys, id, form, orientation] of [
+      ["b", solids.grass, shape.ramp, 4],
+      ["b", solids.grass, shape.inner, 4],
+      ["b", solids.grass, shape.outer, 4],
+      ["b4v", solids.amber, shape.lowRamp, 4],
+      ["v", solids.amber, shape.highRamp, 4],
+      ["bbt", solids.amber, shape.highOuter, 6],
     ]) {
       for (const key of keys) await builder.page.keyboard.press(key);
-      const placed = id | ((id === 94 ? 6 : 4) << 21);
-      for (const value of id === 94 ? [placed] : [placed, 0]) {
+      const placed = packed(id, { shape: form, orientation });
+      for (const value of form === shape.highOuter ? [placed] : [placed, 0]) {
         if (value) await builder.page.keyboard.press("e");
         else await builder.mine();
         pieces.push([2n, 6n, 10n, value]);
@@ -323,7 +328,7 @@ export async function testBridge(url, restart, extraArgs = []) {
     await until(() => [a,b,mower].every(p => p.changes().length), "shared grass removal");
     for (const p of [a,b,mower]) {
       assert.deepEqual(p.changes(), [[-5n,6n,-4n,0]]);
-      assert.deepEqual(p.records("harvest"), p === mower ? [{type:"harvest", id:105}] : []);
+      assert.deepEqual(p.records("harvest"), p === mower ? [{type:"harvest", id:plants.longGrass}] : []);
     }
     // At this viewport size the harvest notification temporarily takes
     // the place of the targeting prompt.
@@ -347,7 +352,7 @@ async function testWater(url, restart) {
     const pair = async () => [await join(browser, url, false), await join(browser, url, true)];
     const point = cell => cell.slice(0, 3).join();
     const ordered = cells => cells.toSorted((a, b) => point(a).localeCompare(point(b)));
-    const source = [0n, 6n, 8n, 106 | (1 << 16)];
+    const source = [0n, 6n, 8n, packed(waterId, { state: 1 })];
     const players = await pair();
     const before = players.map(p => p.snapshot().length);
     await players[0].aim(2.62);
@@ -356,7 +361,7 @@ async function testWater(url, restart) {
     await until(() => players.every(p => p.changes().length), "spring placement");
     const flow = players[0].snapshot().slice(before[0]);
     assert.ok(flow.some(([x]) => x < 0n), "Flow did not cross the chunk boundary");
-    assert.ok(flow.every(([,,, value]) => (value & 65535) === 106 && (value >>> 16) >= 2));
+    assert.ok(flow.every(([,,, value]) => (value & 65535) === waterId && (value >>> 16) >= 2 && (value >>> 16) <= 8));
     for (const [i, p] of players.entries()) {
       assert.deepEqual(p.changes(), [source]);
       assert.deepEqual(p.snapshot().slice(before[i]), flow);
@@ -368,7 +373,7 @@ async function testWater(url, restart) {
     const visitors = await pair();
     const water = ordered([source, ...flow]);
     for (const p of visitors) {
-      assert.deepEqual(ordered(p.snapshot().filter(cell => (cell[3] & 65535) === 106)), water);
+      assert.deepEqual(ordered(p.snapshot().filter(cell => (cell[3] & 65535) === waterId)), water);
     }
     const baseline = visitors.map(p => p.snapshot().length);
     await visitors[0].aim(2.62);

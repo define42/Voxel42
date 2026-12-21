@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn only_a_spring_can_be_placed_and_only_standing_water_or_a_spring_can_be_scooped() {
-        assert_eq!(Block::WATER.raw(), 106);
+        assert_eq!(Block::WATER.raw(), 24);
         assert_eq!(Block::PALETTE[11], Block::SPRING);
         let mut world = World::default();
         let p = I64Vec3::Y;
@@ -192,7 +192,7 @@ mod tests {
         world.set(ground.block, Block::GRASS);
         let mut height = 1.;
         for state in 0..=31 {
-            let raw = 106 | (state << 16);
+            let raw = Block::WATER.raw() | (state << 16);
             assert!(Block::from_raw(raw | (1 << 21)).is_none());
             if state > u32::from(LAST_STATE) {
                 assert!(Block::from_raw(raw).is_none());

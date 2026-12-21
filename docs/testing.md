@@ -87,13 +87,15 @@ The [Rust tests](../crates/world/src/combat/tests.rs) check the same home from o
 
 ## Coordinate and browser save tests
 
+The [packing tests](../crates/world/src/block.rs) cover all 18 solids and 10 shapes with all 32 states and four upright directions. The [server tests](../crates/server/src/room/tests.rs) compare all 180 combinations across live updates, SQLite restart and a reconnect. They also check that the server refuses a format 7 file before reinterpreting any of its edits.
+
 With the same browser dependencies installed, start `make run` and run this command in a second terminal.
 
 ```sh
 node tools/coordinates.mjs http://localhost:8080
 ```
 
-In a disposable Chromium profile the test checks that seeds and Ember Isles have separate saves and that editing the same cell replaces its value. It reads a cedar block with state 31 and orientation 23 from IndexedDB at Y = 32,767, verifies the values through F3, removes the block, reloads the world and checks its neighbor. It then generates a shaft in memory and targets the block at Y = −32,768. Finally it uses the toolbar to place an east-facing grass ramp, reloads the page, inspects the saved orientation and mines it. It then places a flipped upper amber leaf ramp and checks its ID, orientation and shape after another reload. The Rust suite also writes all 65,536 heights in a column and checks each cell after unloading and regenerating the column.
+In a disposable Chromium profile the test saves and reads back all 180 combinations from IndexedDB. It verifies that an edit at the same coordinate in a version 7 save stays isolated. It also checks that seeds and Ember Isles have separate saves and that editing the same cell replaces its value. It reads a cedar block with state 31 and orientation 23 from IndexedDB at Y = 32,767, verifies the values through F3, removes the block, reloads the world and checks its neighbor. It then generates a shaft in memory and targets the block at Y = −32,768. Finally it uses the toolbar to place an east-facing grass ramp, reloads the page, inspects the saved orientation and mines it. It then places a flipped upper amber leaf ramp and checks its ID, orientation and shape after another reload. The Rust suite also writes all 65,536 heights in a column and checks each cell after unloading and regenerating the column.
 
 ## Biomes and climate
 

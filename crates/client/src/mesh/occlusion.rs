@@ -97,9 +97,7 @@ mod tests {
 
     #[test]
     fn near_material_shades_more_than_a_hanging_or_thinner_piece() {
-        let piece = |shape, roll| {
-            Block::new(Block::STONE.with_shape(shape).unwrap().id(), 0, roll).unwrap()
-        };
+        let piece = |shape, roll| Block::shaped(Block::STONE.id(), 0, roll, shape).unwrap();
         let mut world = World::default();
         world.set(I64Vec3::ZERO, Block::GRASS);
         let mut corner = |block| {
@@ -141,8 +139,7 @@ mod tests {
             };
             let tip = if roll == 0 { seam } else { flat };
             for (p, shape) in [(flat, Shape::Cube), (ramp, Shape::LowRamp)] {
-                let id = Block::GRASS.with_shape(shape).unwrap().id();
-                world.set(p, Block::new(id, 0, roll).unwrap());
+                world.set(p, Block::shaped(Block::GRASS.id(), 0, roll, shape).unwrap());
             }
             let mut sample = |neighbor| {
                 world.set(seam - I64Vec3::X, neighbor);

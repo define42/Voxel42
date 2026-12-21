@@ -64,8 +64,10 @@ pub const fn get(block: Block) -> Material {
 /// albedo and reflectance, even for the four growth stages of a plant.
 pub fn table() -> [[[f32; 4]; 2]; texture::ROWS] {
     std::array::from_fn(|row| {
-        let block = if row < Block::MATERIAL_COUNT {
-            texture::solid_at(row)
+        let block = if row == 0 {
+            Block::AIR
+        } else if row < Block::MATERIAL_COUNT {
+            Block::SOLIDS[row - 1]
         } else if row == texture::WATER_ROW {
             Block::WATER
         } else {
@@ -139,12 +141,14 @@ mod tests {
         assert!(get(Block::GRASS).roughness > get(Block::WOOD).roughness);
         assert!(get(Block::WOOD).roughness > get(Block::STONE).roughness);
         assert!(get(Block::STONE).roughness > get(Block::CRYSTAL).roughness);
-        for shape in Shape::ALL {
-            for orientation in 0..24 {
-                let id = Block::CRYSTAL.with_shape(shape).unwrap().id();
-                if let Some(b) = Block::new(id, 31, orientation) {
-                    assert_eq!(get(b), get(Block::CRYSTAL));
-                    assert_eq!(get(b).emission, [8, 15, 13]);
+        assert_eq!(get(Block::CRYSTAL).emission, [8, 15, 13]);
+        for material in Block::SOLIDS {
+            for shape in Shape::ALL {
+                for orientation in 0..24 {
+                    if let Some(b) = Block::shaped(material.id(), 31, orientation, shape) {
+                        assert_eq!(get(b), get(material));
+                        assert_eq!(texture::atlas_row(b), texture::atlas_row(material));
+                    }
                 }
             }
         }

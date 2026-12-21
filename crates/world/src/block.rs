@@ -31,6 +31,26 @@ impl Shape {
         Self::HighOuter,
     ];
 
+    /// Only assigned shape codes can cross a save or network boundary.
+    pub const fn from_code(code: u8) -> Option<Self> {
+        if (code as usize) < Self::ALL.len() {
+            Some(Self::ALL[code as usize])
+        } else {
+            None
+        }
+    }
+
+    const fn allows_orientation(self, orientation: u8) -> bool {
+        match self {
+            Self::Cube => orientation < 24,
+            _ => {
+                orientation < 16
+                    && (orientation.is_multiple_of(4)
+                        || (self.is_shallow() && orientation % 4 == 2))
+            }
+        }
+    }
+
     pub const fn profile(self) -> Self {
         match self {
             Self::Cube => Self::Cube,
@@ -41,7 +61,27 @@ impl Shape {
     }
 
     pub const fn is_shallow(self) -> bool {
-        self as u8 >= Self::LowRamp as u8
+        matches!(
+            self,
+            Self::LowRamp
+                | Self::LowInner
+                | Self::LowOuter
+                | Self::HighRamp
+                | Self::HighInner
+                | Self::HighOuter
+        )
+    }
+
+    const fn shallow(self, upper: bool) -> Option<Self> {
+        match (self, upper) {
+            (Self::Ramp, false) => Some(Self::LowRamp),
+            (Self::Inner, false) => Some(Self::LowInner),
+            (Self::Outer, false) => Some(Self::LowOuter),
+            (Self::Ramp, true) => Some(Self::HighRamp),
+            (Self::Inner, true) => Some(Self::HighInner),
+            (Self::Outer, true) => Some(Self::HighOuter),
+            _ => None,
+        }
     }
 
     const fn scale(self, height: f32) -> f32 {
@@ -60,7 +100,8 @@ impl Shape {
 pub struct Block(u32);
 
 impl Block {
-    // IDs are stable and independent of the order of the hotbar.
+    // One stable ID per material. The order of SOLIDS also defines the
+    // renderer rows, independent of which materials are on the hotbar.
     pub const AIR: Self = Self(0);
     pub const GRASS: Self = Self(1);
     pub const STONE: Self = Self(2);
@@ -72,18 +113,40 @@ impl Block {
     pub const RED: Self = Self(8);
     pub const MOSS: Self = Self(9);
     pub const SAND: Self = Self(10);
+    pub const SNOW: Self = Self(11);
+    pub const DRY_GRASS: Self = Self(12);
+    pub const MUD: Self = Self(13);
+    pub const NEEDLES: Self = Self(14);
+    pub const LEAVES: Self = Self(15);
+    pub const CACTUS: Self = Self(16);
+    pub const ACACIA: Self = Self(17);
+    pub const SANDSTONE: Self = Self(18);
+    pub const SOLIDS: [Self; 18] = [
+        Self::GRASS,
+        Self::STONE,
+        Self::WOOD,
+        Self::AMBER,
+        Self::CRYSTAL,
+        Self::BRICK,
+        Self::SOIL,
+        Self::RED,
+        Self::MOSS,
+        Self::SAND,
+        Self::SNOW,
+        Self::DRY_GRASS,
+        Self::MUD,
+        Self::NEEDLES,
+        Self::LEAVES,
+        Self::CACTUS,
+        Self::ACACIA,
+        Self::SANDSTONE,
+    ];
 
-    // Independent vegetation follows the existing ten shape ranges. The
-    // state stores the growth stage and only the upright pose is valid.
-    pub const FLOWER: Self = Self(101);
-    pub const MUSHROOM: Self = Self(102);
-    pub const BUSH: Self = Self(103);
-    pub const CROP: Self = Self(104);
-    pub const LONG_GRASS: Self = Self(105);
-    // Standing water is generated. Players place springs, and the world
-    // computes the remaining states as distance from the closest spring.
-    pub const WATER: Self = Self(106);
-    pub const SPRING: Self = Self(Self::WATER.0 | (1 << Self::STATE_SHIFT));
+    pub const FLOWER: Self = Self(19);
+    pub const MUSHROOM: Self = Self(20);
+    pub const BUSH: Self = Self(21);
+    pub const CROP: Self = Self(22);
+    pub const LONG_GRASS: Self = Self(23);
     pub const PLANTS: [Self; 5] = [
         Self::FLOWER,
         Self::MUSHROOM,
@@ -92,21 +155,11 @@ impl Block {
         Self::LONG_GRASS,
     ];
 
-    // Keep the original ten shapes at IDs 1–100. Each shape in the
-    // second range has eight terrain materials, starting after water.
-    pub const SNOW: Self = Self(107);
-    pub const DRY_GRASS: Self = Self(108);
-    pub const MUD: Self = Self(109);
-    pub const NEEDLES: Self = Self(110);
-    pub const LEAVES: Self = Self(111);
-    pub const CACTUS: Self = Self(112);
-    pub const ACACIA: Self = Self(113);
-    pub const SANDSTONE: Self = Self(114);
-    const MATERIALS: u16 = Self::SAND.id();
-    const BIOME_MATERIALS: u16 = Self::SANDSTONE.id() - Self::SNOW.id() + 1;
-    pub const MATERIAL_COUNT: usize = (Self::MATERIALS + Self::BIOME_MATERIALS) as usize + 1;
-    pub const COUNT: usize =
-        Self::SNOW.id() as usize + Self::BIOME_MATERIALS as usize * Shape::ALL.len();
+    // Players place springs. The solver computes the other flow states.
+    pub const WATER: Self = Self(24);
+    pub const SPRING: Self = Self(Self::WATER.0 | (1 << Self::STATE_SHIFT));
+    pub const MATERIAL_COUNT: usize = 1 + Self::SOLIDS.len(); // Includes air.
+    pub const COUNT: usize = Self::MATERIAL_COUNT + Self::PLANTS.len() + 1;
     pub const PALETTE: [Self; 12] = [
         Self::GRASS,
         Self::STONE,
@@ -122,40 +175,44 @@ impl Block {
         Self::SPRING,
     ];
 
+    // ID: 0..15, state: 16..20, orientation: 21..25, shape: 26..31.
     const STATE_SHIFT: u32 = 16;
     const ORIENTATION_SHIFT: u32 = 21;
+    const SHAPE_SHIFT: u32 = 26;
     const FIELD_MASK: u32 = 0x1f;
 
     pub const fn new(id: u16, state: u8, orientation: u8) -> Option<Self> {
+        Self::shaped(id, state, orientation, Shape::Cube)
+    }
+
+    /// The same validation applies to new pieces, saved cells and network edits.
+    pub const fn shaped(id: u16, state: u8, orientation: u8, shape: Shape) -> Option<Self> {
+        let kind = Self(id as u32);
         if state > Self::FIELD_MASK as u8
-            || orientation >= 24
-            || (Self(id as u32).is_plant() && (state > 3 || orientation != 0))
-            || (id == Self::WATER.id() && (state > super::water::LAST_STATE || orientation != 0))
-            || (id == 0 && (state != 0 || orientation != 0))
+            || !shape.allows_orientation(orientation)
+            || (kind.is_plant() && (state > 3 || orientation != 0))
+            || (kind.is_water() && (state > super::water::LAST_STATE || orientation != 0))
+            || (kind.is_air() && (state != 0 || orientation != 0))
         {
             return None;
         }
-        let shape = Self(id as u32).shape();
-        if !matches!(shape, Shape::Cube)
-            && (orientation >= 16
-                || !(orientation.is_multiple_of(4) || (shape.is_shallow() && orientation % 4 == 2)))
-        {
+        if !matches!(shape, Shape::Cube) && (!kind.is_known() || !kind.is_solid()) {
             return None;
         }
         Some(Self(
             id as u32
                 | ((state as u32) << Self::STATE_SHIFT)
-                | ((orientation as u32) << Self::ORIENTATION_SHIFT),
+                | ((orientation as u32) << Self::ORIENTATION_SHIFT)
+                | ((shape as u32) << Self::SHAPE_SHIFT),
         ))
     }
 
-    /// Reject nonzero reserved bits, unused rotations and metadata on air.
     pub const fn from_raw(value: u32) -> Option<Self> {
         let block = Self(value);
-        if value >> 26 != 0 {
+        let Some(shape) = Shape::from_code((value >> Self::SHAPE_SHIFT) as u8) else {
             return None;
-        }
-        Self::new(block.id(), block.state(), block.orientation())
+        };
+        Self::shaped(block.id(), block.state(), block.orientation(), shape)
     }
 
     pub const fn raw(self) -> u32 {
@@ -197,35 +254,24 @@ impl Block {
     }
 
     pub const fn shape(self) -> Shape {
-        if self.id() >= Self::SNOW.id() && self.is_known() {
-            Shape::ALL[((self.id() - Self::SNOW.id()) / Self::BIOME_MATERIALS) as usize]
-        } else if self.id() > Self::MATERIALS && self.id() < Self::FLOWER.id() {
-            Shape::ALL[((self.id() - 1) / Self::MATERIALS) as usize]
-        } else {
-            Shape::Cube
-        }
+        // Block's inner word is private. All constructors validate the index.
+        Shape::ALL[(self.0 >> Self::SHAPE_SHIFT) as usize]
     }
 
-    const fn shape_stride(self) -> u16 {
-        if self.id() >= Self::SNOW.id() {
-            Self::BIOME_MATERIALS
-        } else {
-            Self::MATERIALS
-        }
-    }
-
-    /// Base cube for texture and inventory lookups. Preserve unknown IDs.
+    /// A material always keeps the same ID across every shape and pose.
     pub const fn material(self) -> Self {
-        Self((self.id() - self.shape() as u16 * self.shape_stride()) as u32)
+        self.kind()
     }
 
     pub const fn with_shape(self, shape: Shape) -> Option<Self> {
-        if self.is_air() || !self.is_known() || (!self.is_solid() && !matches!(shape, Shape::Cube))
-        {
+        if self.is_air() || !self.is_known() {
             return None;
         }
-        let id = self.material().id() + shape as u16 * self.shape_stride();
-        Self::new(id, self.state(), self.orientation())
+        Self::shaped(self.id(), self.state(), self.orientation(), shape)
+    }
+
+    pub const fn with_orientation(self, orientation: u8) -> Option<Self> {
+        Self::shaped(self.id(), self.state(), orientation, self.shape())
     }
 
     /// On shallow pieces a half turn of roll reflects the surface vertically.
@@ -278,7 +324,7 @@ impl Block {
         }
         let shape = match heights {
             [0, 0, 0, 0] => return Some(Self::AIR),
-            [1, 1, 1, 1] => return Self::new(material.material().id(), material.state(), 0),
+            [1, 1, 1, 1] => return Self::new(material.id(), material.state(), 0),
             _ => match heights.iter().filter(|&&h| h == 1).count() {
                 1 => Shape::Outer,
                 2 => Shape::Ramp,
@@ -286,9 +332,8 @@ impl Block {
                 _ => return None,
             },
         };
-        let kind = material.material().with_shape(shape)?;
         [0, 4, 8, 12].into_iter().find_map(|orientation| {
-            let block = Self::new(kind.id(), material.state(), orientation)?;
+            let block = Self::shaped(material.id(), material.state(), orientation, shape)?;
             (block.heights() == heights).then_some(block)
         })
     }
@@ -303,17 +348,17 @@ impl Block {
         let high = *thickness.iter().max()?;
         match (base, high) {
             (0, 0) => return Some(Self::AIR),
-            (2, 2) => return Self::new(material.material().id(), material.state(), 0),
+            (2, 2) => return Self::new(material.id(), material.state(), 0),
             (0, 1) | (1, 2) => (),
             _ => return None,
         }
         let profile = Self::from_heights(material, thickness.map(|h| h - base))?;
-        let shape = Shape::ALL[profile.shape() as usize + 3 * (1 + usize::from(base))];
-        let id = material.material().with_shape(shape)?.id();
-        Self::new(
-            id,
+        let shape = profile.shape().shallow(base == 1)?;
+        Self::shaped(
+            material.id(),
             material.state(),
             profile.orientation() + if inverted { 2 } else { 0 },
+            shape,
         )
     }
 
@@ -384,7 +429,7 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn packed_layout_keeps_all_three_fields_independent() {
+    fn cubes_keep_the_full_id_state_and_orientation_ranges() {
         assert_eq!(size_of::<Block>(), 4);
         assert_eq!(size_of::<crate::Chunk>(), 16 * 1024);
         assert_eq!(Block::default().raw(), 0);
@@ -409,30 +454,29 @@ mod tests {
     }
 
     #[test]
-    fn shapes_have_unique_ids_and_match_their_rotated_surface() {
-        let mut ids = HashSet::new();
-        for id in (1..=Block::MATERIALS).chain(Block::SNOW.id()..=Block::SANDSTONE.id()) {
+    fn every_solid_retains_its_id_and_matches_its_rotated_surface() {
+        let mut values = HashSet::new();
+        for material in Block::SOLIDS {
+            let id = material.id();
             for shape in Shape::ALL {
                 let base = Block::new(id, 31, 0).unwrap();
                 let block = base.with_shape(shape).unwrap();
                 assert!(block.is_known() && block.is_solid());
-                assert_eq!(
-                    block.id(),
-                    id + shape as u16 * if id <= 10 { 10 } else { 8 }
-                );
-                assert!(ids.insert(block.id()));
+                assert_eq!(block.id(), id);
+                assert_eq!(block.raw(), base.raw() | ((shape as u32) << 26));
+                assert!(values.insert(block.raw()));
                 assert_eq!(block.shape(), shape);
                 assert_eq!(block.material(), base.kind());
                 assert_eq!(block.with_shape(Shape::Cube), Some(base));
                 assert_eq!(block.is_editable(), id <= 6);
                 for orientation in [0, 4, 8, 12] {
-                    let b = Block::new(block.id(), 31, orientation).unwrap();
+                    let b = block.with_orientation(orientation).unwrap();
                     assert_eq!(Block::from_raw(b.raw()), Some(b));
                     if shape.is_shallow() {
                         let halves = b.bounds_at_corners()[1].map(|h| (2. * h) as u8);
                         assert_eq!(Block::from_shallow(base, halves, false), Some(b));
                         let inverse = Block::from_shallow(base, halves, true).unwrap();
-                        assert_eq!(inverse, Block::new(b.id(), 31, orientation + 2).unwrap());
+                        assert_eq!(inverse, b.with_orientation(orientation + 2).unwrap());
                         assert_eq!(
                             inverse.bounds_at_corners(),
                             [halves.map(|h| 1. - f32::from(h) * 0.5), [1.; 4]]
@@ -453,7 +497,57 @@ mod tests {
                 }
             }
         }
-        assert_eq!(ids.len() + 1 + Block::PLANTS.len() + 1, Block::COUNT);
+        assert_eq!(values.len(), Block::SOLIDS.len() * Shape::ALL.len());
+    }
+
+    #[test]
+    fn packed_fields_round_trip_independently_for_all_shapes() {
+        let kinds = [Block::AIR]
+            .into_iter()
+            .chain(Block::SOLIDS)
+            .chain(Block::PLANTS)
+            .chain([Block::WATER]);
+        assert_eq!(
+            kinds.map(Block::id).collect::<Vec<_>>(),
+            (0..Block::COUNT as u16).collect::<Vec<_>>()
+        );
+        for (code, shape) in Shape::ALL.into_iter().enumerate() {
+            assert_eq!(shape as usize, code);
+            assert_eq!(Shape::from_code(code as u8), Some(shape));
+            for solid in Block::SOLIDS {
+                for state in 0..32u8 {
+                    for orientation in [0u8, 4, 8, 12] {
+                        let raw = u32::from(solid.id())
+                            | u32::from(state) << 16
+                            | u32::from(orientation) << 21
+                            | (code as u32) << 26;
+                        let b = Block::from_raw(raw).unwrap();
+                        assert_eq!(b.raw(), raw);
+                        assert_eq!(
+                            (b.material(), b.state(), b.orientation(), b.shape()),
+                            (solid, state, orientation, shape)
+                        );
+                        assert_eq!(
+                            Block::shaped(solid.id(), state, orientation, shape),
+                            Some(b)
+                        );
+                        assert_eq!(
+                            b.with_shape(Shape::Cube),
+                            Block::new(solid.id(), state, orientation)
+                        );
+                    }
+                }
+            }
+        }
+        // A flipped shallow slope cannot silently lose its roll when the
+        // new shape disallows it.
+        let flipped = Block::shaped(4, 29, 14, Shape::HighOuter).unwrap();
+        assert_eq!(flipped.with_shape(Shape::Outer), None);
+        assert_eq!(
+            flipped.with_shape(Shape::LowRamp).unwrap().orientation(),
+            14
+        );
+        assert_eq!(flipped.with_orientation(16), None);
     }
 
     #[test]
@@ -514,8 +608,21 @@ mod tests {
         for bit in 16..32 {
             assert!(Block::from_raw(1 << bit).is_none());
         }
-        for bit in 26..32 {
-            assert!(Block::from_raw(1 | 1 << bit).is_none());
+        // Reserved shape codes, including values with the top bit set,
+        // must never fall back to a cube or wrap to a valid shape.
+        for code in Shape::ALL.len() as u32..64 {
+            assert_eq!(Shape::from_code(code as u8), None);
+            assert!(Block::from_raw(1 | code << 26).is_none());
+        }
+        assert_eq!(Shape::from_code(64), None);
+        for b in [Block::AIR, Block::WATER, Block::SPRING]
+            .into_iter()
+            .chain(Block::PLANTS)
+        {
+            for shape in Shape::ALL.into_iter().skip(1) {
+                assert!(b.with_shape(shape).is_none());
+                assert!(Block::from_raw(b.raw() | (shape as u32) << 26).is_none());
+            }
         }
     }
 

@@ -1,6 +1,7 @@
 // Run against make run. Use --webgpu or --rgbm to exercise the other rendering paths.
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import { packed, water } from "./blocks.mjs";
 
 const origin = new URL(process.argv.slice(2).find(a => !a.startsWith("--")) || "http://localhost:8080").origin;
 const webgpu = process.argv.includes("--webgpu");
@@ -173,14 +174,14 @@ try {
     assert.equal(cells.size * 4, changes.length, "Duplicate water edit");
     return cells;
   }
-  const spring = 106 | (1 << 16);
+  const spring = packed(water, { state: 1 });
   const filled = await edit(11, spring);
   // Flow crosses both chunk seams and stops at the walls or seven steps.
   const expected = new Map();
   for (let x = -4; x <= 4; x++) {
     for (let z = -4; z <= 3; z++) {
       const distance = Math.abs(x) + Math.abs(z);
-      if (distance <= 7) expected.set(x + "," + z, 106 | ((distance + 1) << 16));
+      if (distance <= 7) expected.set(x + "," + z, packed(water, { state: distance + 1 }));
     }
   }
   assert.deepEqual(filled, expected);
@@ -203,16 +204,16 @@ try {
 
   // Use a non-reflective bed so that only the water can mirror the lamp.
   // Hold time, camera, ripples and the actual light from the lamp fixed.
-  await page.evaluate(() => {
+  await page.evaluate(water => {
     const blocks = [0, 19, -2, 5];
     for (let x = -4; x <= 4; x++) {
-      for (let z = -4; z <= 3; z++) blocks.push(x, 15, z, 10, x, 16, z, 106);
+      for (let z = -4; z <= 3; z++) blocks.push(x, 15, z, 10, x, 16, z, water);
     }
     game.apply_batch(blocks.map(BigInt));
     game.set_time_of_day(900);
     game.set_water_tool(false);
     still();
-  });
+  }, water);
   const off = await shot("mirror-off");
   await page.evaluate(() => { game.set_reflections(true); still(); });
   const on = await shot("mirror-on");

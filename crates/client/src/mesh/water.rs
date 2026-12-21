@@ -247,8 +247,7 @@ mod tests {
         let lights = LightMap::uniform(Light::SKY);
         for shape in Shape::ALL.into_iter().skip(1) {
             for turn in [0, 4, 8, 12] {
-                let id = Block::SAND.with_shape(shape).unwrap().id();
-                let bed = Block::new(id, 0, turn).unwrap();
+                let bed = Block::shaped(Block::SAND.id(), 0, turn, shape).unwrap();
                 for state in [0, 2, 5, 8] {
                     let source = Block::new(Block::WATER.id(), state, 0).unwrap();
                     let h = source.water_height();

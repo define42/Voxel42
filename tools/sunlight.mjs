@@ -2,6 +2,7 @@
 // Run against make run with the same Playwright installation as tools/pbr.mjs.
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import { garden } from "./blocks.mjs";
 
 const origin = new URL(process.argv.slice(2).find(a => !a.startsWith("--")) || "http://localhost:8080").origin;
 const webgpu = process.argv.includes("--webgpu");
@@ -32,13 +33,12 @@ try {
     body: '<body style="margin:0"><canvas width="1440" height="840"></canvas>',
   }));
   await page.goto(origin + "/");
-  const { backend, lighting } = await page.evaluate(async webgpu => {
+  const { backend, lighting } = await page.evaluate(async ({ webgpu, garden }) => {
     const { default: init, start } = await import("./pkg/voxel42.js");
     await init();
 
     // The thin upper and lower slopes frame the slate and brick wheel.
-    const grass = 1, slate = 2, wood = 3, amber = 4, crystal = 5, brick = 6, red = 8, sand = 10;
-    const turn = (block, rotation) => block | (rotation << 21);
+    const { grass, slate, cedar, amber, crystal, brick, red, sand, flower, longGrass, form, turn } = garden;
     const blocks = [];
     for (let x = -12; x <= 12; x++) {
       const d = Math.abs(x), inward = x < 0 ? 4 : 12;
@@ -48,26 +48,26 @@ try {
           let b = 0;
           if (y === 15) {
             b = path ? slate : grass;
-            if (d === 2 || z === -3) b = turn(wood, z === -3 ? 3 : 16);
+            if (d === 2 || z === -3) b = cedar + turn[z === -3 ? 3 : 16];
             if (d < 2 && Math.abs(z - 4) + d === 1) b = sand;
             if (d === 0 && z === 4) b = brick;
           }
           if (y === 16 && !path) {
-            if ((7 * x + 3 * z) % 4 === 0) b = 101 | (3 << 16);
-            else if ((x + z) % 3) b = 105 | (3 << 16);
+            if ((7 * x + 3 * z) % 4 === 0) b = flower;
+            else if ((x + z) % 3) b = longGrass;
           }
 
           // Crystal lanterns between the flower beds, with sloped caps.
           if ((z === 5 || z === -1) && d === 4) {
             if (y === 16) b = brick;
-            if (y === 17) b = wood;
+            if (y === 17) b = cedar;
             if (y === 18) b = crystal;
-            if (y === 19) b = turn(42, inward);
+            if (y === 19) b = slate + form.lowRamp + turn[inward];
           }
           // Broad canopies frame the wheel, with a folded rim at each corner.
           const dx = d - 9, dz = z - 2;
           const radius = Math.max(Math.abs(dx), Math.abs(dz));
-          if (!radius && y >= 16 && y <= 22) b = wood;
+          if (!radius && y >= 16 && y <= 22) b = cedar;
           if (radius <= 3 && y >= 20 && y <= 23) {
             const high = 23 - Math.max(radius - 1, 0);
             const leaf = x < 0 ? red : amber;
@@ -75,15 +75,15 @@ try {
             const corner = Math.abs(dx) === Math.abs(dz);
             let dir = radius === Math.abs(dx) ? face : dz < 0 ? 8 : 0;
             if (corner) dir = face === 4 ? (dz < 0 ? 4 : 0) : (dz < 0 ? 8 : 12);
-            if (radius === 3 && y === 20) b = turn(leaf + (corner ? 60 : 40), dir + 2);
+            if (radius === 3 && y === 20) b = leaf + (corner ? form.lowOuter : form.lowRamp) + turn[dir + 2];
             else if (radius > 0 && y < high) b = leaf;
-            if (y === high) b = radius > 1 ? turn(leaf + (corner ? 30 : 10), dir) : leaf;
+            if (y === high) b = radius > 1 ? leaf + (corner ? form.outer : form.ramp) + turn[dir] : leaf;
           }
           // Three broad steps lead to the wheel at the end of the garden.
           if (d <= 6 && y >= 16 && y <= 18 && z >= -8) {
             const edge = 15 - y - Math.min(2, Math.max(0, d - 2));
-            if (z <= edge) b = z === edge ? 12 : slate;
-            if (d === 3 && z <= edge + 1) b = z === edge + 1 ? 16 : brick;
+            if (z <= edge) b = z === edge ? slate + form.ramp : slate;
+            if (d === 3 && z <= edge + 1) b = z === edge + 1 ? brick + form.ramp : brick;
             if (d === 6 && z === edge - 1) b = brick;
           }
           if (z === -5 || z === -6) {
@@ -92,7 +92,7 @@ try {
             const bevel = d + level;
             if (rim <= 5 && bevel <= 7 && (rim >= 4 || bevel >= 6)) {
               b = rim === 5 || bevel === 7 ? slate : brick;
-              if (bevel === 7 && level < 5 && y > 22) b = turn(12, inward);
+              if (bevel === 7 && level < 5 && y > 22) b = slate + form.ramp + turn[inward];
               if (!d || !level) b = crystal;
             }
           }
@@ -149,7 +149,7 @@ try {
       window.removeTowers = () => { game.apply_batch(remove.map(BigInt)); draw(); };
     };
     return { backend: game.backend(), lighting: game.lighting_info() };
-  }, webgpu);
+  }, { webgpu, garden });
   assert.equal(backend, webgpu ? "WebGPU" : "WebGL 2");
   if (rgbm) assert.match(lighting, /HDR RGBM/);
   const suffix = webgpu ? "-webgpu" : rgbm ? "-rgbm" : "";

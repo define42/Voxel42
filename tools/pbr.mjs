@@ -2,6 +2,7 @@
 // the terrace, then observe the same tile from a right angle.
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import { garden } from "./blocks.mjs";
 
 const origin = new URL(process.argv.slice(2).find(a => !a.startsWith("--")) || "http://localhost:8080").origin;
 const webgpu = process.argv.includes("--webgpu");
@@ -18,18 +19,18 @@ try {
     body: '<body style="margin:0"><canvas width="1440" height="840"></canvas>',
   }));
   await page.goto(origin + "/");
-  const backend = await page.evaluate(async webgpu => {
+  const backend = await page.evaluate(async ({ webgpu, garden }) => {
     const { default: init, start } = await import("./pkg/voxel42.js");
     await init();
 
-    const grass = 1, slate = 2, cedar = 3, crystal = 5, brick = 6;
-    const orient = (block, rotation) => block | (rotation << 21);
-    const beam = orient(cedar, 3), rail = orient(cedar, 16);
+    const { grass, slate, cedar, crystal, brick, flower, longGrass, form, turn } = garden;
+    const beam = cedar + turn[3], rail = cedar + turn[16];
     // Each lantern stands on a plinth of four slate ramps and four outer corners.
+    const ramp = slate + form.ramp, outer = slate + form.outer;
     const plinth = [
-      [orient(32, 4), orient(12, 8), orient(32, 8)],
-      [orient(12, 4), brick,         orient(12, 12)],
-      [32,            12,            orient(32, 12)],
+      [outer + turn[4], ramp + turn[8], outer + turn[8]],
+      [ramp + turn[4],  brick,          ramp + turn[12]],
+      [outer,           ramp,           outer + turn[12]],
     ];
     const blocks = [];
     // The colonnade is open to the north. Keep the two observation paths
@@ -39,29 +40,29 @@ try {
       for (let z = -7; z <= 11; z++) {
         const path = Math.abs(z) <= 1;
         if (d > 7 && !path) continue;
-        const garden = d >= 3 && !path;
+        const planted = d >= 3 && !path;
         for (let y = 5; y <= 15; y++) {
           let b = 0;
           if (y === 5) b = d <= 1 || path ? slate : d === 2 ? rail : grass;
-          if (y === 6 && garden) {
-            if ((d + z) % 3 === 0) b = 101 | (3 << 16);
-            else if ((7 * d + z) % 4) b = 105 | (3 << 16);
+          if (y === 6 && planted) {
+            if ((d + z) % 3 === 0) b = flower;
+            else if ((7 * d + z) % 4) b = longGrass;
           }
           const dx = x < 0 ? x + 4 : x - 4, dz = z - 4;
           if (y === 6 && Math.abs(dx) <= 1 && Math.abs(dz) <= 1) b = plinth[dz + 1][dx + 1];
           if (d === 4 && dz === 0) {
             if (y === 7) b = cedar;
             if (y === 8) b = crystal;
-            if (y === 9) b = 42;
+            if (y === 9) b = slate + form.lowRamp;
           }
           // Gabled cedar entrance framing the sun.
           if (z === -6) {
             const span = Math.abs(x - 1), inward = x < 1 ? 4 : 12;
             if (span === 4 && y >= 6 && y <= 11) b = y === 6 || y === 11 ? brick : cedar;
-            if (span === 3 && y === 11) b = orient(73, x > 1 ? 6 : 14);
+            if (span === 3 && y === 11) b = cedar + form.highRamp + turn[x > 1 ? 6 : 14];
             if (span <= 5 && y === 12) b = span === 0 ? crystal : beam;
-            if (span <= 5 && y === 13) b = span === 5 ? orient(42, inward) : slate;
-            if (span <= 2 && y === 14) b = span === 0 ? brick : orient(span === 2 ? 46 : 76, inward);
+            if (span <= 5 && y === 13) b = span === 5 ? slate + form.lowRamp + turn[inward] : slate;
+            if (span <= 2 && y === 14) b = span === 0 ? brick : brick + (span === 2 ? form.lowRamp : form.highRamp) + turn[inward];
           }
           if (d === 6 && !path && y === 6) b = brick;
           if (d === 6 && !path && y === 7) b = rail;
@@ -92,7 +93,7 @@ try {
     const materials = { slate, grass, crystal };
     window.replacePatch = name => { game.apply(1n, 5n, 0n, materials[name]); draw(); };
     return game.backend();
-  }, webgpu);
+  }, { webgpu, garden });
   assert.equal(backend, webgpu ? "WebGPU" : "WebGL 2");
   const suffix = webgpu ? "-webgpu" : "";
   await page.screenshot({ path: "dist/pbr-art/hero" + suffix + ".png" });

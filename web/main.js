@@ -1,4 +1,4 @@
-import init, { start, atlas } from "./pkg/voxel42.js";
+import init, { start, atlas, palette } from "./pkg/voxel42.js";
 import { combatHud } from "./combat.js";
 import { Sound } from "./sound.js";
 import { joinRoom } from "./room.js";
@@ -100,7 +100,7 @@ async function boot() {
     game = await create(true);
   }
   document.body.dataset.backend = game.backend();
-  const bar = inventory(atlas(), sound, game);
+  const bar = inventory(atlas(), palette(), sound, game);
   // A mouse click should return Space to the game. Keep focus for keyboard users.
   el("hud").addEventListener("click", event => {
     if (event.detail > 0) event.target.closest("button")?.blur();
@@ -130,7 +130,7 @@ async function boot() {
   const combat = combatHud(game, sound, notify, record => save?.putRespawn(record).catch(noSave));
   let disconnected = false;
   function edited(value) {
-    sound.play((value & 65535) === 106 || (value === 0 && bar.water) ? "splash" : value === 0 ? "break" : "place");
+    sound.play((value & 0xffff) === bar.waterId || (value === 0 && bar.water) ? "splash" : value === 0 ? "break" : "place");
     el("message").textContent = "";
   }
   const room = session?.attach(game, {
@@ -162,13 +162,13 @@ async function boot() {
     const target = place ? null : game.target_info();
     const batch = game.apply(...cell);
     edited(cell[3]);
-    if (target && bar.isPlant(target[0]) && target[1] === 3) {
+    if (target && bar.plantName(target[0]) && target[1] === 3) {
       notify(bar.harvest(target[0]));
     }
     save?.putBatch(batch).catch(noSave);
   }
 
-  const performancePanel = monitor(game, distance);
+  const performancePanel = monitor(game, distance, bar);
   const bloom = el("bloom"), shadows = el("shadows"), exposure = el("exposure");
   const reflections = el("reflections"), sunPosition = el("sun-position");
   const volumetrics = el("volumetrics");

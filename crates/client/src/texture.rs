@@ -11,18 +11,9 @@ pub const WATER_ROW: usize = Block::MATERIAL_COUNT + 4 * Block::PLANTS.len();
 pub const ROWS: usize = WATER_ROW + 1;
 const _: () = assert!(ROWS <= i8::MAX as usize + 1);
 
-// Skip the original shaped block IDs and vegetation between the two
-// ranges of solid materials. Only the base cubes need atlas rows.
-const ID_GAP: u16 = Block::SNOW.id() - Block::SAND.id() - 1;
-
-pub fn solid_at(row: usize) -> Block {
-    let id = row as u16;
-    let offset = if id > Block::SAND.id() { ID_GAP } else { 0 };
-    Block::new(id + offset, 0, 0).unwrap()
-}
-
-/// GPU rows are small signed indices. Unknown block IDs share the stone
-/// texture, leaving negative rows free for sky, blades and explorers.
+/// Air and solid IDs index the first rows directly, regardless of shape.
+/// Only known IDs can be narrowed to the signed GPU index. Unknown IDs
+/// share the stone texture, leaving negative rows free for special meshes.
 pub fn atlas_row(block: Block) -> i8 {
     if block.is_water() {
         WATER_ROW as i8
@@ -31,9 +22,7 @@ pub fn atlas_row(block: Block) -> i8 {
         let stage = usize::from(3 - block.state());
         (Block::MATERIAL_COUNT + stage * Block::PLANTS.len() + species) as i8
     } else if block.is_known() {
-        let id = block.material().id();
-        let offset = if id >= Block::SNOW.id() { ID_GAP } else { 0 };
-        (id - offset) as i8
+        block.id() as i8
     } else {
         Block::STONE.id() as i8
     }
@@ -398,7 +387,7 @@ mod tests {
             let row = atlas_row(block) as usize;
             // These are also the row numbers used by ground() in renderer/surfaces.wgsl.
             assert_eq!(row, 11 + i);
-            assert_eq!(solid_at(row), block);
+            assert_eq!(Block::SOLIDS[row - 1], block);
             assert!(tiles.insert(&image[row * row_bytes..(row + 1) * row_bytes]));
         }
         assert_eq!(atlas_row(Block::new(Block::FLOWER.id(), 3, 0).unwrap()), 19);
@@ -424,11 +413,13 @@ mod tests {
 
     #[test]
     fn all_solid_shapes_have_procedural_coordinates() {
-        for row in 1..Block::MATERIAL_COUNT {
-            let block = solid_at(row);
+        for (i, block) in Block::SOLIDS.into_iter().enumerate() {
+            let row = i + 1;
             assert_eq!(atlas_row(block) as usize, row);
             for shape in voxel42_world::Shape::ALL {
                 let piece = block.with_shape(shape).unwrap();
+                assert_eq!(piece.shape(), shape);
+                assert_eq!(piece.id(), block.id());
                 assert_ne!(piece.mapping(), Mapping::Individual);
                 assert_eq!(atlas_row(piece) as usize, row);
             }

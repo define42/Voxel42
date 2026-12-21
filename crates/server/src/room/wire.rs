@@ -8,8 +8,8 @@ use voxel42_world::{
     player::Position,
 };
 
-// Both peers must generate the same wild plants for targeting and harvesting.
-const VERSION: u8 = 16;
+// Version 17 moves the shape out of the block ID and into bits 26–31.
+const VERSION: u8 = 17;
 const MIN_RADIUS: u8 = 2;
 pub const MAX_RADIUS: u8 = 8;
 
@@ -139,8 +139,8 @@ pub fn leave(out: &mut Vec<u8>, id: u32) {
     out.extend(id.to_le_bytes());
 }
 
-// Only offset grain needs the extended record. The original 32-bit block
-// and all client-to-server edit proposals stay unchanged.
+// Shape, orientation, state and ID all fit in the 32-bit value. Only
+// offset grain needs the extended record.
 fn write_edit(out: &mut Vec<u8>, edit: &Edit) {
     write_cell(out, edit.cell);
     out.extend(edit.value.to_le_bytes());
@@ -227,7 +227,7 @@ pub fn error(out: &mut Vec<u8>, message: &str) {
 mod tests {
     use super::*;
     use glam::vec3;
-    use voxel42_world::HORIZONTAL_LIMIT;
+    use voxel42_world::{Block, HORIZONTAL_LIMIT, Shape};
 
     const FAR: i64 = (1 << 53) + 1;
 
@@ -289,14 +289,17 @@ mod tests {
         for n in [FAR + 1, -32767, -FAR - 1] {
             bytes.extend(n.to_le_bytes());
         }
-        bytes.extend(0x02ff_0003_u32.to_le_bytes());
+        bytes.extend(0x25df_0003_u32.to_le_bytes());
         assert_eq!(bytes.len(), 78);
         let Kind::Edit { pitch, cell, value } = action(&bytes).unwrap().kind else {
             panic!("expected edit")
         };
         assert_eq!(pitch, 0.125);
         assert_eq!(cell, I64Vec3::new(FAR + 1, -32767, -FAR - 1));
-        assert_eq!(value, 0x02ff_0003);
+        assert_eq!(
+            Block::from_raw(value).unwrap(),
+            Block::shaped(Block::WOOD.id(), 31, 14, Shape::HighOuter).unwrap()
+        );
     }
 
     #[test]
@@ -407,13 +410,15 @@ mod tests {
     fn server_headers_and_variable_record_boundaries_match_the_wire() {
         let change = Edit {
             cell: I64Vec3::new(-FAR, 1, FAR),
-            value: 0x02ff_0003,
+            value: Block::shaped(Block::WOOD.id(), 31, 14, Shape::HighOuter)
+                .unwrap()
+                .raw(),
             grain: 0,
         };
         let mut start = welcome(42, u32::MAX, true, 256, 0x010203);
         assert_eq!(
             start,
-            [17, 16, 42, 0, 0, 0, 255, 255, 255, 255, 1, 0, 1, 3, 2, 1, 0]
+            [17, 17, 42, 0, 0, 0, 255, 255, 255, 255, 1, 0, 1, 3, 2, 1, 0]
         );
         snapshot(&mut start, &change);
         assert_eq!(start.len(), 46);
@@ -421,21 +426,19 @@ mod tests {
         let cell = &start[18..];
         assert_eq!(cell[..8], (-FAR).to_le_bytes());
         assert_eq!(cell[16..24], FAR.to_le_bytes());
-        assert_eq!(cell[24..], [3, 0, 255, 2]);
+        assert_eq!(cell[24..], [3, 0, 0xdf, 0x25]);
 
         let mut updates = batch(255);
         edit(&mut updates, 42, &change);
         leave(&mut updates, 7);
         error(&mut updates, "é");
         clock(&mut updates, 0x010203);
-        harvest(&mut updates, 104);
+        harvest(&mut updates, Block::CROP.id());
         assert_eq!(updates[..8], [18, 255, 0, 5, 42, 0, 0, 0]);
         assert_eq!(&updates[8..36], cell);
         assert_eq!(
             updates[36..],
-            [
-                3, 7, 0, 0, 0, 6, 2, 0, 0xc3, 0xa9, 10, 3, 2, 1, 0, 9, 104, 0
-            ]
+            [3, 7, 0, 0, 0, 6, 2, 0, 0xc3, 0xa9, 10, 3, 2, 1, 0, 9, 22, 0]
         );
 
         let timber = Edit {

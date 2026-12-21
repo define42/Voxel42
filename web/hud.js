@@ -6,7 +6,6 @@ const waterSlot = names.length - 1;
 const slotKeys = "1234567890-=";
 const slotCodes = Array.from(slotKeys, key => key === "-" ? "Minus" : key === "=" ? "Equal" : "Digit" + key);
 const stages = ["Planted", "Sprout", "Growing", "Mature"];
-const firstPlantId = 101;
 
 // Each plant has a transparent mature sprite in the first column of the atlas.
 function plantIcon(tile, species) {
@@ -51,7 +50,9 @@ function icon(tile, block, profile, rise = 0, flipped = false) {
   return canvas;
 }
 
-export function inventory(atlas, sound, game) {
+export function inventory(atlas, palette, sound, game) {
+  const plantIds = palette.slice(blocks.length, waterSlot);
+  const plantName = id => plants[plantIds.indexOf(id)];
   const bar = document.querySelector("#slots");
   const material = document.querySelector("#material");
   const facing = document.querySelector("#facing");
@@ -80,7 +81,7 @@ export function inventory(atlas, sound, game) {
     key.textContent = slotKeys[i] === "-" ? "−" : slotKeys[i];
     slot.setAttribute("aria-keyshortcuts", slotKeys[i]);
     if (i < blocks.length) {
-      slot.append(icon(tile, i + 1, 0), key);
+      slot.append(icon(tile, palette[i], 0), key);
     } else if (i === waterSlot) {
       slot.append(icon(tile, tile.height / 16 - 1, 0), key);
     } else {
@@ -123,7 +124,7 @@ export function inventory(atlas, sound, game) {
     if (lastIcon !== preview) {
       lastIcon = preview;
       buttons.slice(0, blocks.length).forEach((b, i) => b.firstElementChild.replaceWith(
-        icon(tile, i + 1, shape.selectedIndex, isSlope() ? rise.selectedIndex : 0, flipped())
+        icon(tile, palette[i], shape.selectedIndex, isSlope() ? rise.selectedIndex : 0, flipped())
       ));
     }
     shape.closest("label").hidden = facing.closest("label").hidden = special();
@@ -184,13 +185,14 @@ export function inventory(atlas, sound, game) {
       else if (event.key === "=") select(waterSlot);
       else if (event.key === "-") select(slotKeys.indexOf("-"));
     },
-    isPlant(id) { return plants[id - firstPlantId] !== undefined; },
+    plantName,
+    waterId: palette[waterSlot],
     get active() { return active; },
     get water() { return water(); },
     get orientation() { return special() ? 0 : orientation(); },
     get shape() { return special() ? 0 : shapeId(); },
     target(id, stage, enemy) {
-      const name = water() ? null : plants[id - firstPlantId];
+      const name = water() ? null : plantName(id);
       const ready = name && stage === 3;
       mine.classList.toggle("attack", enemy);
       mine.textContent = enemy ? "Attack" : water() ? "Scoop" : ready ? "Harvest" : name ? "Remove" : "Break";
@@ -201,7 +203,7 @@ export function inventory(atlas, sound, game) {
       plantTarget.querySelector("kbd").hidden = !ready;
     },
     harvest(id) {
-      const species = id - firstPlantId;
+      const species = plantIds.indexOf(id);
       const name = plants[species];
       const count = ++counts[species];
       const slot = buttons[blocks.length + species];
@@ -280,7 +282,7 @@ function climateInfo(game) {
   ];
 }
 
-export function monitor(game, radius) {
+export function monitor(game, radius, bar) {
   const panel = document.querySelector("#stats");
   const shapes = document.querySelector("#shape").options;
   const rises = document.querySelector("#rise").options;
@@ -303,8 +305,8 @@ export function monitor(game, radius) {
       if (target) {
         const [id, state, orientation, shape, roughness, metallic] = target;
         inspection.push("ID " + id + " · State " + state + " · Orientation " + orientation);
-        const plant = plants[id - firstPlantId];
-        if (id === 106) {
+        const plant = bar.plantName(id);
+        if (id === bar.waterId) {
           inspection.push(state === 0 ? "Still water" : "Water spring");
         } else if (plant) {
           inspection.push(plant + " · " + stages[state] + " · " + (state + 1) + "/4");
@@ -312,7 +314,9 @@ export function monitor(game, radius) {
           const profile = (shape-1) % 3 + 1;
           const rise = Math.floor((shape-1) / 3);
           const suffix = rise ? " · " + rises[rise].textContent + (orientation % 4 === 2 ? " · flipped" : "") : "";
-          inspection.push(shapes[profile].textContent + suffix);
+          inspection.push(shapes[profile].textContent + suffix + " · Shape " + shape);
+        } else {
+          inspection.push("Cube · Shape 0");
         }
         inspection.push("Base roughness " + roughness + "% · Metallic " + metallic + "%");
       }

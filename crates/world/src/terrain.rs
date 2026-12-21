@@ -1,4 +1,4 @@
-//! Version 7 of the seeded landscape. Generation only reads world coordinates
+//! Version 8 of the seeded landscape. Generation only reads world coordinates
 //! and the seed, never the load order or contents of neighboring columns.
 mod climate;
 pub(super) mod crown;
@@ -268,7 +268,7 @@ fn beach(p: I64Vec2) -> Option<(i64, Block)> {
     let slope = Block::SAND.with_shape(Shape::Ramp).unwrap();
     Some((
         WATER_LEVEL + 1 + rise,
-        Block::new(slope.id(), 0, facing).unwrap(),
+        slope.with_orientation(facing).unwrap(),
     ))
 }
 
@@ -315,15 +315,15 @@ mod tests {
     use glam::Vec3Swizzles;
 
     #[test]
-    fn seeded_landscape_v7_is_reproducible() {
+    fn seeded_landscape_v8_is_reproducible() {
         // Include vegetation so the client and server agree on every cell.
         for (seed, column, expected) in [
-            (42, i64vec2(0, 0), 0x42f3_3921_b1b2_b723),
-            (42, i64vec2(11, 0), 0x29cb_1f20_562f_1260),
-            (42, i64vec2(2, -8), 0x482e_5b59_6e0e_d288),
-            (u32::MAX, i64vec2(-62_500, 62_499), 0x82f8_0360_f88b_804a),
-            (74_890, i64vec2(2718, -3141), 0x8a69_0a3e_671b_0733),
-            (42, i64vec2(1 << 52, -(1 << 55)), 0x7f20_00f8_c51f_124d),
+            (42, i64vec2(0, 0), 0x8054_4779_5307_e18d),
+            (42, i64vec2(11, 0), 0xf56c_1713_1ba7_84da),
+            (42, i64vec2(2, -8), 0xfd6a_ec71_c9d8_b56a),
+            (u32::MAX, i64vec2(-62_500, 62_499), 0x3a96_1ce3_fe09_dd98),
+            (74_890, i64vec2(2718, -3141), 0x8065_08a3_8772_784f),
+            (42, i64vec2(1 << 52, -(1 << 55)), 0xb8c2_f87d_8a01_8845),
         ] {
             let mut world = World::seeded(seed);
             world.load_column(column);

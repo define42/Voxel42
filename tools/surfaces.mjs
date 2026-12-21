@@ -2,6 +2,7 @@
 // of both a chunk edge and the 256-block pattern wrap at world X = 0.
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import { solids as materials } from "./blocks.mjs";
 
 const url = new URL(process.argv.slice(2).find(a => !a.startsWith("--")) || "http://localhost:8080");
 const webgpu = process.argv.includes("--webgpu");
@@ -46,11 +47,6 @@ try {
   }, webgpu);
   assert.equal(backend, webgpu ? "WebGPU" : "WebGL 2");
   console.log(backend, "mean adjacent pixel changes (0–255) inside old cells, at grid edges, across X = 0, near X = 0");
-  const materials = {
-    grass: 1, slate: 2, cedar: 3, soil: 7, sand: 10, snow: 107, dryGrass: 108, mud: 109, sandstone: 114,
-    amber: 4, red: 8, needles: 110, broadleaf: 111, acacia: 113,
-    brick: 6, moss: 9, cactus: 112, crystal: 5,
-  };
   const capture = async clip => "data:image/png;base64," + (await page.screenshot({ clip })).toString("base64");
   const changedPixels = (before, after) => page.evaluate(async images => {
     const [a, b] = await Promise.all(images.map(window.pixels));

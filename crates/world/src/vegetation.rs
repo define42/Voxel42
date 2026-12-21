@@ -24,10 +24,12 @@ impl Block {
     }
 
     pub fn supports_plant(self) -> bool {
-        matches!(
-            self.kind(),
-            Self::GRASS | Self::SOIL | Self::DRY_GRASS | Self::MUD
-        ) && self.rotate(IVec3::Y) == IVec3::Y
+        matches!(self.shape(), crate::Shape::Cube)
+            && matches!(
+                self.kind(),
+                Self::GRASS | Self::SOIL | Self::DRY_GRASS | Self::MUD
+            )
+            && self.rotate(IVec3::Y) == IVec3::Y
     }
 
     pub fn plant_height(self) -> f32 {
@@ -168,9 +170,9 @@ mod tests {
 
     #[test]
     fn plant_ids_preserve_all_original_blocks_and_enforce_valid_stages() {
-        assert_eq!(Block::COUNT, 187);
+        assert_eq!(Block::COUNT, 25);
         for (i, seed) in Block::PLANTS.into_iter().enumerate() {
-            assert_eq!(seed.id(), 101 + i as u16);
+            assert_eq!(seed.id(), 19 + i as u16);
             assert_eq!(Block::PALETTE[6 + i], seed);
             for state in 0..=3 {
                 let b = Block::new(seed.id(), state, 0).unwrap();
@@ -189,7 +191,7 @@ mod tests {
             assert!(Block::new(seed.id(), 4, 0).is_none());
             assert!(Block::from_heights(seed, [1; 4]).is_none());
         }
-        assert!(!Block::new(187, 0, 0).unwrap().is_known());
+        assert!(!Block::new(Block::COUNT as u16, 0, 0).unwrap().is_known());
     }
 
     #[test]
@@ -288,7 +290,7 @@ mod tests {
         world.set_edit(q, Block::MUSHROOM);
         world.unload_column(column);
         let batch = world.advance_growth(3);
-        assert_eq!(batch, [(p, Block::new(104, 1, 0).unwrap(), 0)]);
+        assert_eq!(batch, [(p, Block::new(Block::CROP.id(), 1, 0).unwrap(), 0)]);
         // No commit yet. A retry should return the same changes.
         assert_eq!(world.advance_growth(0), batch);
         for (cell, block, grain) in batch {
@@ -296,7 +298,7 @@ mod tests {
         }
         world.set_edit(q - I64Vec3::Y, Block::AIR);
         let batch = world.advance_growth(13);
-        assert_eq!(batch, [(p, Block::new(104, 2, 0).unwrap(), 0)]);
+        assert_eq!(batch, [(p, Block::new(Block::CROP.id(), 2, 0).unwrap(), 0)]);
         for (cell, block, grain) in batch {
             world.set_saved_edit(cell, block, grain);
         }

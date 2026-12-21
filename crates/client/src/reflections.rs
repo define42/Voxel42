@@ -136,15 +136,14 @@ mod tests {
     #[test]
     fn plants_are_transparent_and_every_slope_preserves_its_material_and_boundary() {
         assert_eq!(pack(Block::FLOWER, Light::SKY), [0, 0, 15, 0]);
-        for material in 1..Block::MATERIAL_COUNT {
+        for material in Block::SOLIDS {
             for shape in Shape::ALL.into_iter().skip(1) {
-                let id = texture::solid_at(material).with_shape(shape).unwrap().id();
                 for pose in 0..24 {
-                    let Some(block) = Block::new(id, 0, pose) else {
+                    let Some(block) = Block::shaped(material.id(), 0, pose, shape) else {
                         continue;
                     };
                     let [row, heights, ..] = pack(block, Light::DARK);
-                    assert_eq!(row & 127, material as u8);
+                    assert_eq!(row & 127, texture::atlas_row(material) as u8);
                     assert_eq!(row >= 128, block.inverted());
                     assert_ne!(heights, 0);
                     assert_eq!(

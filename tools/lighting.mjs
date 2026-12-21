@@ -2,6 +2,7 @@
 // the only difference between frames is the light reaching the same floor.
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import { garden } from "./blocks.mjs";
 
 const origin = new URL(process.argv.slice(2).find(a => !a.startsWith("--")) || "http://localhost:8080").origin;
 const webgpu = process.argv.includes("--webgpu");
@@ -18,13 +19,13 @@ try {
     body: '<body style="margin:0"><canvas width="1440" height="840"></canvas>',
   }));
   await page.goto(origin + "/");
-  const backend = await page.evaluate(async webgpu => {
+  const backend = await page.evaluate(async ({ webgpu, garden }) => {
     const { default: init, start } = await import("./pkg/voxel42.js");
     await init();
 
     // A vaulted cedar hall straddles the X=0 chunk seam at the normal spawn.
-    const slate = 2, cedar = 3, brick = 6, moss = 9;
-    const beam = cedar | (3 << 21), rail = cedar | (16 << 21);
+    const { slate, cedar, brick, moss, grass, amber, flower, longGrass, form, turn } = garden;
+    const beam = cedar + turn[3], rail = cedar + turn[16];
     const blocks = [];
     for (let x = -6; x <= 10; x++) {
       const d = Math.abs(x - 2);
@@ -37,26 +38,26 @@ try {
           // Two shallow ramps lead to the crystal plinth at (2,8,2).
           if (y === 6 && d + Math.abs(z - 2) <= 2) b = slate;
           if (y === 7 && d === 0 && z === 2) b = cedar;
-          if (y === 6 && d === 0 && z === 4) b = 42;
-          if (y === 6 && d === 0 && z === 3) b = 72;
+          if (y === 6 && d === 0 && z === 4) b = slate + form.lowRamp;
+          if (y === 6 && d === 0 && z === 3) b = slate + form.highRamp;
           if (y === 6 && d === 0 && z === 2) b = brick;
           // Buttresses, trusses with sloped undersides and planted recesses.
           if ((z === -1 || z === 5) && y >= 6) {
             if (d === 5) b = y === 6 || y === 11 ? brick : cedar;
             if (y === 12 && d <= 5) b = beam;
             if (y === 11 && (d === 4 || d === 3)) {
-              b = (d === 4 ? 73 : 43) | ((x > 2 ? 6 : 14) << 21);
+              b = cedar + (d === 4 ? form.highRamp : form.lowRamp) + turn[x > 2 ? 6 : 14];
             }
           }
           if (z === -3 && d <= 4 && y >= 6) {
             if (d === 3 || y === 6) b = cedar;
             if (y === 11) b = beam;
-            if (d + Math.abs(y - 9) === 2) b = 4;
+            if (d + Math.abs(y - 9) === 2) b = amber;
             if (d + Math.abs(y - 9) < 2) b = moss;
           }
           if (d === 5 && z >= 0 && z <= 4) {
-            if (y === 6) b = 1;
-            if (y === 7) b = (z % 2 ? 101 : 105) | (3 << 16);
+            if (y === 6) b = grass;
+            if (y === 7) b = z % 2 ? flower : longGrass;
           }
           blocks.push(x, y, z, b);
         }
@@ -87,7 +88,7 @@ try {
     };
     enter();
     return game.backend();
-  }, webgpu);
+  }, { webgpu, garden });
   assert.equal(backend, webgpu ? "WebGPU" : "WebGL 2");
   // The floor patch lies west of X=0. The crystal is in the next chunk
   // and outside this patch, so only propagated light can change its color.
@@ -143,7 +144,7 @@ try {
   assert.ok(hall.flower[0] > lit.flower[0] + 20, "Daylight did not reach the flower bed");
   // The island at (28,8,35) ends at Z=47. Building outward creates a new
   // column without a streaming event. The emitter itself must appear too.
-  const counts = await page.evaluate(async webgpu => {
+  const counts = await page.evaluate(async ({ webgpu, garden }) => {
     const { start } = await import("./pkg/voxel42.js");
     const game = await start(document.createElement("canvas"), !webgpu, [], undefined, false, 4);
     const meshes = () => {
@@ -151,13 +152,13 @@ try {
       return game.stats()[0];
     };
     const before = meshes();
-    game.apply(28n, 8n, 48n, 5);
+    game.apply(28n, 8n, 48n, garden.crystal);
     const placed = meshes();
     game.apply(28n, 8n, 48n, 0);
     const removed = meshes();
     game.free();
     return [before, placed, removed];
-  }, webgpu);
+  }, { webgpu, garden });
   assert.deepEqual(counts, [counts[0], counts[0] + 1, counts[0]]);
   assert.deepEqual(errors, []);
   console.log("Lighting passed on", backend);

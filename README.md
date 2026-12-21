@@ -32,7 +32,7 @@ make multiplayer   # Shared world, with a Rust server and SQLite
 
 Open [localhost:8080](http://localhost:8080/) and click the world to look around. Press **Ctrl+C** in the terminal to stop the server. If the port is busy, run `make run PORT=9000` and open [localhost:9000](http://localhost:9000/).
 
-For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42-v7.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
+For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42-v8.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
 
 The multiplayer server defaults to a **1,024-player limit**. To change it, start the server with `VOXEL42_MAX_PLAYERS=64 make multiplayer`. The online counter shows the whole world. Each browser receives updates for nearby players, monsters and terrain changes. Use the [load test](docs/testing.md#multiplayer-load-test) to check capacity on your hardware.
 
@@ -174,7 +174,7 @@ Rain at the crossing can turn to snow as you travel into colder country. Clouds 
 
 Voxel42 supports only the current save format, terrain generator and multiplayer protocol during development. Breaking changes can require a fresh world. We keep version checks and skip automatic migrations.
 
-**Terrain generator 7 requires multiplayer protocol 16** so everyone sees the same wild plants. Deploy the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. Existing format 7 saves keep their edits and planted gardens. Unedited wild vegetation uses the new density. When upgrading from an earlier save format, keep the old database and use a new file for `VOXEL42_DB`.
+**World format 8 requires multiplayer protocol 17.** This release moves block shapes into their own field and reassigns several material IDs. The default database paths start fresh worlds and leave earlier files untouched. If you set `VOXEL42_DB`, choose a new file. Deploy the [server and browser together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs.
 
 ### Lighting a shelter
 
@@ -329,34 +329,41 @@ Aim at a sloping top to build above it, at a sloping underside to build below it
 
 ### Block format
 
-Each voxel uses one unsigned 32-bit integer. Bit 0 is the least significant bit.
+Each voxel is one unsigned 32-bit integer. The [world registry](crates/world/src/block.rs) assigns each material one ID, regardless of its shape. All **18 solid materials** support the same **10 shapes**, giving 180 combinations before rotation. Air, plants and water have separate rules.
 
 | Bits | Field | Meaning |
-| --- | --- | --- |
-| 0–15 | Block ID | 65,536 possible IDs. The game defines 187, including air at ID 0. |
-| 16–20 | State | 32 possible values per block type. Plants use 0–3 for growth. Water uses 0–8 for still water, springs and flow. |
-| 21–25 | Orientation | 24 cube rotations. Upright slopes use 0, 4, 8 or 12. Flipped shallow slopes use 2, 6, 10 or 14. Values 24–31 are reserved. |
-| 26–31 | Reserved | All six bits must be zero. |
+|---|---|---|
+| 0–15 | Block ID | 65,536 possible IDs, with 25 currently assigned |
+| 16–20 | State | 32 values per ID, with narrower ranges for plants and water |
+| 21–25 | Orientation | 24 cube rotations, four upright slope directions and four additional flipped poses for shallow pieces |
+| 26–31 | Shape | 64 codes, with 0–9 implemented and 10–63 reserved |
 
-Cube orientation is `4 × facing + roll`. Facing runs from 0 to 5 in the order north (−Z), east (+X), south (+Z), west (−X), up (+Y), down (−Y). Roll counts clockwise quarter turns as seen from outside the front face. Orientation 5 faces east with a 90° roll. Try it by selecting cedar with **3**, then pressing **G** and **T** once each before placing a block. Press **F3** and aim at a block to inspect its ID, state, and orientation.
+Bit 0 is the least significant bit. For valid fields, the packed value is `id | (state << 16) | (orientation << 21) | (shape << 26)`. Rust checks the fields before packing. JavaScript uses unsigned 32-bit reads and writes for blocks on the wire.
 
-Air always has value 0. Plants have their own IDs (101 wildflower, 102 mushroom, 103 berry bush, 104 wheat, 105 long grass) and always use orientation 0. Water uses ID 106 and orientation 0. State 0 is still water, state 1 is a spring and states 2–8 encode increasing distance from a spring. For the first ten solid materials, add the offset below to cube IDs 1–10. For example, amber leaves use ID 4 as a cube and ID 94 as an upper outer corner. Flipping that corner changes only its orientation.
+| IDs | Materials in order |
+|---|---|
+| 0 | Air |
+| 1–6 | Meadow grass, slate, cedar, amber leaves, sun crystal, clay brick |
+| 7–12 | Soil, red leaves, moss, sand, snow, dry grass |
+| 13–18 | Mud, pine needles, green leaves, cactus, acacia leaves, sandstone |
+| 19–23 | Wildflower, mushroom, berry bush, wheat, long grass |
+| 24 | Water |
 
-| Piece | 45° | 26.6° lower | 26.6° upper |
-| --- | ---: | ---: | ---: |
-| Ramp | +10 | +40 | +70 |
-| Inner corner | +20 | +50 | +80 |
-| Outer corner | +30 | +60 | +90 |
+Air always has value 0. Plants and water use shape and orientation 0. Plant states 0–3 track growth. Water state 0 is still water, 1 is a spring and 2–8 encode increasing distance from a spring. The toolbar offers six solid materials, five plants and a spring.
 
-The eight terrain materials use cube IDs **107–114** in order of snow, dry grass, mud, pine needles, green leaves, cactus, acacia leaves and sandstone. Their shape offsets use steps of eight. For example, a 45° snow ramp uses ID 115. These blocks can be mined. The building toolbar still offers six materials.
+Shape 0 is a cube. The sloped pieces use the following codes.
 
-| Terrain shape | 45° | Lower 26.6° | Upper 26.6° |
-| --- | ---: | ---: | ---: |
-| Ramp | +8 | +32 | +56 |
-| Inner corner | +16 | +40 | +64 |
-| Outer corner | +24 | +48 | +72 |
+| Profile | 45° | Lower 26.6° | Upper 26.6° |
+|---|---:|---:|---:|
+| Ramp | 1 | 4 | 7 |
+| Inner corner | 2 | 5 | 8 |
+| Outer corner | 3 | 6 | 9 |
 
-Shape changes leave all five state bits available. The game stores the [block ID](crates/world/src/block.rs) independently of the material's slot in the toolbar. A 16×16×16 chunk uses 16 KiB for its block values in memory. Saves store the latest edit at each changed coordinate, so unmodified terrain takes no space in the edits table. Connected cedar keeps two signed 16-bit offsets from the trunk axis as separate [material data](crates/world/src/material.rs). This leaves all 32 block bits unchanged. A cross-section can extend from −32,768 to +32,767 cells on each local axis. Beyond that a new centre starts.
+For example, amber leaves always use ID 4. An east-facing upper outer corner uses shape 9 and orientation 4. Flip it to hang from the ceiling and only the orientation changes, from 4 to 6. Press **F3** and aim at a block to see the ID, state, orientation and shape.
+
+Cube orientation is `4 × facing + roll`. Facing runs from 0 to 5 in the order north (−Z), east (+X), south (+Z), west (−X), up (+Y), down (−Y). Roll counts clockwise quarter turns as seen from outside the front face. Upright slopes allow orientations 0, 4, 8 and 12. Flipped shallow slopes allow 2, 6, 10 and 14. Values 24–31 are reserved.
+
+A 16×16×16 chunk uses 16 KiB for block values. Saves store the latest edit at each changed coordinate, so unmodified terrain takes no space in the edits table. Connected cedar keeps two signed 16-bit offsets from the trunk axis as separate [material data](crates/world/src/material.rs). A cross-section can extend from −32,768 to +32,767 cells on each local axis. Beyond that a new centre starts.
 
 ### Build without Make
 

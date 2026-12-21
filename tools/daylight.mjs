@@ -1,6 +1,7 @@
 // Compare the same observation deck through a whole day. Run against make run.
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import { garden } from "./blocks.mjs";
 
 const origin = new URL(process.argv.slice(2).find(a => !a.startsWith("--")) || "http://localhost:8080").origin;
 const webgpu = process.argv.includes("--webgpu");
@@ -17,19 +18,19 @@ try {
     body: '<body style="margin:0"><canvas width="1120" height="700"></canvas>',
   }));
   await page.goto(origin + "/");
-  const backend = await page.evaluate(async webgpu => {
+  const backend = await page.evaluate(async ({ webgpu, garden }) => {
     const { default: init, start } = await import("./pkg/voxel42.js");
     await init();
-    const slate = 2, cedar = 3, crystal = 5, brick = 6;
+    const { slate, cedar, crystal, brick, grass, flower, longGrass, form, turn } = garden;
     const blocks = [];
     // Face east so the sunrise is framed by the crystal lamps.
     for (let z = -6; z <= 6; z++) {
       for (let x = -11; x <= 10; x++) {
         const d = Math.abs(z);
-        blocks.push(x, 15, z, d === 2 ? brick : d < 4 ? slate : 1);
-        if (d >= 4) blocks.push(x, 16, z, (x % 3 ? 105 : 101) | (3 << 16));
+        blocks.push(x, 15, z, d === 2 ? brick : d < 4 ? slate : grass);
+        if (d >= 4) blocks.push(x, 16, z, x % 3 ? longGrass : flower);
         if (d === 3 && [-4, 2, 8].includes(x)) {
-          blocks.push(x, 16, z, cedar, x, 17, z, crystal, x, 18, z, 42 | (4 << 21));
+          blocks.push(x, 16, z, cedar, x, 17, z, crystal, x, 18, z, slate + form.lowRamp + turn[4]);
         }
       }
     }
@@ -40,7 +41,7 @@ try {
     for (let i = 0; i < 60 && game.stats()[3]; i++) game.frame(0, 0, 0, false, false);
     if (game.stats()[3]) throw Error("Terrain did not finish loading");
     return game.backend();
-  }, webgpu);
+  }, { webgpu, garden });
   assert.equal(backend, webgpu ? "WebGPU" : "WebGL 2");
 
   async function shot(name, phase, time) {

@@ -41,6 +41,13 @@ pub fn atlas() -> Vec<u8> {
     texture::atlas()
 }
 
+/// Inventory slot to material ID. Keep the HUD and edit proposals on the
+/// same registry even when IDs move independently of the toolbar.
+#[wasm_bindgen]
+pub fn palette() -> Vec<u16> {
+    Block::PALETTE.map(Block::id).to_vec()
+}
+
 // A save/replication tuple uses the spare high word of its i64 lane for
 // grain. The actual voxel (and every placement request) remains a u32.
 fn decode_edit(p: I64Vec3, value: i64) -> Option<(Block, u32)> {
@@ -381,16 +388,17 @@ impl Game {
             Block::AIR
         } else {
             let kind = Block::PALETTE.get(usize::try_from(slot).ok()?)?;
-            if kind.is_water() {
-                Block::SPRING
+            let state = if kind.is_water() {
+                Block::SPRING.state()
             } else {
-                Block::new(
-                    kind.id(),
-                    state.try_into().ok()?,
-                    orientation.try_into().ok()?,
-                )?
-                .with_shape(*Shape::ALL.get(shape as usize)?)?
-            }
+                state.try_into().ok()?
+            };
+            Block::shaped(
+                kind.id(),
+                state,
+                orientation.try_into().ok()?,
+                Shape::from_code(shape.try_into().ok()?)?,
+            )?
         };
         let p = self.world.edit_target(hit, block)?;
         if self.player.overlaps_block(p, block) {

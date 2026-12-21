@@ -193,12 +193,11 @@ mod tests {
     use glam::{I64Vec3, i64vec3};
     use voxel42_world::{SIDE, World, chunk_of};
 
-    fn slopes() -> impl Iterator<Item = Block> {
-        Shape::ALL.into_iter().skip(1).flat_map(|shape| {
-            let id = Block::GRASS.with_shape(shape).unwrap().id();
+    fn slopes(material: Block) -> impl Iterator<Item = Block> {
+        Shape::ALL.into_iter().skip(1).flat_map(move |shape| {
             (0..16)
                 .step_by(2)
-                .filter_map(move |orientation| Block::new(id, 31, orientation))
+                .filter_map(move |ori| Block::shaped(material.id(), 31, ori, shape))
         })
     }
 
@@ -219,19 +218,13 @@ mod tests {
     }
 
     #[test]
-    fn slope_mesh_follows_surface_in_all_directions_without_floating_plants() {
+    fn every_solid_mesh_matches_its_slope_and_material_in_all_directions() {
         let p = i64vec3((1 << 60) + 1, -3, -(1 << 54) + 2);
-        for block in slopes() {
+        for block in Block::SOLIDS.into_iter().flat_map(slopes) {
             let mut world = World::default();
             world.set(p, block);
             let vertices = build(&world, chunk_of(p));
-            // All grass shapes share one atlas row. Sprites
-            // belong to flat turf only, so no billboard can hang off an edge.
-            assert!(
-                vertices
-                    .iter()
-                    .all(|v| v.material[3] == Block::GRASS.id() as i8)
-            );
+            assert!(vertices.iter().all(|v| v.material[3] == block.id() as i8));
             let (mut top, mut base) = (0, 0);
             for [a, b, c] in triangles(&vertices, p) {
                 let normal = (b - a).cross(c - a);
@@ -266,7 +259,7 @@ mod tests {
 
     #[test]
     fn clipped_faces_cover_only_the_exposed_area_across_chunk_seams() {
-        let blocks: Vec<_> = slopes().chain([Block::STONE]).collect();
+        let blocks: Vec<_> = slopes(Block::GRASS).chain([Block::STONE]).collect();
         let p = i64vec3(-1, 7, SIDE - 1);
         for axis in [I64Vec3::X, I64Vec3::Z] {
             let q = p + axis;
@@ -317,10 +310,7 @@ mod tests {
         let p = i64vec3(3, SIDE - 1, 3);
         let q = p + I64Vec3::Y;
         let mut world = World::default();
-        let piece = |shape, rotation| {
-            let id = Block::STONE.with_shape(shape).unwrap().id();
-            Block::new(id, 0, rotation).unwrap()
-        };
+        let piece = |shape, rotation| Block::shaped(Block::STONE.id(), 0, rotation, shape).unwrap();
         for lower in [
             Block::STONE,
             piece(Shape::LowRamp, 0),
@@ -355,8 +345,7 @@ mod tests {
     #[test]
     fn clipped_intersections_interpolate_each_visibility_channel_separately_from_uv() {
         let upright = Block::GRASS.with_shape(Shape::Ramp).unwrap();
-        let id = Block::AMBER.with_shape(Shape::LowRamp).unwrap().id();
-        let hanging = Block::new(id, 0, 2).unwrap();
+        let hanging = Block::shaped(Block::AMBER.id(), 0, 2, Shape::LowRamp).unwrap();
         let quad = [(0, 0), (1, 0), (1, 1), (0, 1)].map(|(x, y)| {
             let p = Vec3::new(f32::from(x), f32::from(y), 0.);
             let mut v = Vertex::new(p, [x, 1 - y, 1, 0], Vec3::ONE);
@@ -391,8 +380,7 @@ mod tests {
         let mut world = World::default();
         let p = i64vec3(SIDE - 1, 2, 3);
         let upright = Block::STONE.with_shape(Shape::Ramp).unwrap();
-        let id = Block::AMBER.with_shape(Shape::LowRamp).unwrap().id();
-        let hanging = Block::new(id, 0, 2).unwrap();
+        let hanging = Block::shaped(Block::AMBER.id(), 0, 2, Shape::LowRamp).unwrap();
         world.set(p, upright);
         world.set(p + I64Vec3::X, hanging);
         let vertices = build(&world, chunk_of(p));

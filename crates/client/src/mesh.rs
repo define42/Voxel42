@@ -468,7 +468,7 @@ mod tests {
         let kind = Block::CRYSTAL.with_shape(Shape::LowOuter).unwrap();
         let dark = LightMap::uniform(crate::lighting::Light::DARK);
         for roll in [0, 2] {
-            let crystal = Block::new(kind.id(), 0, roll).unwrap();
+            let crystal = kind.with_orientation(roll).unwrap();
             world.set(I64Vec3::ZERO, crystal);
             let (vertices, _, _) = build_chunk(&world, I64Vec3::ZERO, &dark);
             let glow = &vertices[0].light[..3];
@@ -644,7 +644,13 @@ mod tests {
 
     #[test]
     fn unknown_ids_never_alias_shader_special_rows_or_known_materials() {
-        for id in [0x0105, 0xfffe, u16::MAX] {
+        for id in [
+            Block::COUNT as u16,
+            texture::WATER_ROW as u16,
+            0x0105,
+            0xfffe,
+            u16::MAX,
+        ] {
             let vertices = single(Block::new(id, 31, 23).unwrap());
             assert_eq!(vertices.len(), 24);
             assert!(

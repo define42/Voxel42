@@ -147,7 +147,7 @@ mod tests {
         for b in KINDS {
             for shape in Shape::ALL {
                 for facing in [0, 4, 8, 12] {
-                    let block = Block::new(b.with_shape(shape).unwrap().id(), 0, facing).unwrap();
+                    let block = Block::shaped(b.id(), 0, facing, shape).unwrap();
                     let patch = Plant::turf(local, block);
                     let origin = patch.offset() - 16.;
                     assert_eq!(origin.floor(), Vec3::NEG_ONE);

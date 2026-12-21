@@ -178,8 +178,7 @@ mod tests {
     fn anchors_stay_inside_rotated_slopes_and_inverted_crowns() {
         for shape in Shape::ALL {
             for pose in (0..16).step_by(2) {
-                let Some(b) = Block::new(Block::RED.with_shape(shape).unwrap().id(), 0, pose)
-                else {
+                let Some(b) = Block::shaped(Block::RED.id(), 0, pose, shape) else {
                     continue;
                 };
                 for (face, normal) in NORMALS.into_iter().enumerate() {

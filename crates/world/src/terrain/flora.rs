@@ -279,7 +279,7 @@ fn palm(root: I64Vec3, h: i64, dir: I64Vec3, put: &mut impl FnMut(I64Vec3, Block
             let tile = Block::LEAVES.with_shape(shape).unwrap();
             put(
                 top + d * step,
-                Block::new(tile.id(), 0, ((i as u8 + 2) % 4) * 4).unwrap(),
+                tile.with_orientation(((i as u8 + 2) % 4) * 4).unwrap(),
             );
         }
     }

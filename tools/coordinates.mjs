@@ -1,6 +1,7 @@
 // Run against a local build in an isolated browser. No multiplayer DB is used.
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import { packed, shape, solids } from "./blocks.mjs";
 
 const origin = process.argv[2] || "http://localhost:8080";
 const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] });
@@ -11,9 +12,34 @@ try {
   const home = origin + "/?seed=42&backend=webgl&distance=2&stats";
   await page.goto(home);
   await page.waitForSelector("#hud");
+  // The old grass ramp and the new snow cube both have raw value 11.
+  // Exercise the same keys in both databases in a disposable profile.
+  const pieces = Object.values(solids).flatMap(id => Object.values(shape).map(code =>
+    packed(id, { shape: code, state: 31, orientation: code >= shape.lowRamp ? 14 : 12 })));
+  await page.evaluate(async pieces => {
+    const { openSave } = await import("./save.js");
+    const result = req => new Promise((resolve, reject) => {
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const request = indexedDB.open("voxel42-blocks-v7", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("edits");
+    const old = await result(request);
+    const key = [73, "100", "5", "10"];
+    await result(old.transaction("edits", "readwrite").objectStore("edits").put([...key.slice(1), 11n], key));
+    const save = await openSave(73);
+    if (save.edits.length) throw Error("Loaded an incompatible save");
+    const records = pieces.flatMap((value, i) => [BigInt(100+i), 5n, 10n, BigInt(value)]);
+    await save.putBatch(records);
+    if ((await openSave(73)).edits.join() !== records.join()) throw Error("Shape round trip failed");
+    const previous = await result(old.transaction("edits").objectStore("edits").get(key));
+    old.close();
+    if (previous[3] !== 11n) throw Error("The old save was overwritten");
+  }, pieces);
+  console.log("Restored", pieces.length, "solid shapes and preserved a separate v7 save.");
   const x = 9007199254740993n, z = -9223372036854770700n;
   // Keep the entire packed block at coordinates that a JS Number would round.
-  const cedar = 3 | (31 << 16) | (23 << 21);
+  const cedar = packed(solids.cedar, { state: 31, orientation: 23 });
   const cells = await page.evaluate(async ([x, z, cedar]) => {
     const { openSave } = await import("./save.js");
     const save = await openSave(42);
@@ -90,28 +116,29 @@ try {
   };
   // The target can appear on screen before the IndexedDB write completes.
   // Read back the packed edit before tearing down the document.
-  const reloadWith = async (id, orientation) => {
+  const reloadWith = async (id, form, orientation) => {
     const stored = await page.evaluate(async packed => {
       const { openSave } = await import("./save.js");
       const { edits } = await openSave(42);
       return edits.some((value, i) => i % 4 === 3 && BigInt.asUintN(32, value) === packed);
-    }, BigInt(id | (orientation << 21)));
+    }, BigInt(packed(id, { shape: form, orientation })));
     assert.ok(stored, "Missing saved block " + id);
     await page.reload();
   };
   const ramp = () => page.waitForFunction(() =>
-    document.querySelector("#stats").textContent.includes("ID 11 · State 0 · Orientation 4\nRamp"));
+    document.querySelector("#stats").textContent.includes("ID 1 · State 0 · Orientation 4\nRamp · Shape 1"));
   await aim();
   await page.click("#cycle-shape");
   await page.click("#turn-slope");
   await page.keyboard.press("e");
   await ramp();
   assert.match(await page.textContent("#stats"), /Base roughness 95% · Metallic 0%/);
-  await reloadWith(11, 4);
+  await reloadWith(solids.grass, shape.ramp, 4);
   await aim();
   await ramp();
   await page.keyboard.press("q");
-  await page.waitForFunction(() => document.querySelector("#stats").textContent.includes("ID 1 · State"));
+  await page.waitForFunction(() =>
+    document.querySelector("#stats").textContent.includes("ID 1 · State 0 · Orientation 0\nCube · Shape 0"));
   await page.keyboard.press("4");
   await page.keyboard.press("v");
   await page.click("#cycle-rise");
@@ -119,10 +146,10 @@ try {
   await page.click("#flip-slope");
   await page.keyboard.press("e");
   const underside = () => page.waitForFunction(() =>
-    document.querySelector("#stats").textContent.includes("ID 74 · State 0 · Orientation 6\nRamp · 26.6° upper · flipped"));
+    document.querySelector("#stats").textContent.includes("ID 4 · State 0 · Orientation 6\nRamp · 26.6° upper · flipped · Shape 7"));
   await underside();
   assert.match(await page.textContent("#stats"), /Base roughness 62% · Metallic 0%/);
-  await reloadWith(74, 6);
+  await reloadWith(solids.amber, shape.highRamp, 6);
   await aim();
   await underside();
   assert.deepEqual(errors, []);

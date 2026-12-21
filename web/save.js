@@ -3,7 +3,7 @@ export async function openSave(seed) {
   const world = seed ?? "isles";
   const store = "edits";
   const db = await new Promise((resolve, reject) => {
-    const req = indexedDB.open("voxel42-blocks-v7", 1);
+    const req = indexedDB.open("voxel42-blocks-v8", 1);
     req.onupgradeneeded = () => req.result.createObjectStore(store);
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -15,7 +15,7 @@ export async function openSave(seed) {
     req.onerror = () => reject(req.error);
   });
   // The "respawn" prefix is outside every block key range (numeric seed
-  // or "isles"). This also works in existing v7 saves without a DB upgrade.
+  // or "isles").
   const respawns = await new Promise((resolve, reject) => {
     const tx = db.transaction(store, "readwrite");
     const range = IDBKeyRange.bound(["respawn", world], ["respawn", world, []]);

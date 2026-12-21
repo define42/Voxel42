@@ -242,14 +242,19 @@ fn malformed_and_unavailable_block_values_are_rejected() {
         Block::WATER.raw(),           // only the generator creates still water
         Block::WATER.raw() | 2 << 16, // only the solver creates flowing water
         Block::SPRING.raw() | 4 << 21,
-        (1 << 21) | 11,  // tilted slope
-        (16 << 21) | 21, // upward facing corner
-        (5 << 21) | 44,  // sideways shallow ramp
-        (18 << 21) | 94, // upside-down corner facing up
+        (1 << 26) | (1 << 21) | 1,  // tilted slope
+        (2 << 26) | (16 << 21) | 1, // upward facing corner
+        (4 << 26) | (5 << 21) | 4,  // sideways shallow ramp
+        (9 << 26) | (18 << 21) | 4, // upside-down corner facing up
+        (1 << 26) | Block::SPRING.raw(),
+        (1 << 26) | Block::FLOWER.raw(),
+        1 << 26,         // shaped air
+        (10 << 26) | 1,  // unassigned shape
+        (63 << 26) | 1,  // reserved extension
+        94,              // obsolete amber corner ID
         u16::MAX as u32, // unknown ID
         1 << 16,         // air with state
         (24 << 21) | 1,  // unused orientation
-        (1 << 26) | 1,   // reserved bit
         u32::MAX,
     ] {
         let mut action = place([0, 6, 8], Block::WOOD);
@@ -268,8 +273,10 @@ fn incompatible_saves_are_rejected_without_writing() {
     let path = std::env::temp_dir().join(format!("voxel42-format-{}.sqlite3", std::process::id()));
     for version in [WORLD_VERSION - 1, WORLD_VERSION + 1] {
         let room = Room::open(&path, 123).unwrap();
+        // A grass ramp in version 7 has the same value as snow in version 8.
+        // The format guard must fire before interpreting this valid ID.
         room.db
-            .execute("INSERT INTO edits(x,y,z,value) VALUES (0, 6, 8, 1)", [])
+            .execute("INSERT INTO edits(x,y,z,value) VALUES (0, 6, 8, 11)", [])
             .unwrap();
         room.db
             .execute("UPDATE world SET version=?1", [version])
@@ -291,7 +298,12 @@ fn invalid_packed_blocks_in_saves_are_rejected() {
     for bad in [
         u16::MAX as u32,
         (24 << 21) | 1,
-        (1 << 26) | 1,
+        (10 << 26) | 1,
+        (32 << 26) | 1,
+        (63 << 26) | 1,
+        (1 << 26) | Block::LONG_GRASS.raw(),
+        (1 << 26) | Block::WATER.raw(),
+        (1 << 26) | (1 << 21) | Block::STONE.raw(),
         Block::WATER.raw() | 9 << 16,
     ] {
         let room = Room::open(&path, 123).unwrap();
@@ -409,7 +421,7 @@ fn a_failed_flow_write_rolls_back_the_source_and_all_other_cells() {
     room.db
         .execute_batch(
             "CREATE TRIGGER reject_flow BEFORE INSERT ON edits
-             WHEN (NEW.value >> 16) >= 2
+             WHEN ((NEW.value >> 16) & 31) >= 2
              BEGIN SELECT RAISE(ABORT, 'rejected flow'); END;",
         )
         .unwrap();
@@ -916,28 +928,60 @@ fn both_players_build_a_bridge_and_walk_across_after_restart() {
 }
 
 #[test]
-fn state_and_orientation_beyond_js_safe_coordinates_survive_restart() {
+fn all_solid_shapes_replicate_and_survive_sqlite_restart() {
+    let path = std::env::temp_dir().join(format!("voxel42-shapes-{}.sqlite3", std::process::id()));
+    let mut room = Room::open(&path, 42).unwrap();
+    let mut observer = room.join(wire::Hello::default());
+    let mut changes = Vec::new();
+    let mut expected = wire::batch(1);
+    for (x, material) in Block::SOLIDS.into_iter().enumerate() {
+        for shape in Shape::ALL {
+            let cell = i64vec3(x as i64, 128, shape as i64);
+            let pose = if shape.is_shallow() { 14 } else { 12 };
+            let block = Block::shaped(material.id(), 31, pose, shape).unwrap();
+            let grain = if material == Block::WOOD {
+                0xffff_0001
+            } else {
+                0
+            };
+            changes.push((cell, block, grain));
+            let value =
+                u32::from(material.id()) | 31 << 16 | u32::from(pose) << 21 | (shape as u32) << 26;
+            wire::snapshot(&mut expected, &Edit { cell, value, grain });
+        }
+    }
+    room.commit(changes.clone(), None).unwrap();
+    room.flush();
+    assert_eq!(batch(&mut observer), expected);
+    drop(room);
+
+    let mut room = Room::open(&path, 99).unwrap();
+    let restored = welcome_cells(&room.join(wire::Hello::default()));
+    assert_eq!(restored.len(), changes.len());
+    for (cell, block, grain) in changes {
+        assert!(restored.contains(&Edit {
+            cell,
+            value: block.raw(),
+            grain
+        }));
+    }
+    drop(room);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn shape_state_and_orientation_beyond_js_safe_coordinates_survive_restart() {
     let path = std::env::temp_dir().join(format!("voxel42-wide-{}.sqlite3", std::process::id()));
     let x = (1_i64 << 53) + 1;
     let z = -HORIZONTAL_LIMIT + 10;
     let materials = [
         (
             x - 3,
-            Block::new(
-                Block::AMBER.with_shape(Shape::LowInner).unwrap().id(),
-                31,
-                14,
-            )
-            .unwrap(),
+            Block::shaped(Block::AMBER.id(), 31, 14, Shape::LowInner).unwrap(),
         ),
         (
             x - 2,
-            Block::new(
-                Block::BRICK.with_shape(Shape::HighOuter).unwrap().id(),
-                19,
-                8,
-            )
-            .unwrap(),
+            Block::shaped(Block::BRICK.id(), 19, 8, Shape::HighOuter).unwrap(),
         ),
         (x - 1, Block::new(Block::WOOD.id(), 31, 23).unwrap()),
         (x, Block::new(Block::WOOD.id(), 17, 7).unwrap()),
@@ -1478,7 +1522,7 @@ fn bodies_last_two_minutes_and_respawns_take_five_across_disconnects_and_restart
     let path = std::env::temp_dir().join(format!("voxel42-respawn-{}.sqlite3", std::process::id()));
     let start = Position::from(HUNTER);
     let (living, body, ready) = {
-        // Emulate an existing version 7 world before the timer table existed.
+        // Reopening a valid world must initialize a missing timer table.
         let room = Room::open(&path, 42).unwrap();
         room.db
             .execute_batch(

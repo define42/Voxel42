@@ -1,4 +1,4 @@
-//! Shared climate and terrain fields for version 7. The sampled fields drive
+//! Shared climate and terrain fields for version 8. The sampled fields drive
 //! relief continuously. Biome boundaries only choose vegetation and pigment.
 use super::{Terrain, WATER_LEVEL, mix, ramp};
 use crate::{Block, HORIZONTAL_LIMIT};

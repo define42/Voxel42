@@ -2,6 +2,7 @@
 // disposable browser profile. Fast-forward browser time, leaving the server out.
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import { packed, plants } from "./blocks.mjs";
 
 const origin = process.argv[2] || "http://localhost:8080";
 const webgpu = process.argv.includes("--webgpu");
@@ -41,8 +42,8 @@ try {
   await shot("start");
   await press("b");
   for (const [i, name] of ["Wildflower", "Mushroom", "Berry bush", "Wheat", "Long grass"].entries()) {
-    const id = BigInt(101 + i);
-    const row = stage => [0n, 6n, 8n, id | (BigInt(stage) << 16n)];
+    const id = Object.values(plants)[i];
+    const row = stage => [0n, 6n, 8n, BigInt(packed(id, { state: stage }))];
     await press("7890-"[i]);
     assert.equal(await page.textContent("#material"), name);
     await press("e");
