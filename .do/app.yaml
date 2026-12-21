@@ -5,7 +5,7 @@ services:
     github:
       repo: define42/Voxel42
       branch: main
-      deploy_on_push: false
+      deploy_on_push: true
     source_dir: /
     dockerfile_path: Dockerfile
     http_port: 8080

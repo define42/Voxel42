@@ -69,7 +69,7 @@ Use App Platform for a temporary shared world. [App Platform has no persistent v
 Both files in `.do/` define one service that builds the root Dockerfile and listens on port 8080. Each instance has its own players and world. Anyone with access to the URL can edit the world.
 
 - **New app** — The [README button](../README.md#deploy-to-digitalocean-app-platform) loads [`.do/deploy.template.yaml`](../.do/deploy.template.yaml) from the public repository. Review the plan before creating the app.
-- **Existing app** — Use [`.do/app.yaml`](../.do/app.yaml) in the [App Spec editor](https://docs.digitalocean.com/products/app-platform/how-to/update-app-spec/) or with `doctl`. A Git push alone does not update the saved app spec. The example disables automatic deployments on push to avoid resetting the demo on every commit.
+- **Existing app** — In the [App Spec editor](https://docs.digitalocean.com/products/app-platform/how-to/update-app-spec/), set `deploy_on_push: true` under the game service’s `github` section as shown in [`.do/app.yaml`](../.do/app.yaml). Apply this setting once to the live app. Future pushes to `main` trigger a deployment, which resets the local SQLite world. Changes to the spec itself still need to be applied separately.
 
 If you want the complete repository spec to replace the existing configuration, set `APP_ID` to your app's ID and run the following command from the repo root with an authenticated `doctl`. This redeploys the app. If you have custom names, domains, environment variables, or other components, merge the service changes below instead.
 
