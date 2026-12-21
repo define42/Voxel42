@@ -3,13 +3,13 @@ use voxel42_world::Block;
 
 pub const SIZE: usize = 16;
 const WIDTH: usize = 3 * SIZE;
-const _: () = assert!(Block::COUNT <= i8::MAX as usize + 1);
+const _: () = assert!(Block::MATERIAL_COUNT <= i8::MAX as usize + 1);
 
 /// GPU rows are small signed indices. Unknown block IDs share the stone
 /// texture, leaving negative rows free for sky, plants and explorers.
 pub fn atlas_row(block: Block) -> i8 {
     if block.is_known() {
-        block.id() as i8
+        block.material().id() as i8
     } else {
         Block::STONE.id() as i8
     }
@@ -138,7 +138,7 @@ const MOSS: [u32; 6] = [0x174953, 0x185f5a, 0x24735a, 0x338763, 0x47a976, 0x70bf
 const CRYSTAL: [u32; 6] = [0x147c91, 0x14b3bb, 0x0fdfd2, 0x43f4d0, 0x91fff0, 0xf1fff8];
 const WOOD: [u32; 5] = [0x512d39, 0x69393b, 0x7e4037, 0x925339, 0xad673d];
 
-fn texels(x: usize, y: usize) -> [(Block, [u32; 3]); Block::COUNT - 1] {
+fn texels(x: usize, y: usize) -> [(Block, [u32; 3]); Block::MATERIAL_COUNT - 1] {
     let shade = |mask: &Mask| usize::from(mask[y][x] - b'0');
     let earth = SOIL[shade(&EARTH)];
     let grass = shade(&MEADOW);
@@ -189,10 +189,10 @@ fn texels(x: usize, y: usize) -> [(Block, [u32; 3]); Block::COUNT - 1] {
     ]
 }
 
-/// Each block occupies one row of three RGBA8 tiles (top, side, bottom).
+/// Each material occupies one row of three RGBA8 tiles (top, side, bottom).
 /// The air row is left transparent.
 pub fn atlas() -> Vec<u8> {
-    let mut image = vec![0; WIDTH * SIZE * Block::COUNT * 4];
+    let mut image = vec![0; WIDTH * SIZE * Block::MATERIAL_COUNT * 4];
     for y in 0..SIZE {
         for x in 0..SIZE {
             for (block, faces) in texels(x, y) {
@@ -216,7 +216,7 @@ mod tests {
     fn only_air_is_transparent() {
         let image = atlas();
         let row_bytes = WIDTH * SIZE * 4;
-        assert_eq!(image.len(), Block::COUNT * row_bytes);
+        assert_eq!(image.len(), Block::MATERIAL_COUNT * row_bytes);
         assert!(image[..row_bytes].iter().all(|&v| v == 0));
         assert!(image[row_bytes + 3..].iter().step_by(4).all(|&a| a == 255));
     }

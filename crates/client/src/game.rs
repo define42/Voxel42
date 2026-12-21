@@ -5,7 +5,7 @@ use crate::{
 };
 use glam::{I64Vec2, I64Vec3, Vec3, i64vec3, vec3};
 use voxel42_world::{
-    Block, SIDE, World, chunk_of, in_bounds,
+    Block, SIDE, Shape, World, chunk_of, in_bounds,
     player::{Hit, Player, Position, raycast},
     spawn,
 };
@@ -220,11 +220,12 @@ impl Game {
             block.id().into(),
             block.state().into(),
             block.orientation().into(),
+            block.shape() as u32,
         ])
     }
 
     /// Convert a hotbar action into [x, y, z, packed block] before saving or sending it.
-    pub fn propose(&self, slot: i32, state: u32, orientation: u32) -> Option<Vec<i64>> {
+    pub fn propose(&self, slot: i32, state: u32, orientation: u32, shape: u32) -> Option<Vec<i64>> {
         let hit = self.target()?;
         let (p, block) = if slot == -1 {
             (hit.block, Block::AIR)
@@ -234,9 +235,10 @@ impl Game {
                 kind.id(),
                 state.try_into().ok()?,
                 orientation.try_into().ok()?,
-            )?;
+            )?
+            .with_shape(*Shape::ALL.get(shape as usize)?)?;
             let p = hit.block + hit.normal;
-            if self.player.overlaps(p) || self.world.solid(p) {
+            if self.player.overlaps_block(p, block) || self.world.solid(p) {
                 return None;
             }
             (p, block)
@@ -255,7 +257,7 @@ impl Game {
         if self.world.is_loaded(I64Vec2::new(key.x, key.z)) {
             self.renderer.rebuild(&self.world, Some(p));
             // An incoming edit can intersect a moving player on a slow link.
-            if !b.is_air() && self.player.overlaps(p) {
+            if !b.is_air() && self.player.overlaps_block(p, b) {
                 self.respawn();
             }
         }

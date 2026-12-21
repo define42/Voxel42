@@ -1,6 +1,6 @@
 use super::*;
 use glam::i64vec3;
-use voxel42_world::{HORIZONTAL_LIMIT, MAX_Y, MIN_Y};
+use voxel42_world::{HORIZONTAL_LIMIT, MAX_Y, MIN_Y, Shape};
 
 fn welcome(session: &Session) -> Value {
     serde_json::from_str(session.welcome.as_str()).unwrap()
@@ -30,7 +30,7 @@ fn joins_edits_and_departures_are_ordered() {
     let mut room = Room::open(":memory:", 42).unwrap();
     let mut a = room.join().unwrap();
     let mut b = room.join().unwrap();
-    assert_eq!(welcome(&a)["protocol"], 3);
+    assert_eq!(welcome(&a)["protocol"], 4);
     assert_eq!(welcome(&a)["side"], false);
     assert_eq!(welcome(&b)["side"], true);
     assert_eq!(welcome(&b)["players"][0]["id"], a.id);
@@ -103,6 +103,37 @@ fn rejects_stale_out_of_range_occupied_and_invalid_edits() {
 }
 
 #[test]
+fn slope_edits_check_the_actual_surface_and_player_footprint() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    let a = room.join().unwrap();
+    let b = room.join().unwrap();
+    let ramp = Block::GRASS.with_shape(Shape::Ramp).unwrap();
+    let cell = [0, 6, 8];
+    // Standing over the low end blocks placement of a cube but clears the ramp.
+    room.apply(
+        b.id,
+        Action {
+            block: cell.into(),
+            feet: [0.5, 0.5, 0.95],
+            yaw: 0.,
+            kind: Kind::Move,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        room.apply(a.id, place(cell, Block::STONE)),
+        Err("A player is in the way")
+    );
+    room.apply(a.id, place(cell, ramp)).unwrap();
+    room.leave(b.id);
+    // A hit on the incline must place above it, not out from its low edge.
+    assert!(room.apply(a.id, place([0, 6, 9], Block::WOOD)).is_err());
+    room.apply(a.id, place([0, 7, 8], Block::WOOD)).unwrap();
+    assert_eq!(room.world.get(cell.into()), ramp);
+    assert_eq!(room.world.get(i64vec3(0, 7, 8)), Block::WOOD);
+}
+
+#[test]
 fn malformed_and_unavailable_block_values_are_rejected() {
     let mut room = Room::open(":memory:", 42).unwrap();
     let a = room.join().unwrap();
@@ -116,10 +147,13 @@ fn malformed_and_unavailable_block_values_are_rejected() {
     }
     for bad in [
         Block::SOIL.raw(), // terrain outside the palette
-        u16::MAX as u32,   // unknown ID
-        1 << 16,           // air with state
-        (24 << 21) | 1,    // unused orientation
-        (1 << 26) | 1,     // reserved bit
+        Block::SAND.with_shape(Shape::Outer).unwrap().raw(),
+        (1 << 21) | 11,  // tilted slope
+        (16 << 21) | 21, // upward facing corner
+        u16::MAX as u32, // unknown ID
+        1 << 16,         // air with state
+        (24 << 21) | 1,  // unused orientation
+        (1 << 26) | 1,   // reserved bit
         u32::MAX,
     ] {
         request["value"] = json!(bad);
@@ -133,7 +167,7 @@ fn malformed_and_unavailable_block_values_are_rejected() {
 #[test]
 fn incompatible_saves_are_rejected_without_writing() {
     let path = std::env::temp_dir().join(format!("voxel42-format-{}.sqlite3", std::process::id()));
-    for version in [1, 3] {
+    for version in [2, 4] {
         let room = Room::open(&path, 123).unwrap();
         room.db
             .execute("INSERT INTO edits VALUES (0, 6, 8, 1)", [])

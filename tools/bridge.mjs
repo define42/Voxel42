@@ -36,7 +36,7 @@ async function join(browser, url, side) {
   await tick();
   const welcome = events[0];
   assert.equal(welcome.type, "welcome");
-  assert.equal(welcome.protocol, 3);
+  assert.equal(welcome.protocol, 4);
   assert.equal(welcome.side, side);
   let dy = 0;
   return {
@@ -99,6 +99,28 @@ export async function testBridge(url, restart, extraArgs = []) {
       }
     }
     console.log("Both clients received all placements and the removal in order.");
+    // At spawn, use all three shapes in the same cell. The outer corner
+    // stays in place beside the footpath while the server restarts.
+    const near = new URL(url);
+    near.searchParams.set("x", "2");
+    near.searchParams.set("z", "10");
+    const builder = await join(browser, near.href, false);
+    await builder.aim(2.8);
+    await builder.page.keyboard.press("g");
+    const pieces = [];
+    for (const id of [11,21,31]) {
+      await builder.page.keyboard.press("b");
+      for (const value of id === 31 ? [id | (4 << 21)] : [id | (4 << 21), 0]) {
+        await builder.page.keyboard.press(value ? "e" : "q");
+        pieces.push(["2","6","8",value]);
+        await until(() => builder.changes().length >= pieces.length &&
+          pair.every(p => p.changes().length >= expected.length + pieces.length), "slope edit");
+        assert.deepEqual(builder.changes(), pieces);
+        for (const p of pair) assert.deepEqual(p.changes(), [...expected, ...pieces]);
+      }
+    }
+    assert.deepEqual(builder.errors, []);
+    await builder.page.close();
     for (const p of pair) {
       assert.deepEqual(p.errors, []);
       await p.page.close();
@@ -109,13 +131,23 @@ export async function testBridge(url, restart, extraArgs = []) {
     for (const [i, client] of [a,b].entries()) {
       assert.equal(client.welcome.seed, first.welcome.seed);
       assert.deepEqual(client.welcome.edits.sort((p,q) => p[2] - q[2]),
-        [2,3,4,5,6].map(z => ["0","5",String(z),cedar]));
+        [...[2,3,4,5,6].map(z => ["0","5",String(z),cedar]), pieces.at(-1)]);
       const [,y,z] = await client.walk(23);
       assert.equal(y, 6);
       assert.ok(i ? z > 7 : z < 2, "player did not reach opposite bank");
       assert.deepEqual(client.errors, []);
     }
-    console.log("Restart restored the original seed and bridge. Both players crossed.");
+    console.log("Restart restored the seed, bridge and rotated corner. Both players crossed.");
+
+    near.searchParams.set("x", "5");
+    near.searchParams.set("z", "-1");
+    const hiker = await join(browser, near.href, false);
+    const [, height] = await hiker.walk(16);
+    assert.equal(height, 9);
+    assert.deepEqual(hiker.errors, []);
+    await hiker.page.close();
+    await until(async () => await a.page.locator("#population").textContent() === "2 online", "hill departure");
+    console.log("Walked up three levels without jumping.");
 
     // Visit two adjacent columns beyond JS Number precision. The other
     // clients stay near spawn and must still receive both edits exactly.

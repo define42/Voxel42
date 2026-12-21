@@ -46,7 +46,10 @@ button svg, #hint svg { width: 22px; height: 22px; fill: none; stroke: currentCo
 #message { bottom: 36%; background: var(--glass); padding: 7px 15px; border-radius: 7px; white-space: nowrap }
 #message:empty { display: none }
 #material, #hint { text-shadow: 0 2px 4px #151127, 0 0 10px #17102eab }
-#material { margin-bottom: 10px; font-weight: 700; font-size: 15px; letter-spacing: .3px }
+#choice { display: flex; justify-content: center; align-items: center; gap: 7px; margin-bottom: 8px; white-space: nowrap }
+#material { font-weight: 700; font-size: 15px; letter-spacing: .3px }
+#choice button { display: flex; gap: 7px; padding: 0 9px; height: 32px; font-size: 13px; border-radius: 8px }
+#choice kbd { color: var(--gold); padding: 0 4px; font-size: 11px }
 #slots { position: relative; gap: 5px; background: #171628be; padding: 6px; border: var(--line); border-radius: 14px; box-shadow: 0 4px 12px #10092540; pointer-events: auto }
 #slots button { position: relative; width: var(--slot); height: var(--slot); padding: 0; border-radius: 8px; background: #48465a99; border-color: #fff2 }
 #slots button:hover { background: #7773849e }
@@ -84,12 +87,14 @@ select { width: 40%; font: inherit; color: var(--gold); background: #312d45; bor
   #tools { gap: 6px }
   #tools button { height: 36px; width: 36px; border-radius: 8px }
   #compass, #help { display: none }
-  #material { margin-bottom: 5px; font-size: 13px }
+  #material { font-size: 13px }
+  #choice { margin-bottom: 5px; gap: 5px }
+  #choice button { font-size: 12px; padding: 0 6px; gap: 3px }
   #slots small { left: 5px; top: 2px; font-size: 9px }
 }
 @media (pointer: coarse) {
   #touch, #touch-guide { display: block }
-  #hint, #help, #slots small, #guide dl, #guide dl+p { display: none }
+  #hint, #help, #slots small, #guide dl, #guide dl+p, #choice kbd { display: none }
   #slots canvas { margin-top: 0 }
   #touch > * { position: absolute; pointer-events: auto; touch-action: none; bottom: calc(var(--slot) + 82px); border: var(--line); background: var(--glass) }
   #stick { left: var(--pad); width: 100px; height: 100px; border-radius: 50%; background: #22203940 }

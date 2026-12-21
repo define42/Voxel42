@@ -19,12 +19,12 @@ use voxel42_world::{
 
 const MAX_COLUMNS: usize = 64;
 const REACH: f32 = 7.;
-const WORLD_VERSION: u32 = 2;
+const WORLD_VERSION: u32 = 3;
 const INCOMPATIBLE_WORLD: &str =
     "Incompatible Voxel42 world. Set VOXEL42_DB to a new file to start a fresh world.";
 pub const MAX_PLAYERS: usize = 32;
 
-// Protocol 3 uses decimal strings for coordinates beyond the browser's safe
+// Protocol 4 supports sloped terrain and uses decimal strings for coordinates beyond the browser's safe
 // integer range. Packed u32 block values fit exactly in a JSON number.
 fn parse_cell<'de, D: Deserializer<'de>>(input: D) -> Result<I64Vec3, D::Error> {
     let [x, y, z] = <[String; 3]>::deserialize(input)?;
@@ -204,7 +204,7 @@ impl Room {
         let feet = Position::from(self.world.safe_spawn(side));
         let yaw = if side { PI } else { 0. };
         let welcome = json!({
-            "type":"welcome", "protocol":3, "id":id, "seed":self.seed, "side":side,
+            "type":"welcome", "protocol":4, "id":id, "seed":self.seed, "side":side,
             "edits":snapshot(&self.db)?, "players":self.peers.values().map(Peer::message).collect::<Vec<_>>(),
         })
         .to_string()
@@ -277,7 +277,10 @@ impl Room {
         let (sp, cp) = pitch.sin_cos();
         let dir = Vec3::new(sy * cp, sp, -cy * cp);
         let hit = raycast(&self.world, eye, dir, REACH).ok_or("Aim at a nearby block")?;
+        // A ray can pass through the empty half of a ramp. Its cell is
+        // still occupied, even when it adjoins the actual target face.
         if hit.normal == I64Vec3::ZERO
+            || (!block.is_air() && self.world.solid(target))
             || target
                 != if block == Block::AIR {
                     hit.block
@@ -291,7 +294,7 @@ impl Room {
             && self
                 .peers
                 .values()
-                .any(|peer| Player::new(peer.feet).overlaps(target))
+                .any(|peer| Player::new(peer.feet).overlaps_block(target, block))
         {
             return Err("A player is in the way");
         }

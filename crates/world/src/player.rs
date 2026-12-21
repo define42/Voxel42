@@ -1,4 +1,4 @@
-use crate::{HORIZONTAL_LIMIT, MAX_Y, MIN_Y, World};
+use crate::{Block, HORIZONTAL_LIMIT, MAX_Y, MIN_Y, Shape, World};
 use glam::{I64Vec3, Vec3};
 
 /// An exact voxel address and a fraction in [0, 1) on each axis. Even a
@@ -47,6 +47,31 @@ impl Position {
 const MIN: Vec3 = Vec3::new(-0.3, 0.0, -0.3);
 const MAX: Vec3 = Vec3::new(0.3, 1.8, 0.3);
 
+const EPS: f32 = 1e-5;
+
+/// Columns touched by the body, excluding mere contact along a grid line.
+fn footprint(feet: Vec3) -> impl Iterator<Item = I64Vec3> {
+    let lo = (feet + MIN + EPS).floor().as_i64vec3();
+    let hi = (feet + MAX - EPS).floor().as_i64vec3();
+    (lo.x..=hi.x).flat_map(move |x| (lo.z..=hi.z).map(move |z| I64Vec3::new(x, 0, z)))
+}
+
+/// Highest solid point under the body in this cell. A ramp and both kinds
+/// of corner are monotone in X and Z, so the maximum lies at a corner of
+/// the clipped footprint. The feet here are relative to the cell.
+fn support(block: Block, feet: Vec3) -> f32 {
+    if block.shape() == Shape::Cube {
+        return 1.;
+    }
+    let lo = (feet + MIN).clamp(Vec3::ZERO, Vec3::ONE);
+    let hi = (feet + MAX).clamp(Vec3::ZERO, Vec3::ONE);
+    block
+        .surface_height(lo.x, lo.z)
+        .max(block.surface_height(hi.x, lo.z))
+        .max(block.surface_height(lo.x, hi.z))
+        .max(block.surface_height(hi.x, hi.z))
+}
+
 pub struct Player {
     pub feet: Position,
     pub grounded: bool,
@@ -72,6 +97,14 @@ impl Player {
         feet.cmpgt(-MAX).all() && feet.cmplt(Vec3::ONE - MIN).all()
     }
 
+    pub fn overlaps_block(&self, cell: I64Vec3, block: Block) -> bool {
+        if block.is_air() || !self.overlaps(cell) {
+            return false;
+        }
+        let feet = self.feet.relative_to(cell);
+        feet.y < support(block, feet) - EPS
+    }
+
     /// Advance by `dt` seconds with a world-space movement input of length 0..1.
     pub fn step(&mut self, world: &World, movement: Vec3, jump: bool, sprint: bool, dt: f32) {
         if dt <= 0.0 {
@@ -88,62 +121,168 @@ impl Player {
         let steps = (dt * 60.0).ceil() as u32;
         let h = dt / steps as f32;
         for _ in 0..steps {
-            self.move_axis(world, 0, velocity.x * h);
-            self.move_axis(world, 2, velocity.z * h);
             self.vertical_speed = (self.vertical_speed - 24.0 * h).max(-42.0);
-            self.grounded = false;
-            if self.move_axis(world, 1, self.vertical_speed * h) {
-                self.grounded = self.vertical_speed < 0.0;
-                self.vertical_speed = 0.0;
+            let rising = self.vertical_speed > 0.;
+            // Leave the ground before moving horizontally during a jump. On
+            // descent, move onto the next slope first so we can follow it down.
+            if rising {
+                self.grounded = false;
+                if self.move_vertical(world, self.vertical_speed * h) {
+                    self.vertical_speed = 0.;
+                }
+            }
+            self.move_horizontal(world, 0, velocity.x * h);
+            self.move_horizontal(world, 2, velocity.z * h);
+            if !rising {
+                self.grounded = self.move_vertical(world, self.vertical_speed * h);
+                if self.grounded {
+                    self.vertical_speed = 0.;
+                }
             }
         }
     }
 
-    fn move_axis(&mut self, world: &World, axis: usize, delta: f32) -> bool {
-        if delta == 0.0 {
+    fn move_horizontal(&mut self, world: &World, axis: usize, delta: f32) {
+        if delta == 0. {
+            return;
+        }
+        // Split at the leading edge's next grid plane. We must finish climbing
+        // a slope before testing the vertical face of the next cell, even when
+        // both contacts happen in the same substep.
+        let edge = self.feet.offset[axis] + if delta > 0. { MAX[axis] } else { MIN[axis] };
+        let to_edge = if delta > 0. {
+            edge.ceil()
+        } else {
+            edge.floor()
+        } - edge;
+        let mut remaining = delta;
+        if to_edge != 0. && to_edge.abs() < delta.abs() {
+            if !self.try_horizontal(world, axis, to_edge) {
+                return;
+            }
+            remaining -= to_edge;
+        }
+        self.try_horizontal(world, axis, remaining);
+    }
+
+    fn try_horizontal(&mut self, world: &World, axis: usize, delta: f32) -> bool {
+        let start = self.feet.offset;
+        let mut end = start;
+        end[axis] += delta;
+        // A 45-degree surface rises or falls at most one unit per unit of
+        // travel. Only snap down when grounded, so stepping off a cliff falls.
+        let rise = delta.abs();
+        let drop = if self.grounded { rise } else { 0. };
+        let mut floor = f32::NEG_INFINITY;
+        let mut ceiling = f32::INFINITY;
+        let lo = (start.y - drop - EPS).floor() as i64;
+        let hi = (start.y + MAX.y + rise - EPS).floor() as i64;
+        for column in footprint(end) {
+            for y in lo..=hi {
+                let cell = column.with_y(y);
+                let block = world.get(self.feet.block + cell);
+                if block.is_air() {
+                    continue;
+                }
+                let base = cell.as_vec3();
+                if base.y >= start.y + MAX.y - EPS {
+                    ceiling = ceiling.min(base.y);
+                    continue;
+                }
+                let top = base.y + support(block, end - base);
+                // Reject a vertical step, including the high side of a ramp.
+                // Projecting the old footprint onto the candidate cell tests
+                // the height at the point where the body entered that cell.
+                if top > start.y + EPS
+                    && (self.vertical_speed > 0.
+                        || top > start.y + rise + EPS
+                        || base.y + support(block, start - base) > start.y + EPS)
+                {
+                    return false;
+                }
+                floor = floor.max(top);
+            }
+        }
+        if floor >= start.y - drop - EPS {
+            end.y = floor;
+        }
+        if end.y + MAX.y > ceiling + EPS {
             return false;
         }
-        // Resolve contacts in the frame of the current block. Rebase after
-        // every axis so walking across seams preserves fractional movement.
-        let mut local = self.feet.offset;
-        local[axis] += delta;
-        // Inset the two perpendicular axes to avoid catching on tile seams.
-        let inset = Vec3::splat(0.0001);
-        let lo = (local + MIN + inset).floor().as_i64vec3();
-        let hi = (local + MAX - inset).floor().as_i64vec3();
-        let mut cell = lo;
-        cell[axis] = if delta > 0.0 {
-            (local[axis] + MAX[axis]).floor() as i64
+        self.feet = Position::new(self.feet.block, end);
+        true
+    }
+
+    fn move_vertical(&mut self, world: &World, delta: f32) -> bool {
+        let start = self.feet.offset;
+        let mut end = start + Vec3::Y * delta;
+        let mut contact = false;
+        if delta > 0. {
+            // Every shape has a flat bottom covering the whole cell.
+            let y = (end.y + MAX.y).floor() as i64;
+            if footprint(start).any(|p| world.solid(self.feet.block + p.with_y(y))) {
+                end.y = y as f32 - MAX.y;
+                contact = true;
+            }
         } else {
-            (local[axis] + MIN[axis]).ceil() as i64 - 1
-        };
-        let u = (axis + 1) % 3;
-        let v = (axis + 2) % 3;
-        for a in lo[u]..=hi[u] {
-            cell[u] = a;
-            for b in lo[v]..=hi[v] {
-                cell[v] = b;
-                if world.solid(self.feet.block + cell) {
-                    local[axis] = if delta > 0.0 {
-                        cell[axis] as f32 - MAX[axis]
-                    } else {
-                        (cell[axis] + 1) as f32 - MIN[axis]
-                    };
-                    self.feet = Position::new(self.feet.block, local);
-                    return true;
+            // A thin part of a wedge may be crossed entirely before the
+            // feet reach the next cell. Sweep both layers and land on the
+            // highest point under any part of the footprint.
+            let lo = end.y.floor() as i64;
+            let hi = start.y.floor() as i64;
+            for column in footprint(start) {
+                for y in lo..=hi {
+                    let cell = column.with_y(y);
+                    let block = world.get(self.feet.block + cell);
+                    if !block.is_air() {
+                        let top = y as f32 + support(block, start - cell.as_vec3());
+                        if top >= end.y && top <= start.y + EPS {
+                            end.y = top;
+                            contact = true;
+                        }
+                    }
                 }
             }
         }
-        self.feet = Position::new(self.feet.block, local);
-        false
+        self.feet = Position::new(self.feet.block, end);
+        contact
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub block: I64Vec3,
-    /// The outward face normal, or zero when the ray starts inside a solid.
+    /// Adjacent placement direction. Sloping tops use +Y and rays starting
+    /// inside a solid use zero.
     pub normal: I64Vec3,
+}
+
+/// Test the ray segment inside one nonempty cell. Height above the surface
+/// varies linearly on each triangle. An outer corner can peak between two
+/// clear endpoints, so also check its diagonal ridge.
+fn hit_face(block: Block, entry: I64Vec3, a: Vec3, b: Vec3) -> Option<I64Vec3> {
+    let inside = |p: Vec3| p.y <= block.surface_height(p.x.clamp(0., 1.), p.z.clamp(0., 1.));
+    if block.shape() == Shape::Cube || inside(a) {
+        return Some(entry);
+    }
+    if inside(b) {
+        return Some(I64Vec3::Y);
+    }
+    if block.shape() == Shape::Outer {
+        let h = block.heights();
+        let side = |p: Vec3| {
+            if h[0] != h[2] {
+                p.x - p.z
+            } else {
+                p.x + p.z - 1.
+            }
+        };
+        let (u, v) = (side(a), side(b));
+        if u * v < 0. && inside(a.lerp(b, u / (u - v))) {
+            return Some(I64Vec3::Y);
+        }
+    }
+    None
 }
 
 /// Traverse the voxel grid in order of distance to the next grid plane.
@@ -169,9 +308,20 @@ pub fn raycast(
             next[axis] = (plane - eye.offset[axis]) / dir[axis];
         }
     }
-    while !world.solid(block) {
+    let mut enter = 0.;
+    loop {
         let axis = next.min_position();
-        if next[axis] > reach {
+        let voxel = world.get(block);
+        if !voxel.is_air() {
+            let origin = eye.relative_to(block);
+            let a = origin + dir * enter;
+            let b = origin + dir * next[axis].min(reach);
+            if let Some(normal) = hit_face(voxel, normal, a, b) {
+                return Some(Hit { block, normal });
+            }
+        }
+        enter = next[axis];
+        if enter > reach {
             return None;
         }
         block[axis] = block[axis].checked_add(step[axis])?;
@@ -179,13 +329,150 @@ pub fn raycast(
         normal = I64Vec3::ZERO;
         normal[axis] = -step[axis];
     }
-    Some(Hit { block, normal })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Block;
+    use glam::vec3;
+
+    #[test]
+    fn ascends_and_descends_two_ramps_across_remote_seams_in_every_direction() {
+        for (facing, uphill) in [I64Vec3::NEG_Z, I64Vec3::X, I64Vec3::Z, I64Vec3::NEG_X]
+            .into_iter()
+            .enumerate()
+        {
+            let origin = I64Vec3::new(1 << 60, -16, -(1 << 60)) - uphill;
+            let ramp = Block::new(Block::GRASS.id(), 0, 4 * facing as u8)
+                .unwrap()
+                .with_shape(Shape::Ramp)
+                .unwrap();
+            let mut world = World::default();
+            world.set(origin - uphill - I64Vec3::Y, Block::STONE);
+            world.set(origin, ramp);
+            world.set(origin + uphill, Block::STONE);
+            world.set(origin + uphill + I64Vec3::Y, ramp);
+            world.set(origin + 2 * uphill + I64Vec3::Y, Block::STONE);
+            let start = vec3(0.5, 0., 0.5) - uphill.as_vec3();
+            let mut player = Player::new(Position::new(origin, start));
+            for sign in [1., -1.] {
+                for i in 1..=24 {
+                    player.step(&world, sign * uphill.as_vec3(), false, true, 1. / 60.);
+                    let travel = if sign > 0. { i } else { 24 - i } as f32 * 0.125;
+                    let height = (travel - 0.2).clamp(0., 2.);
+                    let expected = start + travel * uphill.as_vec3() + height * Vec3::Y;
+                    let feet = player.feet.relative_to(origin);
+                    assert!(feet.abs_diff_eq(expected, 1e-5), "{feet:?} vs {expected:?}");
+                    assert!(player.grounded);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn traverses_both_corner_creases_and_can_jump_on_them() {
+        for shape in [Shape::Inner, Shape::Outer] {
+            let mut world = World::default();
+            let corner = Block::GRASS.with_shape(shape).unwrap();
+            world.set(I64Vec3::ZERO, corner);
+            let mut player = Player::new(vec3(0.35, 3., 0.5));
+            player.step(&world, Vec3::ZERO, false, false, 1.);
+            assert!(player.grounded);
+            for _ in 0..4 {
+                player.step(&world, Vec3::X, false, false, 1. / 60.);
+                let feet = player.feet.relative_to(I64Vec3::ZERO);
+                assert!(player.grounded);
+                assert!((feet.y - corner.surface_height(feet.x + 0.3, 0.2)).abs() < EPS);
+                assert!(!player.overlaps_block(I64Vec3::ZERO, corner));
+                assert!(player.overlaps_block(I64Vec3::ZERO, Block::STONE));
+            }
+            let ground = player.feet.relative_to(I64Vec3::ZERO);
+            assert!((ground.x - 0.65).abs() < EPS);
+            player.step(&world, Vec3::ZERO, true, false, 0.2);
+            assert!(!player.grounded && player.feet.relative_to(I64Vec3::ZERO).y > ground.y + 1.);
+            player.step(&world, Vec3::ZERO, false, false, 1.);
+            assert!(player.grounded);
+            assert!(
+                player
+                    .feet
+                    .relative_to(I64Vec3::ZERO)
+                    .abs_diff_eq(ground, EPS)
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_speed_cannot_skip_a_thin_wedge() {
+        let mut world = World::default();
+        world.set(I64Vec3::ZERO, Block::GRASS.with_shape(Shape::Ramp).unwrap());
+        let mut player = Player::new(vec3(0.5, 0.45, 1.25));
+        player.vertical_speed = -42.;
+        player.step(&world, Vec3::ZERO, false, false, 1. / 60.);
+        assert!(player.grounded);
+        assert!((player.feet.offset.y - 0.05).abs() < EPS);
+    }
+
+    #[test]
+    fn ramps_respect_low_ceilings_and_the_high_side_is_a_wall() {
+        let mut world = World::default();
+        let ramp = Block::GRASS.with_shape(Shape::Ramp).unwrap();
+        world.set(I64Vec3::ZERO, ramp);
+        world.set(I64Vec3::Y * 2, Block::STONE);
+        for z in -1..=1 {
+            world.set(I64Vec3::new(0, -1, z), Block::STONE);
+        }
+        let mut low = Player::new(vec3(0.5, 0., 1.5));
+        low.step(&world, Vec3::NEG_Z, false, true, 0.5);
+        assert!(low.grounded && low.feet.offset.y > 0.);
+        assert!(!low.overlaps(I64Vec3::Y * 2));
+        assert!(!low.overlaps_block(I64Vec3::ZERO, ramp));
+        let mut high = Player::new(vec3(0.5, 0., -0.5));
+        high.step(&world, Vec3::Z, false, true, 0.5);
+        assert!(high.grounded);
+        assert!(
+            high.feet
+                .relative_to(I64Vec3::ZERO)
+                .abs_diff_eq(vec3(0.5, 0., -0.3), EPS)
+        );
+    }
+
+    #[test]
+    fn rays_pass_through_empty_space_and_target_the_actual_ramp_surface() {
+        let origin = I64Vec3::new(-(1 << 60), 100, 1 << 60);
+        let mut world = World::default();
+        world.set(origin, Block::GRASS.with_shape(Shape::Ramp).unwrap());
+        world.set(origin + I64Vec3::X, Block::STONE);
+        let shot = |p, d, reach| raycast(&world, Position::new(origin, p), d, reach);
+        let far = shot(vec3(-0.5, 0.5, 0.75), Vec3::X, 2.).unwrap();
+        assert_eq!(far.block, origin + I64Vec3::X);
+        assert_eq!(far.normal, I64Vec3::NEG_X);
+        let side = shot(vec3(-0.5, 0.5, 0.25), Vec3::X, 2.).unwrap();
+        assert_eq!(side.block, origin);
+        assert_eq!(side.normal, I64Vec3::NEG_X);
+        let eye = vec3(0.5, 0.5, 0.75);
+        assert!(shot(eye, Vec3::NEG_Z, 0.24).is_none());
+        assert_eq!(shot(eye, Vec3::NEG_Z, 0.25).unwrap().normal, I64Vec3::Y);
+        assert_eq!(shot(eye, Vec3::NEG_Y, 0.25).unwrap().normal, I64Vec3::Y);
+        assert_eq!(
+            shot(vec3(0.5, -1., 0.5), Vec3::Y, 2.).unwrap().normal,
+            I64Vec3::NEG_Y
+        );
+    }
+
+    #[test]
+    fn a_ray_can_hit_a_corner_ridge_between_two_clear_endpoints() {
+        for (orientation, x, dx) in [(0, 0.1, 1.), (4, 0.9, -1.)] {
+            let mut world = World::default();
+            let corner = Block::new(Block::GRASS.id(), 0, orientation)
+                .unwrap()
+                .with_shape(Shape::Outer)
+                .unwrap();
+            world.set(I64Vec3::ZERO, corner);
+            let shot = |y| raycast(&world, vec3(x, y, 0.1), vec3(dx, 0., 1.), 2.);
+            assert!(shot(0.6).is_none());
+            assert_eq!(shot(0.4).unwrap().normal, I64Vec3::Y);
+        }
+    }
 
     #[test]
     fn falls_onto_a_single_block_then_jumps_and_lands() {

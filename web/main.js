@@ -121,7 +121,7 @@ async function boot() {
   function edit(place) {
     if (disconnected) return;
     const slot = place ? bar.active : -1;
-    const point = game.propose(slot, 0, bar.orientation);
+    const point = game.propose(slot, 0, bar.orientation, bar.shape);
     if (!point) return notify("Aim at a nearby block");
     const [x, y, z, value] = point;
     const cell = [x, y, z, Number(value)];
@@ -222,6 +222,7 @@ async function boot() {
     keys.add(key);
     if (/^Digit[1-6]$/.test(key)) bar.select(+key.slice(-1) - 1);
     if (key === "KeyQ" || key === "KeyE") edit(key === "KeyE");
+    if (key === "KeyB") bar.changeShape();
     if (key === "KeyG") bar.face();
     if (key === "KeyT") bar.roll();
     if (key === "KeyR") respawn();

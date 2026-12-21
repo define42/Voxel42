@@ -8,7 +8,7 @@ use glam::{I64Vec2, I64Vec3, Vec3Swizzles};
 use std::collections::{HashMap, HashSet};
 pub use terrain::spawn;
 
-pub use block::Block;
+pub use block::{Block, Shape};
 
 pub const SIDE: i64 = 16;
 pub const MIN_Y: i64 = -32_768;
@@ -134,7 +134,7 @@ impl World {
         let column = key.xz();
         if self.seed.is_some() {
             self.edits.entry(column).or_default().insert(p, block);
-            if p.y <= FLOOR && block == Block::AIR {
+            if p.y <= FLOOR && (block.is_air() || block.shape() != Shape::Cube) {
                 for axis in I64Vec3::AXES {
                     for neighbor in [chunk_of(p - axis), chunk_of(p + axis)] {
                         if neighbor != key && deep(neighbor) {

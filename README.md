@@ -10,7 +10,7 @@ Two players start on opposite sides of a ravine. Choose a material, walk to the 
 
 ![A second player stands on the opposite bank of a cedar bridge built in a multiplayer world](docs/sunfall-rift.jpg)
 
-The prototype supports first-person movement, six building materials, 24 block orientations, block removal, and persistent worlds. Survival and crafting are planned. The textures, environments, and explorer models are original to Voxel42.
+The prototype supports first-person movement, six building materials, cubes, 45° ramps, inner and outer corners, and persistent worlds. Survival and crafting are planned. The textures, environments, and explorer models are original to Voxel42.
 
 ### Quick start on Ubuntu
 
@@ -30,7 +30,7 @@ make multiplayer   # Shared world, with a Rust server and SQLite
 
 Open [localhost:8080](http://localhost:8080/) and click the world to look around. Press **Ctrl+C** in the terminal to stop the server. If the port is busy, run `make run PORT=9000` and open [localhost:9000](http://localhost:9000/).
 
-For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42-v2.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
+For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42-v3.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
 
 The first build downloads the Rust WebAssembly target and dependencies. If the matching `wasm-bindgen` CLI is missing, Make installs it under `target/wasm-tools` in this checkout. Later runs reuse the build tools and compiled dependencies.
 
@@ -64,7 +64,15 @@ Start a new multiplayer demo using the [deployment template](.do/deploy.template
 - Block and chunk addresses use signed 64-bit integers. You can travel to ±9,223,372,036,854,774,783 on X and Z. The engine reserves a small margin at the integer limits for nearby terrain. Player motion and rendering use local offsets to preserve precision.
 - Add `x` and `z` to a seeded world URL to start on its surface. Try [a location beyond 2⁵³](http://localhost:8080/?seed=42&x=9007199254740993&z=-9007199254740995&stats) or use `/?multiplayer&x=9007199254740993&z=-9007199254740995` on your server. **R** returns to the original spawn.
 
-**Save format change** — The 32-bit block release starts fresh worlds. The browser uses a new IndexedDB database and the server uses a new SQLite filename. Earlier saves stay untouched and are not imported. For multiplayer, update the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload any open tabs.
+**Save format change** — Sloped terrain uses a new generator and starts fresh worlds. The browser uses a new IndexedDB database and the server uses a new SQLite filename. Earlier saves stay untouched and are not imported. For multiplayer, update the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload any open tabs.
+
+### Building and walking on slopes
+
+Open the [hill near the crossing](http://localhost:8080/?seed=42&x=5&z=-1&stats) and hold **W** to walk up three levels without jumping. Seeded grass and sand hills use shared corner heights to join slopes across chunk boundaries. Steep cliffs and saddle points with opposite high corners keep their cube edges. The original Ember Isles map keeps its authored terrain.
+
+Choose a material with **1–6**. Press **B** to cycle through cube, ramp, inner corner and outer corner. Press **G** to turn the slope, then **E** to place it. On a slope, the direction shown above the toolbar points uphill. A north ramp rises one block toward −Z. A northeast inner corner has one low corner in the southwest. A northeast outer corner has one high corner in the northeast.
+
+Aim at the incline to build in the cell above it, or at an exposed vertical face to build beside it. You can aim through the empty part of a slope. Each cell holds one piece. Mining and placing blocks leaves neighboring shapes as you built them.
 
 ### Block format
 
@@ -72,14 +80,14 @@ Each voxel uses one unsigned 32-bit integer. Bit 0 is the least significant bit.
 
 | Bits | Field | Meaning |
 | --- | --- | --- |
-| 0–15 | Block ID | 65,536 possible IDs. The game defines 11, including air at ID 0. |
+| 0–15 | Block ID | 65,536 possible IDs. The game defines 41, including air at ID 0. |
 | 16–20 | State | 32 values per block type. Current materials start at 0 and have no state-specific behavior yet. |
-| 21–25 | Orientation | 24 cube rotations. Values 24–31 are reserved. |
+| 21–25 | Orientation | 24 cube rotations. Slopes use 0, 4, 8 or 12. Values 24–31 are reserved. |
 | 26–31 | Reserved | All six bits must be zero. |
 
 Orientation is `4 × facing + roll`. Facing runs from 0 to 5 in the order north (−Z), east (+X), south (+Z), west (−X), up (+Y), down (−Y). Roll counts clockwise quarter turns as seen from outside the front face. Orientation 5 faces east with a 90° roll. Try it by selecting cedar with **3**, then pressing **G** and **T** once each before placing a block. Press **F3** and aim at a block to inspect its ID, state, and orientation.
 
-Air always has value 0. The game stores the [block ID](crates/world/src/block.rs) independently of the material's slot in the toolbar. A 16×16×16 chunk uses 16 KiB for its block values in memory. Saves store the latest edit at each changed coordinate, so unmodified terrain takes no space in the edits table.
+Air always has value 0. The ten material IDs are 1–10. Add 10 for a ramp, 20 for an inner corner or 30 for an outer corner. For example, meadow grass uses IDs 1, 11, 21 and 31. Shape changes leave all five state bits available. The game stores the [block ID](crates/world/src/block.rs) independently of the material's slot in the toolbar. A 16×16×16 chunk uses 16 KiB for its block values in memory. Saves store the latest edit at each changed coordinate, so unmodified terrain takes no space in the edits table.
 
 ### Build without Make
 
@@ -103,13 +111,14 @@ For offline play, run `python3 tools/standalone.py` after building. Open the res
 | Move, sprint, jump | WASD, hold Shift, Space |
 | Look around | Mouse, drag, or arrow keys |
 | Choose a material | 1–6, scroll, or click a slot |
-| Cycle block facing, roll 90° | G, T |
+| Cycle through cube, ramp and corners | B |
+| Change facing, roll a cube 90° | G, T |
 | Break or place a block | Left or right click, or Q or E |
 | Return to spawn | R |
 | Release the mouse | Esc |
 | Controls, game menu, fullscreen | H, M, F |
 
-On touch screens, use the left stick to walk and swipe the world to look around. Choose **Block facing** and **Block roll** in the game menu. Aim the crosshair at a nearby block, then tap **Break** or **Place**.
+On touch screens, use the left stick to walk and swipe the world to look around. Tap the shape and direction above the toolbar or choose them in the game menu. Aim the crosshair at a nearby block, then tap **Break** or **Place**.
 
 For single-player, a local file and a hosted copy can have separate saves. If browser storage is unavailable, the game runs in session-only mode. In multiplayer, everyone sees edits after the server saves them to SQLite.
 

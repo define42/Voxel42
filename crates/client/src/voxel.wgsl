@@ -17,18 +17,36 @@ struct VertexOut {
     @location(1) @interpolate(flat) tile: vec2f,
     @location(2) light: vec3f,
     @location(3) ray: vec3f,
+    @location(4) edge: vec3f,
 }
 
 @vertex
 fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) light: vec4f,
           @location(3) origin: vec3f) -> VertexOut {
-    let uv = vec2f(material.xy);
+    let uv = vec2f(material.xy) * 0.5;
     let tile = vec2f(material.zw);
     var p = pos;
     var out: VertexOut;
     out.uv = uv;
     out.tile = tile;
     out.light = light.xyz * 1.275;
+    out.edge = vec3f(-1.);
+    if tile.y > 0. {
+        // Identify the owning cell, even where an exposed neighbor shares
+        // part of its boundary. All vertices of a face agree on this ID.
+        let flags = u32(round(light.w * 255.));
+        let high = vec3f(vec3u(flags, flags >> 1u, flags >> 2u) & vec3u(1u));
+        let center = origin + floor(pos) - high + 0.5;
+        if all(center == camera.selected.xyz) {
+            let corner = flags >> 4u;
+            // Triangular sides use barycentric coordinates, so the highlight
+            // also follows the diagonal. Folded tops share one UV square.
+            out.edge = vec3f(uv, 0.5);
+            if corner != 0u {
+                out.edge = select(vec3f(0.), vec3f(1.), vec3u(corner) == vec3u(1,2,3));
+            }
+        }
+    }
     if tile.y == -1.0 {
         out.clip = vec4f(pos, 1.);
         out.ray = camera.front.xyz + pos.x*camera.right.xyz + pos.y*camera.up.xyz;
@@ -118,10 +136,9 @@ fn fragment(in: VertexOut) -> @location(0) vec4f {
             let uv = at / vec2f(textureDimensions(atlas));
             color = textureSampleLevel(atlas,pixels,uv,0.).rgb * in.light;
             if in.tile.y == 5. { color *= 1.0+0.1*sin(camera.eye_time.w*2.); }
-            let offset = abs(in.ray + camera.eye_time.xyz - camera.selected.xyz);
-            if max(max(offset.x,offset.y),offset.z) < 0.501 {
-                let edge = abs(in.uv-0.5);
-                color = mix(color,vec3f(1.,0.96,0.71),select(0.08,0.87,max(edge.x,edge.y)>0.478));
+            if in.edge.x > -0.5 {
+                let outline = any(abs(in.edge - 0.5) > vec3f(0.478));
+                color = mix(color,vec3f(1.,0.96,0.71),select(0.08,0.87,outline));
             }
         }
         let haze = mix(vec3f(0.67,0.47,0.74), peach, clamp(dot(ray,sun),0.,1.));

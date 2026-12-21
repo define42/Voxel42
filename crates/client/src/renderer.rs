@@ -211,7 +211,7 @@ impl Renderer {
             &queue,
             &image(
                 3 * tile,
-                Block::COUNT as u32 * tile,
+                Block::MATERIAL_COUNT as u32 * tile,
                 TextureFormat::Rgba8Unorm,
                 TextureUsages::TEXTURE_BINDING,
             ),

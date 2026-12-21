@@ -25,7 +25,7 @@ impl Bounds {
             // Include the movement of windblown plants.
             extent: (max - min) * 0.5 + 0.125,
             // A rotated block can show its bottom texture on any world face.
-            underside: vertices.iter().all(|v| v.light[3] != 0),
+            underside: vertices.iter().all(|v| v.light[3] & 8 != 0),
         }
     }
 }

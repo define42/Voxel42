@@ -1,19 +1,21 @@
 use crate::texture;
 use bytemuck::{Pod, Zeroable};
 use glam::{I64Vec3, IVec3, Vec3, i64vec3, ivec3, vec3};
-use voxel42_world::{Block, SIDE, World, noise};
+use voxel42_world::{Block, SIDE, Shape, World, noise};
 
 pub mod explorer;
+mod slope;
 pub mod view;
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct Vertex {
     position: [f32; 3],
-    // 0/1 UV corners and atlas column/row. Negative rows are sky (-1),
+    // UV in half tiles and atlas column/row. Negative rows are sky (-1),
     // plants (-2), and explorer fabric (-3).
     material: [i8; 4],
-    // RGB lighting and a CPU-only flag for a world-space downward face.
+    // RGB lighting. Last byte holds XYZ high corner bits (0..2), downward
+    // face (bit 3), and clipped triangle vertex number (bits 4..5).
     light: [u8; 4],
 }
 
@@ -22,7 +24,7 @@ impl Vertex {
         let [r, g, b] = (light * 200.).round().to_array();
         Self {
             position: position.to_array(),
-            material,
+            material: [material[0] * 2, material[1] * 2, material[2], material[3]],
             // The shader rescales this to support values up to 1.275.
             light: [r as u8, g as u8, b as u8, 0],
         }
@@ -45,7 +47,8 @@ const NORMALS: [IVec3; 6] = [
 ];
 
 /// One index buffer for every batch. Each voxel contributes at most six
-/// faces plus two crossed plant quads.
+/// faces plus two crossed plant quads. Corners need two quads for
+/// their top but do not have plants.
 pub fn quad_indices() -> Vec<u32> {
     (0..8 * (SIDE as u32).pow(3))
         .flat_map(|i| [0, 1, 2, 0, 2, 3].map(|j| i * 4 + j))
@@ -69,13 +72,38 @@ impl<'a> Neighbors<'a> {
     }
 
     #[inline]
-    fn solid(&self, local: IVec3) -> bool {
+    fn get(&self, local: IVec3) -> Block {
         let side = SIDE as i32;
         let key = local.div_euclid(IVec3::splat(side));
         let p = local.rem_euclid(IVec3::splat(side));
         let slot = 13 + key.x + 3 * key.z + 9 * key.y;
         let index = p.x + side * (p.z + side * p.y);
-        self.cells[slot as usize].is_some_and(|c| !c[index as usize].is_air())
+        self.cells[slot as usize].map_or(Block::AIR, |c| c[index as usize])
+    }
+
+    fn solid(&self, local: IVec3) -> bool {
+        !self.get(local).is_air()
+    }
+
+    // Only the occupied end of a slope darkens an adjacent corner.
+    fn occludes(&self, cell: IVec3, corner: IVec3) -> u8 {
+        let block = self.get(cell);
+        if block.shape() == Shape::Cube {
+            return u8::from(!block.is_air());
+        }
+        let p = (corner - cell).as_vec3();
+        block.surface_height(p.x, p.z) as u8
+    }
+}
+
+fn face_light(normal: IVec3) -> Vec3 {
+    match normal {
+        IVec3::Y => vec3(1.14, 1.06, 0.96),
+        IVec3::NEG_Y => vec3(0.47, 0.49, 0.66),
+        IVec3::NEG_Z => vec3(1.18, 0.99, 0.86),
+        IVec3::NEG_X => vec3(0.93, 0.88, 0.91),
+        IVec3::X => vec3(0.75, 0.74, 0.85),
+        _ => vec3(0.63, 0.65, 0.81),
     }
 }
 
@@ -88,13 +116,26 @@ pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
         let n = noise(p);
         let tint = 0.96 + (n % 11) as f32 * 0.008;
         let local = (p - key * SIDE).as_ivec3();
-        let row = texture::atlas_row(block);
+        let material = block.material();
+        let row = texture::atlas_row(material);
+        let slope = block.shape() != Shape::Cube;
         for normal in NORMALS {
             let outer = local + normal;
-            if neighbors.solid(outer) {
+            let neighbor = neighbors.get(outer);
+            let top = normal.y == 1;
+            // A slope has a full base, but its top never seals the next cell.
+            if !(slope && top) && !neighbor.is_air() && (top || neighbor.shape() == Shape::Cube) {
                 continue;
             }
-            let top = normal.y == 1;
+            let side = if normal.y == 0 && (slope || !neighbor.is_air()) {
+                let side = slope::Side::between(block, neighbor, normal);
+                if matches!(side, slope::Side::Hidden) {
+                    continue;
+                }
+                side
+            } else {
+                slope::Side::Full
+            };
             let v = if normal.y == 0 {
                 IVec3::Y
             } else {
@@ -116,28 +157,27 @@ pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
                 ((1 - local_y) as i8, tex_v.cross(normal), tex_v)
             };
             let center = local.as_vec3() + 0.5 + normal.as_vec3() * 0.5;
-            let shadow = top && (1..=8).any(|s| neighbors.solid(local + ivec3(0, 1 + s / 2, -s)));
-            let light = match (block.kind(), normal) {
-                (Block::CRYSTAL, _) => Vec3::splat(1.12),
-                (_, IVec3::Y) if !shadow => vec3(1.14, 1.06, 0.96),
-                (_, IVec3::Y) => vec3(0.66, 0.76, 0.88),
-                (_, IVec3::NEG_Y) => vec3(0.47, 0.49, 0.66),
-                (_, IVec3::NEG_Z) => vec3(1.18, 0.99, 0.86),
-                (_, IVec3::NEG_X) => vec3(0.93, 0.88, 0.91),
-                (_, IVec3::X) => vec3(0.75, 0.74, 0.85),
-                _ => vec3(0.63, 0.65, 0.81),
+            let shadow = top
+                && (!neighbor.is_air()
+                    || (1..=8).any(|s| neighbors.solid(local + ivec3(0, 1 + s / 2, -s))));
+            let light = match material {
+                Block::CRYSTAL => Vec3::splat(1.12),
+                _ if shadow => vec3(0.66, 0.76, 0.88),
+                _ => face_light(normal),
             } * tint;
 
-            let quad = CORNERS.map(|(i, j)| {
+            let mut quad = CORNERS.map(|(i, j)| {
                 let (du, dv) = (u * i, v * j);
-                let a = neighbors.solid(outer + du) as u8;
-                let b = neighbors.solid(outer + dv) as u8;
-                let c = neighbors.solid(outer + du + dv) as u8;
+                let corner = du + dv;
+                let offset = (IVec3::ONE + normal + corner) / 2;
+                let point = local + offset;
+                let a = neighbors.occludes(outer + du, point);
+                let b = neighbors.occludes(outer + dv, point);
+                let c = neighbors.occludes(outer + du + dv, point);
                 let occlusion = if a + b == 2 { 3 } else { a + b + c };
                 let ao = 1.0 - 0.135 * occlusion as f32;
-                let corner = du + dv;
                 let mut vertex = Vertex::new(
-                    center + corner.as_vec3() * 0.5,
+                    point.as_vec3(),
                     [
                         (corner.dot(tex_u) > 0) as i8,
                         (corner.dot(tex_v) < 0) as i8,
@@ -146,11 +186,22 @@ pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
                     ],
                     light * ao,
                 );
-                vertex.light[3] = u8::from(normal == IVec3::NEG_Y);
+                vertex.light[3] = (offset.x + offset.y * 2 + offset.z * 4) as u8
+                    | (u8::from(normal == IVec3::NEG_Y) << 3);
                 vertex
             });
+            if slope && top {
+                slope::top(
+                    &mut vertices,
+                    block,
+                    quad,
+                    !shadow && material != Block::CRYSTAL,
+                );
+                continue;
+            }
+            side.clip(&mut quad, slope && material == Block::GRASS);
             vertices.extend(quad);
-            if top && col == 0 && block.kind() == Block::GRASS && n % 5 < 3 {
+            if top && col == 0 && material == Block::GRASS && n % 5 < 3 {
                 plants(&mut vertices, center, n, light);
             }
         }

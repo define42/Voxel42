@@ -1,6 +1,6 @@
-//! Version 1 of the seeded landscape. Generation only reads world coordinates
+//! Version 2 of the seeded landscape. Generation only reads world coordinates
 //! and the seed, never the load order or contents of neighboring columns.
-use super::{Block, FLOOR, SIDE, World, noise};
+use super::{Block, FLOOR, SIDE, Shape, World, noise};
 use glam::{I64Vec2, I64Vec3, Vec3, i64vec2, i64vec3, vec3};
 
 /// Players start on opposite sides of the gap at z = 2 through 6.
@@ -50,23 +50,33 @@ impl World {
         }
         let terrain = Terrain(seed);
         let origin = column * SIDE;
-        // Compute heights once, then fill entire chunks in contiguous memory.
-        let surface: [(i64, i64); (SIDE * SIDE) as usize] = std::array::from_fn(|i| {
-            let i = i as i64;
-            let p = origin + i64vec2(i % SIDE, i / SIDE);
+        // A 17×17 lattice supplies the corners of all 16×16 surface cells.
+        // Adjacent columns sample the exact same integer points on their seam.
+        const WIDTH: usize = SIDE as usize + 1;
+        let lattice: [[i64; WIDTH]; WIDTH] = std::array::from_fn(|z| {
+            std::array::from_fn(|x| terrain.height(origin + i64vec2(x as i64, z as i64)))
+        });
+        let surface: [(i64, i64, Block); (SIDE * SIDE) as usize] = std::array::from_fn(|i| {
+            let (x, z) = (i % SIDE as usize, i / SIDE as usize);
+            let p = origin + i64vec2(x as i64, z as i64);
+            let (height, top) = surface_piece([
+                lattice[z][x],
+                lattice[z][x + 1],
+                lattice[z + 1][x + 1],
+                lattice[z + 1][x],
+            ]);
             let soil = 1 + (terrain.hash(p, 41) % 2) as i64;
-            (terrain.height(p), soil)
+            (height, soil, top)
         });
         let max_y = surface.iter().map(|s| s.0).max().unwrap();
         for cy in FLOOR.div_euclid(SIDE)..=max_y.div_euclid(SIDE) {
             let chunk = self.chunk_mut(i64vec3(column.x, cy, column.y));
             for (layer, row) in chunk.chunks_exact_mut(surface.len()).enumerate() {
                 let y = cy * SIDE + layer as i64;
-                for (voxel, &(height, soil)) in row.iter_mut().zip(&surface) {
+                for (voxel, &(height, soil, top)) in row.iter_mut().zip(&surface) {
                     *voxel = match height - y {
                         ..0 => Block::AIR,
-                        0 if height < 0 => Block::SAND,
-                        0 => Block::GRASS,
+                        0 => top,
                         depth if depth <= soil => Block::SOIL,
                         _ if y == 0 || y == -2 => Block::SAND,
                         _ => Block::STONE,
@@ -77,9 +87,15 @@ impl World {
         terrain.decorate(origin, |p, block| {
             if (origin.x..origin.x + SIDE).contains(&p.x)
                 && (origin.y..origin.y + SIDE).contains(&p.z)
-                && !self.solid(p)
             {
-                self.set(p, block);
+                // Embed the foot of a trunk or outcrop in the hillside.
+                // Leaves and hanging moss never replace the ground.
+                let old = self.get(p);
+                if old.is_air()
+                    || (old.shape() != Shape::Cube && matches!(block, Block::WOOD | Block::STONE))
+                {
+                    self.set(p, block);
+                }
             }
         });
         // Player edits take precedence over terrain and decorations, even if a
@@ -91,6 +107,21 @@ impl World {
             self.edits.insert(column, edits);
         }
     }
+}
+
+/// Heights name the highest filled cell at each lattice point. One-block
+/// rises fit in one surface piece. Keep the original column height at cliffs
+/// and ambiguous saddles where no single ramp or corner can join all edges.
+fn surface_piece(corners: [i64; 4]) -> (i64, Block) {
+    let material = |y| if y < 0 { Block::SAND } else { Block::GRASS };
+    let high = *corners.iter().max().unwrap();
+    if corners.iter().all(|&y| high - y <= 1) {
+        let heights = corners.map(|y| u8::from(y == high));
+        if let Some(top) = Block::from_heights(material(high), heights) {
+            return (high, top);
+        }
+    }
+    (corners[0], material(corners[0]))
 }
 
 struct Terrain(u32);
@@ -121,13 +152,13 @@ impl Terrain {
         // distances to avoid overflow in the blend and valley formulas.
         let x = p.x.abs().min(128);
         let z = (p.y - 4).abs().min(128);
-        // Broad rolling uplands with occasional sharp rocky ridges.
-        let highland = (self.sample(p, 32) + 35).max(0);
+        // Spread the uplands over wider ridges so most rises fit a 45° slope.
+        let highland = (self.sample(p, 48) + 35).max(0);
         let hills = 6
             + (self.sample(p, 64) * 7
                 + self.sample(p, 16) * 4
-                + self.sample(p, 8) * 2
-                + self.sample(p, 4)
+                + self.sample(p, 8)
+                + self.sample(p, 4) / 2
                 + highland * highland / 15)
                 / 256;
 
@@ -137,6 +168,13 @@ impl Terrain {
         let peaks = (11 - (x - 15).abs() - (z - 42).abs() / 2).max(0);
         let valley = 7 + x / 2 + z / 7 + (z - 52).max(0);
         let mut h = mix(5, (hills + peaks).min(valley), blend);
+        // Two low, offset shoulders on the far bank leave the path from the
+        // bridge open. Each tier rises at most one unit per lattice cell.
+        if x < 16 && (-22..0).contains(&p.y) {
+            let east = (p.x - 6).abs().max((p.y + 10).abs() - 2);
+            let west = ((p.x + 5).abs() - 1).max((p.y + 12).abs());
+            h = h.max((9 - east).min(8)).max((8 - west).min(7));
+        }
         if x < 36 {
             let bend = self.sample(i64vec2(p.x, 0), 12) * (x - 4).max(0) / 1152;
             let bank = (p.y - 4 - bend).abs();
@@ -243,7 +281,9 @@ fn outcrop(root: I64Vec3, put: &mut impl FnMut(I64Vec3, Block)) {
 }
 
 fn tree(root: I64Vec3, height: i64, color: Block, put: &mut impl FnMut(I64Vec3, Block)) {
-    for y in 0..=height {
+    // At a high corner the slope occupies root.y - 1. Full ground blocks
+    // are left intact by the decoration writer.
+    for y in -1..=height {
         put(root + I64Vec3::Y * y, Block::WOOD);
     }
     let top = root + I64Vec3::Y * height;
@@ -280,12 +320,12 @@ mod tests {
     use glam::Vec3Swizzles;
 
     #[test]
-    fn existing_seeded_surfaces_keep_the_same_blocks() {
-        // Fingerprints from the original 32-bit generator, including trees.
+    fn seeded_landscape_v2_is_reproducible() {
+        // Packed fingerprints include slope orientation and decorations.
         for (seed, column, expected) in [
-            (42, i64vec2(0, 0), 0xd0f5_8527_daf9_ef39),
-            (u32::MAX, i64vec2(-62_500, 62_499), 0x6f9b_ff4f_8ecf_872c),
-            (74_890, i64vec2(2718, -3141), 0xd817_7492_0485_b121),
+            (42, i64vec2(0, 0), 0x0452_d4da_756b_9588),
+            (u32::MAX, i64vec2(-62_500, 62_499), 0xa4f5_54ba_164f_eec7),
+            (74_890, i64vec2(2718, -3141), 0xfc5e_0668_e530_c5c6),
         ] {
             let mut world = World::seeded(seed);
             world.load_column(column);
@@ -302,6 +342,68 @@ mod tests {
             }
             assert_eq!(signature, expected);
         }
+    }
+
+    #[test]
+    fn ramps_and_corners_share_edge_endpoints_across_columns() {
+        let mut world = World::seeded(42);
+        for x in [-1, 0] {
+            for z in [-2, -1] {
+                world.load_column(i64vec2(x, z));
+            }
+        }
+        let surface = |p: I64Vec2| {
+            let y = world.surface_y(p.x, p.y).unwrap();
+            let b = world.get(i64vec3(p.x, y, p.y));
+            (b.shape(), b.heights().map(|h| y + i64::from(h)))
+        };
+        let mut shapes = Vec::new();
+        for (axis, near, far) in [(I64Vec2::X, [1, 2], [0, 3]), (I64Vec2::Y, [3, 2], [0, 1])] {
+            let mut pairs = 0;
+            for i in -SIDE..SIDE {
+                let p = i64vec2(0, -SIDE) + (I64Vec2::ONE - axis) * i;
+                let (a, left) = surface(p - axis);
+                let (b, right) = surface(p);
+                if a != Shape::Cube && b != Shape::Cube {
+                    assert_eq!(near.map(|i| left[i]), far.map(|i| right[i]));
+                    shapes.extend([a, b]);
+                    pairs += 1;
+                }
+            }
+            assert!(pairs > 0);
+        }
+        for shape in [Shape::Ramp, Shape::Inner, Shape::Outer] {
+            assert!(shapes.contains(&shape));
+        }
+    }
+
+    #[test]
+    fn far_bank_hill_can_be_walked_both_ways_and_edited() {
+        let mut world = World::seeded(42);
+        let column = I64Vec2::NEG_Y;
+        world.load_column(column);
+        let mut player = Player::new(vec3(5.5, 6., -0.5));
+        for (direction, goal) in [
+            (Vec3::NEG_Z, vec3(5.5, 9., -7.7)),
+            (Vec3::Z, vec3(5.5, 6., -0.5)),
+        ] {
+            for _ in 0..96 {
+                player.step(&world, direction, false, false, 1. / 60.);
+                assert!(player.grounded);
+            }
+            assert!(player.feet.relative_to(I64Vec3::ZERO).distance(goal) < 0.001);
+        }
+        let p = i64vec3(5, 6, -5);
+        let q = p + I64Vec3::X;
+        let ramp = world.get(p);
+        assert_eq!(ramp.shape(), Shape::Ramp);
+        world.set_edit(p, Block::AIR);
+        world.set_edit(q, Block::BRICK);
+        world.unload_column(column);
+        world.load_column(column);
+        assert_eq!(world.get(p), Block::AIR);
+        assert_eq!(world.get(q), Block::BRICK);
+        assert_eq!(world.get(p - I64Vec3::X), ramp);
     }
 
     #[test]

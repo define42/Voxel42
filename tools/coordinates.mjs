@@ -68,14 +68,37 @@ try {
     if (!game.visit(x,z)) throw Error("No floor at bottom of shaft");
     game.look(0, 1.5);
     game.frame(0.1, 0, 0, false, false);
-    const target = game.propose(-1, 0, 0);
+    const target = game.propose(-1, 0, 0, 0);
     const result = [game.block().join(), target?.join()];
     game.free();
     return result;
   }, [x,z]);
   assert.deepEqual(deep, [[x,-32767,z].join(), [x,-32768,z,0].join()]);
-  assert.deepEqual(errors, []);
   console.log("Standing and targeting at the bottom of a 32,000+ block shaft passed.");
+
+  // Place a real ramp with the toolbar and verify the picked face after reload.
+  await page.goto(home);
+  const aim = async () => {
+    await page.waitForSelector("#hud");
+    await page.mouse.move(280, 80);
+    await page.mouse.down();
+    await page.mouse.move(280, 236);
+    await page.mouse.up();
+  };
+  const ramp = () => page.waitForFunction(() =>
+    document.querySelector("#stats").textContent.includes("ID 11 · State 0 · Orientation 4\nRamp"));
+  await aim();
+  await page.click("#cycle-shape");
+  await page.click("#turn-slope");
+  await page.keyboard.press("e");
+  await ramp();
+  await page.reload();
+  await aim();
+  await ramp();
+  await page.keyboard.press("q");
+  await page.waitForFunction(() => document.querySelector("#stats").textContent.includes("ID 1 · State"));
+  assert.deepEqual(errors, []);
+  console.log("Placed, saved, reloaded and mined an east-facing ramp.");
 } finally {
   await browser.close();
 }
