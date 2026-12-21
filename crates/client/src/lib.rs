@@ -33,6 +33,8 @@ const WORLD_SHADER: &str = concat!(
     "\n",
     include_str!("renderer/surfaces.wgsl"),
     "\n",
+    include_str!("renderer/canopy.wgsl"),
+    "\n",
     include_str!("renderer/sky.wgsl"),
     "\n",
     include_str!("renderer/air.wgsl"),

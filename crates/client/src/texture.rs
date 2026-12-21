@@ -331,23 +331,15 @@ fn surface(block: Block, x: usize, y: usize) -> [i16; 3] {
                 [ridge + cut, ridge - cut, 0]
             }
         }
-        Block::AMBER
-        | Block::RED
-        | Block::MOSS
-        | Block::ACACIA
-        | Block::NEEDLES
-        | Block::LEAVES
-        | Block::CACTUS => {
+        Block::MOSS | Block::CACTUS => {
             // Take central differences within this tile, wrapping each edge.
             let height = |x: usize, y: usize| {
                 let (x, y) = (x % SIZE, y % SIZE);
-                let mask = match block {
-                    Block::NEEDLES => &NEEDLES,
-                    Block::LEAVES => &BROADLEAF,
-                    Block::CACTUS => return cactus(x, y, side) as i16,
-                    _ => &FOLIAGE,
-                };
-                i16::from(mask[y][x] - b'0')
+                if block == Block::CACTUS {
+                    cactus(x, y, side) as i16
+                } else {
+                    i16::from(FOLIAGE[y][x] - b'0')
+                }
             };
             [
                 14 * (height(x + 1, y) - height(x + SIZE - 1, y)),
@@ -549,15 +541,13 @@ mod tests {
     }
 
     #[test]
-    fn crystal_planes_share_a_slope_and_leaves_wrap_at_the_seams() {
+    fn crystal_planes_share_a_slope_and_moss_wraps_at_the_seams() {
         let crystal = |x, y| surface(Block::CRYSTAL, x, y);
         assert_eq!(crystal(5, 3), crystal(6, 3));
         assert!(crystal(5, 3)[0] > 0 && crystal(9, 11)[0] < 0);
         assert!(crystal(8, 7)[2] < crystal(5, 3)[2]);
-        for block in [Block::AMBER, Block::RED, Block::MOSS] {
-            let [du, dv, _] = surface(block, 0, 0);
-            assert!(du > 0 && dv < 0);
-        }
+        let [du, dv, _] = surface(Block::MOSS, 0, 0);
+        assert!(du > 0 && dv < 0);
     }
 
     #[test]

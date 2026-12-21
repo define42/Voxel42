@@ -829,8 +829,8 @@ impl Renderer {
             }
             let mut total = 0;
             let mut count = 0;
-            let chunk_bounds = Bounds::cube(SIDE as f32);
-            let cell_bounds = Bounds::cube(1.);
+            // Include the half-cell margin occupied by sprigs on boundary faces.
+            let plant_bounds = Bounds::cube(SIDE as f32 + 1.);
             for (column, meshes) in &self.columns {
                 total += meshes.len() as u32;
                 for chunk in meshes {
@@ -853,18 +853,20 @@ impl Renderer {
                     }
                     // A clump can be above the highest solid cell, including
                     // in the next vertical chunk. Cull it independently.
+                    let base = origin.relative_to(eye.block);
                     if !chunk.plants.is_empty()
-                        && let Some((_, base)) = frustum.visible(chunk_bounds, origin)
+                        && frustum.visible_at(plant_bounds, base - 0.5).is_some()
                     {
                         let lights = self.lighting.map(world, chunk_of(origin.block));
                         for plant in &chunk.plants {
-                            let cell = base + plant.offset();
-                            if frustum.visible_at(cell_bounds, cell).is_some() {
-                                let d = (cell + 0.5 - eye.offset).length_squared();
-                                let light = lights.get(plant.offset().as_ivec3());
-                                self.plants[plant.model(d)]
-                                    .origins
-                                    .push(Origin::new(cell, light, daylight));
+                            if let Some((model, position, sample)) =
+                                plant.visible(&frustum, base, eye.offset)
+                            {
+                                self.plants[model].origins.push(Origin::new(
+                                    position,
+                                    lights.get(sample),
+                                    daylight,
+                                ));
                                 drawn = true;
                             }
                         }

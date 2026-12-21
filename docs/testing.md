@@ -145,7 +145,11 @@ node tools/surfaces.mjs http://localhost:8080 --webgpu
 
 `materials.mjs` builds a 3×3 cedar square across a chunk boundary, joins an isolated corner, removes the centre and reloads the IndexedDB save. It compares pixels on a surviving block and checks that deliberately clearing the offsets changes those pixels. It disables cast shadows and bloom so light from the changed geometry cannot affect the pixel comparison. It also checks that a rotated piece starts fresh. Both WebGL 2 and WebGPU use Chromium's software renderer. Screenshots go to `dist/materials/`.
 
-`surfaces.mjs` places two adjoining blocks of each of the [nine procedural materials](surfaces.jpg) across X = 0. This crosses both a chunk edge and the 256-block wrap in terrain coordinates. The test compares adjacent pixels inside and along the edges of the former 16×16 grid (48×48 for cedar). It also checks that the colour change across X = 0 is comparable to nearby changes, so a visible line at the wrap fails the test.
+`surfaces.mjs` places two adjoining blocks of each of the [nine terrain and wood finishes](surfaces.jpg) and [five foliage materials](foliage.jpg) across X = 0. This crosses both a chunk edge and the 256-block wrap in terrain coordinates. The test compares adjacent pixels inside and along the edges of the former 16×16 grid (48×48 for cedar). It also checks that the colour change across X = 0 is comparable to nearby changes, so a visible line at the wrap fails the test.
+
+The same test places a row of leaf blocks beside slate, then moves the sun behind them. It checks that all five leaf materials brighten more than the slate. With the sun fixed, advancing the wind by one second must change the leaves while the slate stays still. Replacing the leaves with slate also reveals how many triangles the 3D sprigs add. The test requires extra geometry nearby and none beyond 18 blocks.
+
+The [canopy shader](../crates/client/src/renderer/canopy.wgsl) estimates backlighting by checking the shadow maps up to 1.12 blocks toward the sun. The effect tints the visible surface. Crown blocks remain opaque to collision, shadow casting and the world light solver.
 
 ## Dynamic lighting
 
@@ -292,6 +296,8 @@ The rasterizer skips back faces on solid terrain and explorers. Both sides of pl
 The renderer combines four packed vertices per face with one shared index buffer. It skips buried faces, culls distant meshes and meshes outside the camera frustum, and submits visible geometry front to back. The client prioritizes nearby terrain and keeps an extra border of CPU blocks for lighting and face checks. On a block edit it rebuilds only meshes that can be affected.
 
 The client builds one shared template per plant appearance, growth stage and level of detail. It draws visible plants in batches using GPU instancing. Each resident plant adds four bytes to its chunk's list of instances. Camera movement changes the draw lists without rebuilding terrain.
+
+The same batches draw [sprigs](../crates/client/src/mesh/foliage/sprig.rs) on selected exposed faces of leaf blocks. Each sprig uses a four-byte instance with an attachment point in sixteenths of a block and a model index. The model fixes the species and face direction. It contains seven folded leaves or nine pine needles. Sprigs shrink from 11 to 18 blocks and are culled at 18. Rust tests check anchors on slopes and inverted pieces, light samples, culling, and removal when an edit covers an exposed face across a chunk boundary.
 
 | Distance to cell center | Plant geometry | Triangles per meadow grass clump |
 | --- | --- | ---: |

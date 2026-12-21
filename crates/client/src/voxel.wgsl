@@ -35,6 +35,7 @@ const material_rows = 40;
 const cutout = 26;
 const model = 27;
 const dry_cutout = 28;
+const sprig = 29;
 
 struct VertexOut {
     @builtin(position) clip: vec4f,
@@ -112,7 +113,11 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
         let cell = floor(pos) - high;
         let center = origin + cell + 0.5;
         let delta = pos - cell;
-        if mapping >= cutout {
+        if mapping == sprig {
+            // Unlike a garden plant, a sprig is anchored at a fractional
+            // point on the crown. Its model is relative to that attachment.
+            p = sprig_offset(origin, pos, grain);
+        } else if mapping >= cutout {
             // Each origin is one plant's cell. The phase stays fixed when
             // the integer eye origin changes, even at very large addresses.
             let phase = fract((origin + camera.phase.xyz) / 256.) * 256.;
@@ -140,7 +145,7 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
                 out.pattern = d + vec3f(f32(grain.x), local.y + offset, f32(grain.y));
             }
         }
-        if all(center == camera.selected.xyz) {
+        if mapping != sprig && all(center == camera.selected.xyz) {
             // A clipped side can comprise two quads. Mark only its outer
             // boundaries so the shared cut never appears in the outline.
             let edges = flags >> 4u;
@@ -522,11 +527,19 @@ fn fragment(in: VertexOut) -> OpaquePixel {
                 if in.contact >= 0. {
                     glow = skin.pigment.rgb * skin.pigment.rgb * (pulse * skin.pigment.a);
                 }
+            } else if in.tile.z == f32(sprig) {
+                s = sprig_surface(in.tile.xy, in.uv, footprint);
+                if in.tile.x == 0. {
+                    glow = leaf_transmission(s.albedo, in.ray, face, in.exposure, 0.);
+                }
             } else if in.tile.z == f32(model) {
                 s = Surface(in.light, vec3f(0.), 0.);
                 light = vec3f(1.);
             } else if in.tile.z >= 2. && !plant {
                 s = cedar(in.pattern, in.tile.x == 1., footprint);
+            } else if in.tile.z == 1. && foliage_row(in.tile.y) {
+                s = canopy(in.pattern, in.tile.y, footprint);
+                glow = leaf_transmission(s.albedo, in.ray, face, in.exposure, 1.12);
             } else if in.tile.z == 1. {
                 s = ground(in.pattern, in.tile.xy, in.uv, footprint);
                 if in.contact > 0. {

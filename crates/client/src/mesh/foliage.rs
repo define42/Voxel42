@@ -1,19 +1,28 @@
 //! Shared plant geometry. A resident chunk records four bytes per plant,
 //! irrespective of the number of triangles in the nearby model.
-use super::{CORNERS, Vertex, plant, texture};
+use super::{
+    CORNERS, NORMALS, Vertex, plant, texture,
+    view::{Bounds, View},
+};
 use glam::{IVec3, Vec3, vec3};
 use voxel42_world::Block;
+
+mod sprig;
 
 const CUTOUT: i8 = 26;
 const DRY_CUTOUT: i8 = 28;
 const APPEARANCES: usize = Block::PLANTS.len() + plant::VARIANTS.len();
-const _: () = assert!(4 * APPEARANCES <= u8::MAX as usize + 1);
+const GARDEN: usize = 4 * APPEARANCES;
+const _: () = assert!(GARDEN + sprig::COUNT <= u8::MAX as usize + 1);
+const _: () = assert!(voxel42_world::SIDE == 16);
 const LODS: usize = 3;
 const NEAR: f32 = 10.;
 const MEDIUM: f32 = 28.;
 
 #[derive(Clone, Copy)]
 pub struct Plant {
+    // Sixteenths of a block. Crown sprigs root just inside their solid
+    // cell, so flooring this position always gives the owner.
     local: [u8; 3],
     variant: u8,
 }
@@ -28,18 +37,40 @@ impl Plant {
             });
         let variant = b.state() as usize * APPEARANCES + appearance;
         Self {
-            local: local.to_array().map(|n| n as u8),
+            local: local.to_array().map(|n| (n * 16) as u8),
             variant: variant as u8,
         }
     }
 
     pub fn offset(self) -> Vec3 {
-        Vec3::from_array(self.local.map(f32::from))
+        Vec3::from_array(self.local.map(f32::from)) / 16.
+    }
+
+    /// Return the model, camera-relative origin and local light sample.
+    /// A sprig can reach into an adjacent chunk, but its anchor and its
+    /// one-cell lighting margin belong to the chunk containing the solid.
+    pub fn visible(self, view: &View, base: Vec3, eye: Vec3) -> Option<(usize, Vec3, IVec3)> {
+        let local = self.offset();
+        let p = base + local;
+        let mut light = local.as_ivec3();
+        let variant = usize::from(self.variant);
+        let (corner, model) = if variant < GARDEN {
+            (p, self.model((p + 0.5 - eye).length_squared()))
+        } else {
+            if (p - eye).length_squared() >= sprig::RANGE * sprig::RANGE {
+                return None;
+            }
+            let i = variant - GARDEN;
+            light += NORMALS[i % NORMALS.len()];
+            (p - 0.5, GARDEN * LODS + i)
+        };
+        view.visible_at(Bounds::cube(1.), corner)?;
+        Some((model, p, light))
     }
 
     /// The entire instance changes detail together. Camera movement never
     /// invalidates chunk meshes or changes the cell used by the raycaster.
-    pub fn model(self, distance_sq: f32) -> usize {
+    pub(super) fn model(self, distance_sq: f32) -> usize {
         let level = if distance_sq < NEAR * NEAR {
             0
         } else if distance_sq < MEDIUM * MEDIUM {
@@ -52,6 +83,10 @@ impl Plant {
 }
 
 pub fn models() -> impl Iterator<Item = Vec<Vertex>> {
+    garden_models().chain(sprig::models())
+}
+
+fn garden_models() -> impl Iterator<Item = Vec<Vertex>> {
     (0..=3).flat_map(|stage| {
         plant::appearances().flat_map(move |(species, ground)| {
             let b = Block::new(species.id(), stage, 0).unwrap();
@@ -138,7 +173,7 @@ mod tests {
     #[test]
     fn all_stages_choose_distinct_cached_models_and_bounded_cutouts() {
         assert_eq!(size_of::<Plant>(), 4);
-        let cache: Vec<_> = models().collect();
+        let cache: Vec<_> = garden_models().collect();
         assert_eq!(cache.len(), 4 * APPEARANCES * LODS);
         let mut seen = std::collections::HashSet::new();
         for (kind, ground) in plant::appearances() {

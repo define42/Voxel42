@@ -230,7 +230,8 @@ pub fn build_chunk(
         let material = block.material();
         let row = texture::atlas_row(material);
         let slope = block.shape() != Shape::Cube;
-        for normal in NORMALS {
+        let mut exposed = 0u8;
+        for (face, normal) in NORMALS.into_iter().enumerate() {
             let outer = local + normal;
             // A plant occupies the cell but cannot clip another mesh or
             // seal the ground below it. Keep the actual cell for contact shading.
@@ -260,6 +261,9 @@ pub fn build_chunk(
             } else {
                 slope::Side::Full
             };
+            if occupant.is_air() {
+                exposed |= 1 << face;
+            }
             let v = if normal.y == 0 {
                 IVec3::Y
             } else {
@@ -331,6 +335,12 @@ pub fn build_chunk(
                 quad,
                 slope && matches!(material, Block::GRASS | Block::DRY_GRASS),
             );
+        }
+        if exposed != 0
+            && material.is_foliage()
+            && let Some(sprig) = foliage::Plant::sprig(local, block, exposed, noise(p))
+        {
+            plants.push(sprig);
         }
     }
     (vertices, plants, water)

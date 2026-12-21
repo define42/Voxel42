@@ -11,6 +11,14 @@ pub enum Mapping {
 }
 
 impl Block {
+    /// Includes the stepped and inverted pieces around a tree crown.
+    pub const fn is_foliage(self) -> bool {
+        matches!(
+            self.material(),
+            Self::AMBER | Self::RED | Self::NEEDLES | Self::LEAVES | Self::ACACIA
+        )
+    }
+
     pub const fn mapping(self) -> Mapping {
         match self.material() {
             Self::WOOD => Mapping::Connected,
@@ -22,6 +30,7 @@ impl Block {
             | Self::DRY_GRASS
             | Self::MUD
             | Self::SANDSTONE => Mapping::Continuous,
+            block if block.is_foliage() => Mapping::Continuous,
             _ => Mapping::Individual,
         }
     }
@@ -206,21 +215,22 @@ mod tests {
     #[test]
     fn shapes_share_their_material_mapping() {
         for shape in Shape::ALL {
-            for tile in [
-                Block::BRICK,
-                Block::AMBER,
-                Block::CRYSTAL,
-                Block::MOSS,
-                Block::RED,
-                Block::NEEDLES,
-                Block::LEAVES,
-                Block::CACTUS,
-                Block::ACACIA,
-            ] {
+            for tile in [Block::BRICK, Block::CRYSTAL, Block::MOSS, Block::CACTUS] {
                 assert_eq!(
                     tile.with_shape(shape).unwrap().mapping(),
                     Mapping::Individual
                 );
+            }
+            for leaf in [
+                Block::AMBER,
+                Block::RED,
+                Block::NEEDLES,
+                Block::LEAVES,
+                Block::ACACIA,
+            ] {
+                let piece = leaf.with_shape(shape).unwrap();
+                assert!(piece.is_foliage());
+                assert_eq!(piece.mapping(), Mapping::Continuous);
             }
             for ground in [
                 Block::GRASS,

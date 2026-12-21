@@ -266,6 +266,16 @@ You can walk through all five plants. In seeded worlds and Ember Isles, wild lon
 
 Solo plants grow while the world is open. Multiplayer plants grow while the server runs, even when everyone is away. Saves keep the last completed stage. Reloading a solo world or restarting the server starts a fresh 15-second interval for any unfinished stage.
 
+### Tree canopies
+
+Visit the [autumn forest](http://localhost:8080/?seed=42&x=0&z=-96) or the [pine forest](http://localhost:8080/?seed=42&x=-143&z=139). Look toward the sun through the edge of a crown. Light comes through the thin tips, and the leaves move together in the wind. Rain and snow make them sway a little farther.
+
+![An amber tree in Voxel42 and close views of green, amber, red, pine and acacia foliage](docs/foliage.jpg)
+
+The [canopy shader](crates/client/src/renderer/canopy.wgsl) draws overlapping green, amber and red leaves with veins, sprays of pine needles and paired acacia leaflets. Their patterns continue across blocks, ramps and corners. For a closer look, select **4** and build a row of amber leaves.
+
+Nearby crowns have small, folded 3D leaves on exposed faces. They fade into the canopy between 11 and 18 blocks away. You can walk through the tips and aim at the solid blocks behind them. Mining a leaf block also removes its sprigs. The world stores the same block data as before.
+
 ### Building with connected cedar
 
 Select **3** and place one upright cedar block where you want the centre of the trunk. Add a block against each of its four sides, then fill the four corners. Leave the orientation unchanged. The resulting 3×3 square has one set of growth rings. Mine the centre to expose the inside. The rings stay in place, even after saving and reloading.
@@ -276,7 +286,8 @@ Select **3** and place one upright cedar block where you want the centre of the 
 | --- | --- | --- |
 | Connected | Cedar | Face neighbours with matching orientation share grain across cubes, slopes and chunk boundaries. Turn or roll the next piece to start a separate beam. |
 | Continuous | Grass, dry grass, slate, soil, sand, snow, mud and sandstone | Colour patches, soil detail and rock veins follow the terrain through neighbouring blocks and sloping faces. |
-| Individual | Clay brick, sun crystal, leaves, pine needles, cactus and moss | Each piece carries its own 16×16 tile. |
+| Continuous | Green, amber, red and acacia leaves, pine needles | Leaf patterns and wind follow the crown across block and chunk boundaries. |
+| Individual | Clay brick, sun crystal, cactus and moss | Each piece carries its own 16×16 tile. |
 
 Extending a trunk keeps its original centre. When a new piece joins two separate builds, the smaller group takes the larger group's grain. A directly adjoining generated tree keeps its own grain. To bound work during a merge, groups larger than 4,096 pieces keep their existing centres. This limit only affects joining separate groups. You can keep extending a single trunk.
 
