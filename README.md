@@ -14,7 +14,35 @@ Explore a small group of floating islands in single-player. Cross the timber bri
 
 ![Ember Isles at sunset, with a timber bridge, glowing crystals, and autumn trees](docs/ember-isles.jpg)
 
-### Build and run
+### Quick start on Ubuntu
+
+Install stable Rust with [rustup](https://rustup.rs/) and the Ubuntu build tools once.
+
+```sh
+sudo apt update
+sudo apt install build-essential python3
+```
+
+From the repository root, start the game with one command.
+
+```sh
+make run
+```
+
+Open [localhost:8080](http://localhost:8080/) and click the world to look around. Press **Ctrl+C** in the terminal to stop the server. If the port is busy, run `make run PORT=9000` and open [localhost:9000](http://localhost:9000/).
+
+The first build downloads the Rust WebAssembly target and dependencies. If the matching `wasm-bindgen` CLI is missing, Make installs it under `target/wasm-tools` in this checkout. Later runs reuse the build tools and compiled dependencies.
+
+| Command | Result |
+| --- | --- |
+| `make` or `make build` | Build the browser client without starting a server. |
+| `make setup` | Prepare the WebAssembly target and CLI. |
+| `make test` | Run the Rust tests. |
+| `make standalone` | Build a single file for offline play at `dist/Voxel42.html`. |
+| `make clean` | Remove build output and project-local tools. Browser saves are unaffected. |
+| `make help` | List the available commands. |
+
+### Build without Make
 
 With stable Rust, rustup, and Python 3 installed, run these commands from the repository root in a POSIX shell.
 
@@ -25,7 +53,7 @@ cargo install wasm-bindgen-cli --version 0.2.130 --locked
 python3 -m http.server 8080 --bind 127.0.0.1 --directory web
 ```
 
-Open [localhost:8080](http://localhost:8080/) and click the world to look around. The client tries WebGPU first and falls back to WebGL 2. Open the game menu to see which renderer is active, or [force WebGL 2](http://localhost:8080/?backend=webgl) for testing.
+Open [localhost:8080](http://localhost:8080/). The client tries WebGPU first and falls back to WebGL 2. Open the game menu to see which renderer is active, or [force WebGL 2](http://localhost:8080/?backend=webgl) for testing.
 
 For offline play, run `python3 tools/standalone.py` after building. Open the resulting `dist/Voxel42.html` in your browser. The file includes the WebAssembly client, shaders, textures, and audio. No server or network connection is required to play it.
 
@@ -51,7 +79,7 @@ Block edits are saved in IndexedDB for the current browser and origin. A local f
 - `crates/client` contains the Rust WebAssembly client, chunk meshing, pixel art, wgpu renderer, and WGSL shaders.
 - `web` contains the browser controls, interface, audio, and local storage. The build generates `web/pkg`.
 
-Run `cargo test --workspace --locked` for the native simulation, meshing, texture, and shader tests. Run `./build.sh` after Rust or shader changes to rebuild the browser client.
+Run `make test` for the native simulation, meshing, texture, and shader tests. After Rust or shader changes, run `make build` and refresh the browser.
 
 ## First playable milestone
 
