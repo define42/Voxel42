@@ -42,7 +42,7 @@ make build server
 node tools/bridge.mjs
 ```
 
-The test starts a temporary server on a free loopback port with its own database. It opens two independent Chromium sessions, walks each player to a bank, and uses mouse and keyboard input to place five cedar blocks across the ravine with the front facing east and a 90° roll. It removes and replaces one block, checking that both players receive the same changes in the same order.
+The test starts a temporary server on a free loopback port with its own database. It opens two independent Chromium sessions, walks each player to a bank, and uses mouse and keyboard input to place five cedar blocks across the ravine with the front facing east and a 90° roll. It removes and replaces one block, checking that both players receive the same changes in the same order. Before completing the bridge, one player places a sun crystal at its midpoint. Both browsers must report more green light at eye height and return to their previous readings when the crystal is removed.
 
 A third browser places and removes a 45° ramp, both 45° corners, and lower and upper amber leaf ramps. It leaves a flipped upper outer corner in place. All three browsers verify each edit. The players disconnect and the test restarts the server with a different default seed and the same database. Fresh clients verify the stored seed, reload the bridge and flipped corner, then walk across in opposite directions. A player visits the hill at X = 5, Z = −1 and walks from Y = 6 to Y = 9 without jumping. Two further visits mine neighboring columns at X = 2⁵³ and X = 2⁵³ + 1. The players at spawn must receive neither distant avatars nor their edits. A returning visitor must load both distant changes, then recover the bridge and nearby players on return to spawn. Changing view distance while standing still also updates the subscription. A visitor at X = 5, Z = 16 cuts two neighboring clumps of wild long grass. Both other players must see the same individual removals, and only the cutter receives harvest credit. The test cleans up its own database. It simulates the return visit with a restart, without waiting overnight.
 
@@ -82,6 +82,21 @@ node tools/materials.mjs http://localhost:8080 --webgpu
 
 The test builds a 3×3 cedar square across a chunk boundary, joins an isolated corner, removes the centre and reloads the IndexedDB save. It compares pixels on a surviving block and checks that deliberately clearing the offsets changes those pixels. It also checks that a rotated piece starts fresh. Both WebGL 2 and WebGPU use Chromium's software renderer. Screenshots go to `dist/materials/`.
 
+## Dynamic lighting
+
+With the same browser dependencies and `make run` active, run the following in a second terminal.
+
+```sh
+node tools/lighting.mjs http://localhost:8080
+node tools/lighting.mjs http://localhost:8080 --webgpu
+```
+
+The test builds a [cedar hall](crystal-hall.png) spanning two sides of X = 0. It compares pixels on the same slate floor and flower bed in darkness, under crystal light and through skylights. The crystal sits in a different chunk from the sampled floor. Streaming the hall out and back must restore the light. Removing the crystal and closing the skylights must restore darkness. Screenshots go to `dist/lighting/`. A separate check extends an island into an empty column in Ember Isles.
+
+The [client lighting code](../crates/client/src/lighting.rs) computes a skyline from occupied chunks, then propagates skylight and RGB through adjacent open cells. The maximum reach of 14 cells plus a one-cell margin for smooth vertex shading fits inside the existing terrain border. Nearby edits share a bounded calculation. The client keeps 18×18×18 two-byte samples per cached chunk including its margin, and evicts them with the column. Terrain uses the existing 24-byte vertices. Plants and explorers receive their tint in the instance buffer.
+
+The Rust tests check channel arithmetic, blocked diagonals, opposite sides of chunk seams, distant roofs, light removal, overlapping sources, and the full height range.
+
 ## Rendering benchmark
 
 Run `make run`, then use a second terminal.
@@ -90,13 +105,13 @@ Run `make run`, then use a second terminal.
 node tools/benchmark.mjs http://localhost:8080
 ```
 
-The benchmark uses a stationary camera at the seed 42 spawn with terrain generator 4. For each radius it waits until the mesh queue is empty, skips six warmup frames and samples 40 animation frame intervals. The table shows a run with connected materials and 3D vegetation on headless Chromium 161 with WebGL 2 and ANGLE SwiftShader at 800×450 and device pixel ratio 1. This measures browser frame intervals on a software renderer. Results on physical GPUs will differ.
+The benchmark uses a stationary camera at the seed 42 spawn with terrain generator 4. For each radius it waits until the mesh queue is empty, skips six warmup frames and samples 40 animation frame intervals. The table shows a run with dynamic lighting, connected materials and 3D vegetation on headless Chromium 161 with WebGL 2 and ANGLE SwiftShader at 800×450 and device pixel ratio 1. This measures browser frame intervals on a software renderer. Results on physical GPUs will differ.
 
 | Radius in chunks | Median frame | 95th percentile | Visible / resident meshes | Submitted triangles |
 | --- | ---: | ---: | ---: | ---: |
-| 2 | 33.4 ms | 50.1 ms | 12 / 40 | 20,912 |
-| 4 | 50.0 ms | 83.4 ms | 42 / 136 | 51,184 |
-| 8 | 100.1 ms | 116.7 ms | 140 / 510 | 159,800 |
+| 2 | 50.0 ms | 50.0 ms | 12 / 40 | 20,912 |
+| 4 | 66.7 ms | 83.3 ms | 42 / 136 | 51,184 |
+| 8 | 133.3 ms | 150.0 ms | 140 / 510 | 159,800 |
 
 The renderer combines four packed vertices per face with one shared index buffer. It skips buried faces, culls distant meshes and meshes outside the camera frustum, and submits visible geometry front to back. The client prioritizes nearby terrain and keeps an extra border of CPU blocks for lighting and face checks. On a block edit it rebuilds only meshes that can be affected.
 

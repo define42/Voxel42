@@ -75,6 +75,16 @@ Voxel42 supports only the current save format, terrain generator and multiplayer
 
 Deploy the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. If you set `VOXEL42_DB` yourself, point it to a new file for this release.
 
+### Lighting a shelter
+
+Build a roof and walls around a space, then select **5** and place a **sun crystal**. Its turquoise light spreads through open cells, around corners and across chunk boundaries. Remove it with **Q**, then open a hole in the roof to compare the daylight. Press **F3** to see the skylight and red, green and blue levels at eye height. Each ranges from 0 to 15.
+
+![A crystal lights a slate staircase while two skylights illuminate the planted beds in the cedar hall](docs/crystal-hall.png)
+
+The [lighting test](docs/testing.md#dynamic-lighting) builds this hall. Direct skylight reaches the bottom of an open shaft at full strength. Indirect skylight and crystal light lose one level per block. Plants let light through. For propagation, each solid piece, including a ramp or corner, blocks its whole cell. Directional shadows follow the slope geometry.
+
+The client calculates light from the blocks in view and their neighbors. It stores four 4-bit channels separately from the 32-bit block. World saves and multiplayer messages still contain just the usual edits.
+
 ### Growing and harvesting plants
 
 Select **7** for wildflowers, **8** for mushrooms, **9** for berry bushes, **0** for wheat or **−** (minus) for long grass. Aim at a clear, flat patch of grass or soil and press **E**, right-click or tap **Plant**. Seeds are unlimited.
@@ -250,7 +260,9 @@ The Phase 6 browser test covers the following sequence. It restarts the server i
 
 ## Development roadmap
 
-The prototype implements the goals for Phases 1–6. See [the hosting guide](docs/hosting.md) for multiplayer limits and [the tests](docs/testing.md) for what has been verified. Phases 7–10 remain in development or planned.
+The prototype implements the goals for Phases 1–6. See [the hosting guide](docs/hosting.md) for multiplayer limits and [the tests](docs/testing.md) for what has been verified.
+
+**Phase 7 is in progress.** Vegetation and [7.1 dynamic lighting](#lighting-a-shelter) are playable. Next is 7.2, a day and night cycle synchronized across players. Water, biomes, weather and underground environments follow.
 
 | Phase | Focus | Completion goal |
 | --- | --- | --- |

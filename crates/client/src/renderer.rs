@@ -1,4 +1,5 @@
 use crate::{
+    lighting::{Light, LightMap, Lighting},
     mesh::{
         self, Vertex, foliage,
         view::{Bounds, View},
@@ -24,7 +25,29 @@ impl rwh::HasDisplayHandle for WebDisplay {
 }
 
 const DEPTH: TextureFormat = TextureFormat::Depth24Plus;
-const OFFSET_STRIDE: u64 = size_of::<[f32; 3]>() as u64;
+// Terrain colors are baked into its existing vertices. Shared plant and
+// explorer meshes carry light in the same instance upload as their position.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Origin {
+    position: [f32; 3],
+    light: [u8; 4],
+}
+
+impl Origin {
+    fn new(position: Vec3, light: Light) -> Self {
+        Self {
+            position: position.to_array(),
+            light: (light.color() * 200.)
+                .round()
+                .extend(0.)
+                .to_array()
+                .map(|n| n as u8),
+        }
+    }
+}
+
+const OFFSET_STRIDE: u64 = size_of::<Origin>() as u64;
 
 fn offset_buffer(device: &Device, count: u64) -> Buffer {
     device.create_buffer(&BufferDescriptor {
@@ -67,8 +90,8 @@ struct Chunk {
 }
 
 impl Chunk {
-    fn upload(device: &Device, world: &World, key: I64Vec3) -> Option<Self> {
-        let (vertices, plants) = mesh::build_chunk(world, key);
+    fn upload(device: &Device, world: &World, key: I64Vec3, lights: &LightMap) -> Option<Self> {
+        let (vertices, plants) = mesh::build_chunk(world, key, lights);
         if vertices.is_empty() && plants.is_empty() {
             return None;
         }
@@ -85,7 +108,7 @@ impl Chunk {
 /// Reuse the CPU allocations as the camera moves between frames.
 struct PlantBatch {
     mesh: Batch,
-    origins: Vec<[f32; 3]>,
+    origins: Vec<Origin>,
 }
 
 struct Explorer {
@@ -110,6 +133,8 @@ pub struct Renderer {
     indices: Buffer,
     offsets: Buffer,
     columns: HashMap<I64Vec2, Vec<Chunk>>,
+    lighting: Lighting,
+    pub eye_light: Light,
     plants: Vec<PlantBatch>,
     players: HashMap<u32, Explorer>,
     radius: f32,
@@ -205,7 +230,7 @@ impl Renderer {
                     VertexBufferLayout {
                         array_stride: OFFSET_STRIDE,
                         step_mode: VertexStepMode::Instance,
-                        attributes: &vertex_attr_array![3=>Float32x3],
+                        attributes: &vertex_attr_array![3=>Float32x3,5=>Unorm8x4],
                     },
                 ],
             },
@@ -296,6 +321,8 @@ impl Renderer {
             sky,
             indices,
             columns: HashMap::new(),
+            lighting: Lighting::default(),
+            eye_light: Light::SKY,
             players: HashMap::new(),
             radius: (SIDE * 5) as f32,
             stats: [0; 3],
@@ -321,23 +348,39 @@ impl Renderer {
 
     pub fn remove_column(&mut self, column: I64Vec2) {
         self.columns.remove(&column);
+        self.lighting.remove(column);
     }
 
     pub fn update_column(&mut self, world: &World, column: I64Vec2) {
         let meshes = self.columns.entry(column).or_default();
         meshes.clear();
+        self.lighting.load(world, column);
         for key in world.column_keys(column) {
-            if let Some(chunk) = Chunk::upload(&self.device, world, key) {
+            if let Some(chunk) =
+                Chunk::upload(&self.device, world, key, self.lighting.map(world, key))
+            {
                 meshes.push(chunk);
             }
         }
     }
 
-    pub fn rebuild(&mut self, world: &World, edits: &[I64Vec3]) {
+    pub fn rebuild(
+        &mut self,
+        world: &World,
+        edits: &[I64Vec3],
+        light_changes: &[I64Vec3],
+        streamed: bool,
+    ) {
         // A subscription snapshot can change thousands of cells at once.
         // Include AO samples and shadows, then rebuild each chunk only once.
         let mut dirty = HashSet::new();
         for &p in edits {
+            // Ember Isles can expand into empty space without a streaming
+            // event. Seeded worlds keep their outer columns CPU-only.
+            if !streamed {
+                let key = chunk_of(p);
+                self.columns.entry(I64Vec2::new(key.x, key.z)).or_default();
+            }
             let lo = chunk_of(p - i64vec3(1, 5, 1));
             let hi = chunk_of(p + i64vec3(1, 1, 8));
             for z in lo.z..=hi.z {
@@ -348,12 +391,18 @@ impl Renderer {
                 }
             }
         }
+        self.lighting.relight(world, light_changes, &mut dirty);
         for key in dirty {
             let Some(meshes) = self.columns.get_mut(&I64Vec2::new(key.x, key.z)) else {
                 continue;
             };
+            if world.chunk_blocks(key).is_none() {
+                continue;
+            }
             meshes.retain(|chunk| chunk.y != key.y);
-            if let Some(chunk) = Chunk::upload(&self.device, world, key) {
+            if let Some(chunk) =
+                Chunk::upload(&self.device, world, key, self.lighting.map(world, key))
+            {
                 meshes.push(chunk);
             }
         }
@@ -404,6 +453,7 @@ impl Renderer {
 
     pub fn draw(
         &mut self,
+        world: &World,
         eye: Position,
         front: Vec3,
         time: f32,
@@ -420,6 +470,7 @@ impl Renderer {
         let target = selected.map_or(Vec3::splat(1.0e6), |p| {
             p.saturating_sub(eye.block).as_vec3() + 0.5
         });
+        self.eye_light = self.lighting.sample(world, eye.block);
         let uniforms = [
             vp.x_axis,
             vp.y_axis,
@@ -434,7 +485,7 @@ impl Renderer {
             eye.block
                 .rem_euclid(I64Vec3::splat(256))
                 .as_vec3()
-                .extend(0.),
+                .extend(self.eye_light.sky() as f32 / 15.),
         ];
         self.queue.write_buffer(
             &self.camera,
@@ -499,7 +550,7 @@ impl Renderer {
                     if let Some(batch) = &chunk.terrain
                         && let Some((distance, offset)) = frustum.visible(batch.bounds, origin)
                     {
-                        visible.push((distance, batch, offset.to_array()));
+                        visible.push((distance, batch, Origin::new(offset, Light::SKY)));
                         drawn = true;
                     }
                     // A clump can be above the highest solid cell, including
@@ -507,11 +558,15 @@ impl Renderer {
                     if !chunk.plants.is_empty()
                         && let Some((_, base)) = frustum.visible(chunk_bounds, origin)
                     {
+                        let lights = self.lighting.map(world, chunk_of(origin.block));
                         for plant in &chunk.plants {
                             let cell = base + plant.offset();
                             if frustum.visible_at(cell_bounds, cell).is_some() {
                                 let d = (cell + 0.5 - eye.offset).length_squared();
-                                self.plants[plant.model(d)].origins.push(cell.to_array());
+                                let light = lights.get(plant.offset().as_ivec3());
+                                self.plants[plant.model(d)]
+                                    .origins
+                                    .push(Origin::new(cell, light));
                                 drawn = true;
                             }
                         }
@@ -523,7 +578,10 @@ impl Renderer {
                 if let Some((distance, offset)) =
                     frustum.visible(explorer.batch.bounds, explorer.feet)
                 {
-                    visible.push((distance, &explorer.batch, offset.to_array()));
+                    let light = self
+                        .lighting
+                        .sample(world, explorer.feet.block + I64Vec3::Y);
+                    visible.push((distance, &explorer.batch, Origin::new(offset, light)));
                 }
             }
             visible.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));

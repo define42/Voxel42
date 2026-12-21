@@ -249,7 +249,7 @@ export function monitor(game, radius) {
       previous = now;
       const elapsed = intervals.reduce((sum, value) => sum + value, 0);
       if (elapsed < 500 && panel.textContent) return;
-      const [chunks, visible, triangles, pending] = game.stats();
+      const [chunks, visible, triangles, pending, sky, red, green, blue] = game.stats();
       const target = game.target_info();
       const inspection = [];
       if (target) {
@@ -277,6 +277,7 @@ export function monitor(game, radius) {
         game.backend() + " · " + timing,
         "View " + radius.value + " · " + visible + "/" + chunks + " chunks · " + pending + " queued",
         triangles.toLocaleString() + " triangles",
+        "Skylight " + sky + " · RGB " + [red, green, blue].join(" "),
         ...inspection,
         xyz.join().length > 30 ? xyz.map((v,i) => "XYZ"[i] + "  " + v).join("\n") : "XYZ  " + xyz.join("  "),
       ].join("\n");

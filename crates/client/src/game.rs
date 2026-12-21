@@ -1,4 +1,5 @@
 use crate::{
+    lighting::affects_light,
     renderer::Renderer,
     stream::{Stream, prepare_spawn},
     texture,
@@ -164,11 +165,16 @@ impl Game {
 
     pub fn stats(&self) -> Vec<u32> {
         let [chunks, visible, triangles] = self.renderer.stats();
+        let [sky, red, green, blue] = self.renderer.eye_light.levels().map(u32::from);
         vec![
             chunks,
             visible,
             triangles,
             self.stream.as_ref().map_or(0, Stream::pending) as u32,
+            sky,
+            red,
+            green,
+            blue,
         ]
     }
 
@@ -293,19 +299,25 @@ impl Game {
     /// state of a cell should affect collision and meshing for this frame.
     pub fn apply_batch(&mut self, edits: &[i64]) {
         let mut changed = Vec::new();
+        let mut light_changes = Vec::new();
         for &[x, y, z, value] in edits.as_chunks::<4>().0 {
             let p = i64vec3(x, y, z);
             let Some((b, grain)) = decode_edit(p, value) else {
                 continue;
             };
-            let different = self.world.get(p) != b || self.world.grain(p) != grain;
+            let old = self.world.get(p);
+            let different = old != b || self.world.grain(p) != grain;
             self.world.set_saved_edit(p, b, grain);
             let key = chunk_of(p);
             if different && self.world.is_loaded(I64Vec2::new(key.x, key.z)) {
                 changed.push(p);
+                if affects_light(old, b) {
+                    light_changes.push(p);
+                }
             }
         }
-        self.renderer.rebuild(&self.world, &changed);
+        self.renderer
+            .rebuild(&self.world, &changed, &light_changes, self.stream.is_some());
         // An incoming edit can intersect a moving player on a slow link.
         if changed
             .iter()
@@ -344,8 +356,13 @@ impl Game {
             .map(|p| self.world.get(p))
             .filter(|b| b.is_plant())
             .map_or(0, Block::raw);
-        self.renderer
-            .draw(self.player.eye(), self.direction(), self.time, selected)?;
+        self.renderer.draw(
+            &self.world,
+            self.player.eye(),
+            self.direction(),
+            self.time,
+            selected,
+        )?;
         Ok(self.player.grounded)
     }
 }

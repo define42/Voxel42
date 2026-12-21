@@ -49,7 +49,7 @@ fn to_wood(d: vec3f, orientation: i32) -> vec3f {
 
 @vertex
 fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) light: vec4f,
-          @location(3) origin: vec3f, @location(4) grain: vec2i) -> VertexOut {
+          @location(3) origin: vec3f, @location(4) grain: vec2i, @location(5) instance_light: vec4f) -> VertexOut {
     let uv = vec2f(material.xy) / 12.;
     // Only editable cells encode their mapping in the high bits of the face.
     let mapping = select(0, material.z / 4, material.w > 0);
@@ -59,6 +59,9 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
     out.uv = uv;
     out.tile = vec3f(tile, f32(mapping));
     out.light = light.xyz * 1.275;
+    if mapping >= cutout || tile.y == -3. {
+        out.light *= instance_light.xyz * 1.275;
+    }
     out.edge = vec3f(-1.);
     out.pattern = vec3f(0.);
     out.contact = select(0., f32(grain.x) * 0.001, mapping == 1);
@@ -276,13 +279,17 @@ fn fragment(in: VertexOut) -> @location(0) vec4f {
                 color = mix(color, vec3f(1.,0.96,0.71), glow);
             }
         }
-        let haze = mix(vec3f(0.67,0.47,0.74), peach, clamp(dot(ray,sun),0.,1.));
+        // Avoid sun glare and pink horizon fog on the walls of a sealed
+        // cavern. The fourth phase component carries skylight at the eye.
+        let daylight = smoothstep(0.,0.9,camera.phase.w);
+        let sky_haze = mix(vec3f(0.67,0.47,0.74), peach, clamp(dot(ray,sun),0.,1.));
+        let haze = mix(vec3f(0.026,0.033,0.065), sky_haze, daylight);
         let glow = pow(max(dot(ray,sun),0.),14.);
         let fog = 1.-exp(-pow(max(dist-4.,0.)*0.022,1.45));
-        color = mix(color,haze, fog*0.94) + vec3f(0.22,0.096,0.016)*glow*min(dist*0.055,1.);
+        color = mix(color,haze, fog*0.94) + vec3f(0.22,0.096,0.016)*glow*min(dist*0.055,1.)*daylight;
         // Blend the horizon before the outermost resident columns are culled.
         let edge = smoothstep(0.70,0.98,length(in.ray.xz) / camera.selected.w);
-        if edge > 0. { color = mix(color,sky(ray),edge); }
+        if edge > 0. { color = mix(color,mix(haze,sky(ray),daylight),edge); }
     }
     // Shading is authored in display space. Only convert on an sRGB attachment.
     if camera.front.w > 0.5 {

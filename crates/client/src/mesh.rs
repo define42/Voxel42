@@ -1,4 +1,7 @@
-use crate::texture;
+use crate::{
+    lighting::{LightMap, shade},
+    texture,
+};
 use bytemuck::{Pod, Zeroable};
 use glam::{I64Vec3, IVec3, Vec3, i64vec3, ivec3, vec3};
 use voxel42_world::{Block, Mapping, SIDE, Shape, World, noise};
@@ -80,11 +83,14 @@ pub fn quad_indices() -> Vec<u32> {
 /// solid chunk now does 27 hash lookups instead of at least 24,576.
 struct Neighbors<'a> {
     cells: [Option<&'a [Block]>; 27],
+    // Rays start on the grid, so adjoining faces share their results.
+    shadows: [u8; (SIDE as usize + 1).pow(3)],
 }
 
 impl<'a> Neighbors<'a> {
     fn new(world: &'a World, key: I64Vec3) -> Self {
         Self {
+            shadows: [u8::MAX; (SIDE as usize + 1).pow(3)],
             cells: std::array::from_fn(|i| {
                 let i = i as i64;
                 world.chunk_blocks(key + i64vec3(i % 3, i / 9, i / 3 % 3) - I64Vec3::ONE)
@@ -102,13 +108,36 @@ impl<'a> Neighbors<'a> {
         self.cells[slot as usize].map_or(Block::AIR, |c| c[index as usize])
     }
 
-    fn solid(&self, local: IVec3) -> bool {
-        self.get(local).is_solid()
+    // Two rays straddling a vertex soften sun shadows without storing a
+    // second volume. Taper the last few samples at the eight-cell cutoff.
+    fn shadow(&mut self, corner: IVec3) -> f32 {
+        let edge = SIDE as i32 + 1;
+        let slot = (corner.x + edge * (corner.z + edge * corner.y)) as usize;
+        if self.shadows[slot] == u8::MAX {
+            let cast = |x| {
+                for d in 1..=8 {
+                    let block = self.get(corner + ivec3(x, (d - 1) / 2, -d));
+                    if !block.is_solid() {
+                        continue;
+                    }
+                    if block.shape() != Shape::Cube {
+                        let u = if x == 0 { 0.25 } else { 0.75 };
+                        let y = if d % 2 == 0 { 0.75 } else { 0.25 };
+                        if y < block.bottom_height(u, 0.5) || y > block.surface_height(u, 0.5) {
+                            continue;
+                        }
+                    }
+                    return (9 - d).min(4) as u8;
+                }
+                0
+            };
+            self.shadows[slot] = cast(-1) + cast(0);
+        }
+        f32::from(self.shadows[slot]) / 8.
     }
 
     // Only the occupied end of a slope darkens an adjacent corner.
-    fn occludes(&self, cell: IVec3, corner: IVec3) -> u8 {
-        let block = self.get(cell);
+    fn occludes(block: Block, cell: IVec3, corner: IVec3) -> u8 {
         if block.shape() == Shape::Cube {
             return u8::from(block.is_solid());
         }
@@ -116,6 +145,38 @@ impl<'a> Neighbors<'a> {
         let bottom = block.bottom_height(p.x, p.z);
         let top = block.surface_height(p.x, p.z);
         u8::from(top > bottom && (bottom..=top).contains(&p.y))
+    }
+
+    // The four samples lie just outside the rendered face. Never borrow
+    // light from a diagonal behind two solid edges (e.g. a sealed room).
+    fn corner_light(
+        &self,
+        lights: &LightMap,
+        outer: IVec3,
+        du: IVec3,
+        dv: IVec3,
+        point: IVec3,
+    ) -> (f32, Vec3, f32) {
+        let cells = [outer, outer + du, outer + dv, outer + du + dv];
+        let blocks = cells.map(|p| self.get(p));
+        let [a, b, c] = [1, 2, 3].map(|i| Self::occludes(blocks[i], cells[i], point));
+        let occlusion = if a + b == 2 { 3 } else { a + b + c };
+        let ao = 1.0 - 0.135 * occlusion as f32;
+        let closed = blocks[1].is_solid() && blocks[2].is_solid();
+        // Sum integer levels so neighboring chunks give exactly the same
+        // result even when they visit the four cells in a different order.
+        let mut sum = [0u8; 4];
+        let mut count = 0u8;
+        for i in 0..if closed { 3 } else { 4 } {
+            if !blocks[i].is_solid() {
+                for (channel, level) in sum.iter_mut().zip(lights.get(cells[i]).levels()) {
+                    *channel += level;
+                }
+                count += 1;
+            }
+        }
+        let [sky, r, g, b] = sum.map(|v| f32::from(v) / f32::from(15 * count.max(1)));
+        (sky, vec3(r, g, b), ao)
     }
 }
 
@@ -132,10 +193,14 @@ fn face_light(normal: IVec3) -> Vec3 {
 
 /// Keep every vertex relative to this chunk. Only the integer noise function
 /// uses the absolute cell, so crossing a chunk boundary never invalidates a mesh.
-pub fn build_chunk(world: &World, key: I64Vec3) -> (Vec<Vertex>, Vec<foliage::Plant>) {
+pub fn build_chunk(
+    world: &World,
+    key: I64Vec3,
+    lights: &LightMap,
+) -> (Vec<Vertex>, Vec<foliage::Plant>) {
     let mut vertices = Vec::new();
     let mut plants = Vec::new();
-    let neighbors = Neighbors::new(world, key);
+    let mut neighbors = Neighbors::new(world, key);
     for (p, block) in world.blocks(key) {
         let local = (p - key * SIDE).as_ivec3();
         if block.is_plant() {
@@ -209,25 +274,33 @@ pub fn build_chunk(world: &World, key: I64Vec3) -> (Vec<Vertex>, Vec<foliage::Pl
                 };
                 ((1 - local_y) as i8, tex_v.cross(normal), tex_v)
             };
-            let shadow = top
-                && (!neighbor.is_air()
-                    || (1..=8).any(|s| neighbors.solid(local + ivec3(0, 1 + s / 2, -s))));
-            let light = match material {
-                Block::CRYSTAL => Vec3::splat(1.12),
-                _ if shadow => vec3(0.66, 0.76, 0.88),
-                _ => face_light(normal),
-            } * tint;
-
+            let daylight = face_light(normal);
             let quad = CORNERS.map(|(i, j)| {
                 let (du, dv) = (u * i, v * j);
                 let corner = du + dv;
                 let offset = (IVec3::ONE + normal + corner) / 2;
                 let point = local + offset;
-                let a = neighbors.occludes(outer + du, point);
-                let b = neighbors.occludes(outer + dv, point);
-                let c = neighbors.occludes(outer + du + dv, point);
-                let occlusion = if a + b == 2 { 3 } else { a + b + c };
-                let ao = 1.0 - 0.135 * occlusion as f32;
+                let (light, sun) = if material == Block::CRYSTAL {
+                    (Vec3::splat(1.12), Vec3::ZERO)
+                } else {
+                    let (sky, rgb, ao) = neighbors.corner_light(lights, outer, du, dv, point);
+                    let shadow = if sky > 0. && (top || normal == IVec3::NEG_Z) {
+                        neighbors.shadow(point)
+                    } else {
+                        0.
+                    };
+                    let face = daylight.lerp(vec3(0.66, 0.76, 0.88), shadow);
+                    let light = shade(sky, rgb, face) * ao;
+                    // Only the sun contribution changes direction on a
+                    // folded cap. Keep crystal light and ambient color intact.
+                    let sun = if bent {
+                        (shade(sky, rgb, Vec3::ONE) - shade(sky, rgb, Vec3::ZERO))
+                            * ((1. - shadow) * ao * tint)
+                    } else {
+                        Vec3::ZERO
+                    };
+                    (light, sun)
+                };
                 let mut vertex = Vertex::new(
                     point.as_vec3(),
                     [
@@ -236,7 +309,7 @@ pub fn build_chunk(world: &World, key: I64Vec3) -> (Vec<Vertex>, Vec<foliage::Pl
                         col + mapping * 4,
                         row,
                     ],
-                    light * ao,
+                    light * tint,
                 );
                 vertex.grain = if top && occupant.is_plant() && block.supports_plant() {
                     [(occupant.plant_radius() * 1000.) as i16, 0]
@@ -245,18 +318,17 @@ pub fn build_chunk(world: &World, key: I64Vec3) -> (Vec<Vertex>, Vec<foliage::Pl
                 };
                 vertex.light[3] = (offset.x + offset.y * 2 + offset.z * 4) as u8
                     | (u8::from(normal == IVec3::NEG_Y) << 3);
-                vertex
+                (vertex, sun)
             });
             if bent {
-                slope::cap(
-                    &mut vertices,
-                    block,
-                    quad,
-                    !shadow && material != Block::CRYSTAL,
-                );
+                slope::cap(&mut vertices, block, quad);
                 continue;
             }
-            side.emit(&mut vertices, quad, slope && material == Block::GRASS);
+            side.emit(
+                &mut vertices,
+                quad.map(|(v, _)| v),
+                slope && material == Block::GRASS,
+            );
         }
     }
     (vertices, plants)
@@ -264,7 +336,7 @@ pub fn build_chunk(world: &World, key: I64Vec3) -> (Vec<Vertex>, Vec<foliage::Pl
 
 #[cfg(test)]
 fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
-    build_chunk(world, key).0
+    build_chunk(world, key, &LightMap::uniform(crate::lighting::Light::SKY)).0
 }
 
 #[cfg(test)]
@@ -275,6 +347,100 @@ mod tests {
         let mut world = World::default();
         world.set(I64Vec3::ZERO, block);
         build(&world, I64Vec3::ZERO)
+    }
+
+    fn lit_turf(world: &World, key: I64Vec3) -> [Vertex; 4] {
+        let lights = LightMap::build(world, key);
+        let (vertices, _) = build_chunk(world, key, &lights);
+        *vertices
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .find(|q| q[0].material[3] == texture::atlas_row(Block::GRASS) && q[0].face() == 0)
+            .unwrap()
+    }
+
+    #[test]
+    fn sealed_corners_exclude_diagonal_daylight_and_respond_to_crystals() {
+        let mut world = World::default();
+        let center = i64vec3(5, 5, 5);
+        // Only the six axis neighbors are occupied. All four diagonal
+        // samples around the enclosed air cell are in full sunshine.
+        for normal in NORMALS {
+            world.set(center + normal.as_i64vec3(), Block::STONE);
+        }
+        world.set(center - I64Vec3::Y, Block::GRASS);
+        let ceiling = center + I64Vec3::Y;
+        let floor = |w: &World| lit_turf(w, I64Vec3::ZERO).map(|v| v.light);
+        let dark = floor(&world);
+        for [r, g, b, _] in dark {
+            assert!(r < g && g < b && b < 20);
+        }
+        world.set(ceiling, Block::CRYSTAL);
+        for [r, g, b, _] in floor(&world) {
+            assert!(g > 90 && g > b && b > r);
+        }
+        world.set(ceiling, Block::STONE);
+        assert_eq!(floor(&world), dark);
+        world.set(ceiling, Block::AIR);
+        assert!(floor(&world).iter().all(|v| v[0] > 60));
+    }
+
+    #[test]
+    fn folded_crystals_keep_their_own_light_on_every_facet() {
+        let mut world = World::default();
+        let kind = Block::CRYSTAL.with_shape(Shape::LowOuter).unwrap();
+        let dark = LightMap::uniform(crate::lighting::Light::DARK);
+        for roll in [0, 2] {
+            let crystal = Block::new(kind.id(), 0, roll).unwrap();
+            world.set(I64Vec3::ZERO, crystal);
+            let (vertices, _) = build_chunk(&world, I64Vec3::ZERO, &dark);
+            let glow = &vertices[0].light[..3];
+            assert!(glow.iter().all(|&channel| channel > 200));
+            for v in vertices.iter().chain(&build(&world, I64Vec3::ZERO)) {
+                assert_eq!(&v.light[..3], glow);
+            }
+        }
+    }
+
+    #[test]
+    fn smooth_crystal_light_matches_at_both_ends_of_a_chunk_edge() {
+        let mut world = World::default();
+        for x in -10..=10 {
+            for z in -10..=10 {
+                world.set(i64vec3(x, 6, z), Block::STONE);
+            }
+        }
+        for x in [-1, 0] {
+            world.set(i64vec3(x, 1, 2), Block::GRASS);
+        }
+        world.set(i64vec3(-4, 2, 2), Block::CRYSTAL);
+        // Top winding is SW, SE, NE, NW. Neighboring faces see the same
+        // corner from opposite directions and different chunk origins.
+        let [sw, se, ne, _] = lit_turf(&world, I64Vec3::NEG_X);
+        let [other_sw, other_se, _, other_nw] = lit_turf(&world, I64Vec3::ZERO);
+        assert_eq!(se.light[..3], other_sw.light[..3]);
+        assert_eq!(ne.light[..3], other_nw.light[..3]);
+        assert!(sw.light[1] > se.light[1] && se.light[1] > other_se.light[1]);
+    }
+
+    #[test]
+    fn shadow_rays_share_a_penumbra_across_seams_and_pass_over_low_slopes() {
+        let mut world = World::default();
+        let point = i64vec3(0, SIDE, 0);
+        let shadow = |w: &World| {
+            let a = Neighbors::new(w, I64Vec3::ZERO).shadow(point.as_ivec3());
+            let b = Neighbors::new(w, I64Vec3::NEG_X).shadow(ivec3(SIDE as i32, SIDE as i32, 0));
+            assert_eq!(a, b);
+            a
+        };
+        let low = Block::STONE.with_shape(Shape::LowRamp).unwrap();
+        world.set(point + i64vec3(0, 0, -2), low);
+        assert_eq!(shadow(&world), 0.);
+        world.set(point + i64vec3(-1, 1, -3), Block::STONE);
+        assert_eq!(shadow(&world), 0.5);
+        world.set(point + i64vec3(0, 1, -3), Block::STONE);
+        assert_eq!(shadow(&world), 1.);
     }
 
     #[test]
@@ -296,12 +462,13 @@ mod tests {
             assert_eq!(old.light, new.light);
             assert_eq!(new.grain, if new.face() == 0 { [340, 0] } else { [0; 2] });
         }
-        let (solid, plants) = build_chunk(&world, I64Vec3::Y);
+        let lights = LightMap::build(&world, I64Vec3::Y);
+        let (solid, plants) = build_chunk(&world, I64Vec3::Y, &lights);
         assert!(solid.is_empty());
         assert_eq!(plants.len(), 1);
         assert_eq!(plants[0].offset(), vec3(3., 0., 5.));
         world.set_edit(top, Block::AIR);
-        assert!(build_chunk(&world, I64Vec3::Y).1.is_empty());
+        assert!(build_chunk(&world, I64Vec3::Y, &lights).1.is_empty());
         assert_eq!(
             bytemuck::cast_slice::<Vertex, u8>(&before),
             bytemuck::cast_slice::<Vertex, u8>(&build(&world, I64Vec3::ZERO))
@@ -462,7 +629,7 @@ mod tests {
                     let neighbors = Neighbors::new(&world, key);
                     for offset in NORMALS.into_iter().chain([IVec3::ZERO]) {
                         let q = p + offset.as_i64vec3();
-                        assert_eq!(neighbors.solid((q - origin).as_ivec3()), world.solid(q));
+                        assert_eq!(neighbors.get((q - origin).as_ivec3()), world.get(q));
                     }
                 }
             }

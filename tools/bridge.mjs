@@ -101,6 +101,28 @@ export async function testBridge(url, restart, extraArgs = []) {
     for (const [i,z] of [2,6,3,5,4].entries()) {
       const client = pair[i % 2];
       await client.aim(5.35 - Math.floor(i / 2));
+      if (z === 4) {
+        // A temporary crystal at the midpoint reaches both observers.
+        // Each client derives its own light levels from the ordinary edit.
+        const green = () => Promise.all(pair.map(async p => {
+          await p.page.clock.fastForward(600);
+          const text = await p.page.textContent("#stats");
+          const match = text.match(/RGB \d+ (\d+) \d+/);
+          assert.ok(match, "Missing light levels in F3");
+          return Number(match[1]);
+        }));
+        for (const p of pair) await p.page.keyboard.press("F3");
+        const before = await green();
+        await client.page.keyboard.press("5");
+        await edit(client, z, 5 | (5 << 21));
+        const lit = await green();
+        assert.ok(lit.every((n, i) => n > before[i]), "Both players should receive crystal light");
+        await edit(client, z, 0);
+        assert.deepEqual(await green(), before);
+        for (const p of pair) await p.page.keyboard.press("F3");
+        await client.page.keyboard.press("3");
+        console.log("Both players saw the crystal brighten the bridge and return to normal.");
+      }
       await edit(client, z, cedar);
       if (i === 0) {
         await edit(client, z, 0);
