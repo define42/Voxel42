@@ -128,16 +128,18 @@ export async function testBridge(url, restart, extraArgs = []) {
     const [left, right] = pair.map(p => p.records("combat")[0]);
     assert.equal(left.hearts, 10);
     assert.equal(right.hearts, 10);
-    // Players on different banks can see different distant homes. Both
-    // must see the very same three monsters at the crossing.
-    const crossing = r => [...r.ids].flatMap((id, i) => {
-      const [x, ,z] = r.blocks.subarray(i * 3, i * 3 + 3);
-      const k = i * MONSTER_STRIDE;
-      if (r.poses[k + 8] & 32) return [];
-      return x >= -12n && x < 12n && z >= -8n && z < 16n ? [[r.poses[k + 4], id, r.poses[k + 8]]] : [];
-    }).sort();
-    assert.deepEqual(crossing(left), crossing(right));
-    assert.deepEqual(crossing(left).map(([kind]) => kind), [0, 1, 2]);
+    // Distant patrols are visible from either bank, but the river crossing
+    // and both spawn points must remain clear.
+    for (const r of [left, right]) {
+      for (let i = 0; i < r.ids.length; i++) {
+        const k = i * MONSTER_STRIDE;
+        const x = Number(r.blocks[3*i]) + r.poses[k];
+        const z = Number(r.blocks[3*i+2]) + r.poses[k+2];
+        for (const bank of [-1.5, 10.5]) {
+          assert.ok(Math.hypot(x - 0.5, z - bank) > 24, "Spawn is occupied");
+        }
+      }
+    }
     await until(async () => await first.page.locator("#population").textContent() === "2 online", "population");
     for (const [i, client] of pair.entries()) {
       const [,y,z] = await client.walk(7);

@@ -15,25 +15,21 @@ enum Mode {
 pub(super) struct Mind {
     seed: u64,
     mode: Mode,
-    starter: bool,
     range: f32,
     target: Option<u32>,
     ranged: bool,
 }
 
 impl Mind {
-    pub(super) fn new(seed: u64, starter: bool) -> Self {
+    pub(super) fn new(seed: u64) -> Self {
         let mut mind = Self {
             seed,
             mode: Mode::Roam,
-            starter,
             range: 0.,
             target: None,
             ranged: false,
         };
-        if !starter {
-            mind.plan();
-        }
+        mind.plan();
         mind
     }
 
@@ -59,7 +55,7 @@ impl Mind {
 
     fn watching(&mut self, dt: f32, hurt: bool) -> bool {
         if matches!(self.mode, Mode::Roam) {
-            self.mode = if !self.starter && self.roll() < 0.27 {
+            self.mode = if self.roll() < 0.27 {
                 Mode::Watch(0.55 + self.roll() * 1.25)
             } else {
                 Mode::Pursue
@@ -76,10 +72,6 @@ impl Mind {
     }
 
     fn after_strike(&mut self, toward: Vec3, wounded: bool) {
-        // The first Mireling at the crossing teaches melee combat.
-        if self.starter {
-            return;
-        }
         let fear = if wounded { 0.55 } else { 0.26 };
         if self.roll() < fear {
             let away = (-toward).with_y(0.).try_normalize().unwrap_or(Vec3::Z);
@@ -95,7 +87,6 @@ impl Mind {
 /// It survives its shooter and never tracks or reacquires a player.
 pub(in crate::combat) struct Shot {
     pub(in crate::combat) body: Monster,
-    owner: u32,
     dir: Vec3,
     left: f32,
 }
@@ -103,7 +94,6 @@ pub(in crate::combat) struct Shot {
 impl Shot {
     fn new(owner: Monster, id: u32, feet: Position, dir: Vec3) -> Self {
         Self {
-            owner: owner.id,
             body: Monster {
                 id,
                 feet,
@@ -152,21 +142,25 @@ impl Shot {
         }
         if let Some(i) = hit {
             let player = &mut players[i];
-            if !sanctuary(player.feet) || (player.opponent == self.owner && player.provoked > 0.) {
+            if !inside_spawn(player.feet, 0.) {
                 player.wound(1);
             }
             return false;
         }
         self.left -= distance;
         self.body.feet = Position::new(origin.block, origin.offset + self.dir * distance);
-        self.left > 0. && resident(world, self.body.feet.block)
+        self.left > 0. && !inside_spawn(self.body.feet, 0.) && resident(world, self.body.feet.block)
     }
 }
 
 impl Actor {
     #[cfg(test)]
     pub(in crate::combat) fn force_pursuit(&mut self) {
-        self.mind = Mind::new(0, true);
+        self.mind = Mind {
+            mode: Mode::Pursue,
+            ranged: false,
+            ..Mind::new(1)
+        };
     }
 
     pub(super) fn tick(
@@ -274,7 +268,6 @@ impl Actor {
             }
         } else if self.charge.is_none() {
             if !matches!(self.mind.mode, Mode::Roam) {
-                self.mind.starter = false;
                 self.mind.plan();
                 self.mind.mode = Mode::Roam;
             }
@@ -312,7 +305,6 @@ impl Actor {
             let player = players[i];
             let delta = player.feet.relative_to(feet.block) - feet.offset;
             let dist = delta.length_squared();
-            let angry = player.provoked > 0. && player.opponent == self.body.id;
             // Only a player already spotted can draw the monster into a long
             // chase. A stranger at the same distance still needs to get closer.
             let sight = if self.mind.target == Some(player.id) {
@@ -325,7 +317,7 @@ impl Actor {
                 || dist > sight * sight
                 || player.immunity > 1.
                 || from_home.xz().length_squared() > CHASE_RADIUS * CHASE_RADIUS
-                || (!angry && sanctuary(player.feet))
+                || inside_spawn(player.feet, 0.)
             {
                 continue;
             }
@@ -371,7 +363,9 @@ impl Actor {
         let previous = self.walker.clone();
         let mut next = self.advance(world, direction, sprint, dt);
         let offset = next.relative_to(self.home.block) - self.home.offset;
-        if offset.xz().length_squared() > CHASE_RADIUS * CHASE_RADIUS {
+        if offset.xz().length_squared() > CHASE_RADIUS * CHASE_RADIUS
+            || inside_spawn(next, self.body.radius())
+        {
             // A committed charge or a dodge can overshoot the target. Stop
             // at the last legal step and turn back without losing this actor.
             self.walker = previous;
@@ -438,7 +432,7 @@ mod tests {
             hurt: 0.,
             attack: 0.,
         };
-        let mut actor = Actor::new(body, seed, false);
+        let mut actor = Actor::new(body, seed);
         actor.recovery = 0.;
         let mut fighter = Fighter::new(1, vec3(40.5 + distance, 6., 40.5).into());
         fighter.immunity = 0.;
@@ -507,6 +501,13 @@ mod tests {
         let mut protected = [near];
         assert!(!shot.step(&world, &mut protected, &[0], 0.1));
         assert_eq!(protected[0].hearts, HEARTS);
+
+        // A shot entering the safe zone disappears even on an empty bank.
+        let edge = spawn(false) + Vec3::X * SPAWN_RADIUS;
+        world.set(Position::from(edge).block - I64Vec3::Y, Block::STONE);
+        let start = (edge + vec3(0.5, 0.9, 0.)).into();
+        let mut incoming = Shot::new(owner, 10, start, Vec3::NEG_X);
+        assert!(!incoming.step(&world, &mut [], &[], 0.1));
     }
 
     #[test]

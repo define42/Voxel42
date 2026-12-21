@@ -20,6 +20,8 @@ pub const SWING: f32 = 0.45;
 pub const REACH: f32 = 3.5;
 /// Maximum horizontal distance of a chase from the monster's home.
 pub const CHASE_RADIUS: f32 = 32.;
+/// Both banks have a protected circle at all elevations.
+pub const SPAWN_RADIUS: f32 = 24.;
 /// Health of a regular-sized monster, before applying its size.
 pub const BASE_HEALTH: [u8; 3] = [3, 5, 4];
 pub const RESPAWN_MS: u64 = 5 * 60 * 1000;
@@ -32,12 +34,6 @@ pub struct HomeId {
     pub z: i64,
     pub kind: u8,
 }
-
-const FIRST_MIRELING: HomeId = HomeId {
-    x: 0,
-    z: 0,
-    kind: 0,
-};
 
 // Mireling, Cinderhorn, Riftwing. The flier's wings are outside its body.
 const HEIGHT: [f32; 3] = [1., 1.65, 1.15];
@@ -91,8 +87,6 @@ pub struct Fighter {
     pub view: u8,
     swing: f32,
     immunity: f32,
-    opponent: u32,
-    provoked: f32,
 }
 
 impl Fighter {
@@ -106,8 +100,6 @@ impl Fighter {
             view: 2,
             swing: 0.,
             immunity: 2.,
-            opponent: 0,
-            provoked: 0.,
         }
     }
 
@@ -121,7 +113,6 @@ impl Fighter {
             self.deaths = self.deaths.saturating_add(1);
             self.hearts = HEARTS;
             self.immunity = 4.;
-            self.provoked = 0.;
             self.swing = 0.;
         }
     }
@@ -139,7 +130,6 @@ pub struct Combat {
     now_ms: u64,
     external_clock: bool,
     serial: u32,
-    met_mireling: bool,
 }
 
 impl Combat {
@@ -152,7 +142,6 @@ impl Combat {
 
     pub fn restore_cooldown(&mut self, home: HomeId, remaining_ms: u64) {
         if remaining_ms > 0 && (home.kind as usize) < BASE_HEALTH.len() {
-            self.met_mireling |= home == FIRST_MIRELING;
             self.cooldowns.insert(
                 home,
                 self.now_ms.saturating_add(remaining_ms.min(RESPAWN_MS)),
@@ -185,8 +174,6 @@ impl Combat {
         let slot = &mut self.packs.get_mut(&slot.0)?.slots[slot.1];
         let actor = slot.live.as_mut()?;
         player.swing = SWING;
-        player.opponent = hit.id;
-        player.provoked = 5.;
         actor.body.hurt = 1.;
         actor.body.health -= 1;
         if actor.body.health == 0 {

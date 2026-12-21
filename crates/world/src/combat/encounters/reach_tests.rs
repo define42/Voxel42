@@ -123,9 +123,53 @@ fn strikes_two_regions_from_home_keep_kill_credit_and_respawn_location() {
 }
 
 #[test]
+fn a_charge_turns_away_from_either_spawn_even_when_the_player_runs_inside() {
+    let mut world = World::default();
+    let mut horn = Pack::new(&world, [1, 1]).slots[0].resident;
+    for side in [false, true] {
+        let bank = spawn(side);
+        for dx in 20..36 {
+            for dz in -2..=2 {
+                world.set(
+                    bank.floor().as_i64vec3() + i64vec3(dx, -1, dz),
+                    Block::STONE,
+                );
+            }
+        }
+        let edge = bank + Vec3::X * SPAWN_RADIUS;
+        // Spawn protection extends below ground and up into the air.
+        assert!(inside_spawn((edge + Vec3::Y * 200.).into(), 0.));
+        assert!(inside_spawn((edge - Vec3::Y * 200.).into(), 0.));
+        horn.feet = (edge + Vec3::X * 5.).into();
+        let mut actor = Actor::new(horn, 1);
+        actor.body.feet = (edge + Vec3::X * (horn.radius() + 0.01)).into();
+        actor.walker.feet = actor.body.feet;
+        actor.charge = Some((-Vec3::X, 0.5));
+        let mut target = Fighter::new(1, edge.into());
+        target.immunity = 0.;
+        let mut shots = Vec::new();
+        let mut serial = 0;
+        for _ in 0..80 {
+            assert!(actor.tick(
+                &world,
+                std::slice::from_mut(&mut target),
+                &[0],
+                DT,
+                &mut shots,
+                &mut serial
+            ));
+            assert!(!inside_spawn(actor.body.feet, horn.radius()));
+            assert!(actor.charge.is_none());
+            assert_eq!(target.hearts, HEARTS);
+        }
+        assert!(shots.is_empty());
+    }
+}
+
+#[test]
 fn a_committed_charge_at_the_boundary_turns_back_without_despawning() {
     let mut world = World::default();
-    let horn = Pack::new(&world, [1, -1]).slots[0].resident;
+    let horn = Pack::new(&world, [1, 1]).slots[0].resident;
     assert_eq!(horn.kind, 1);
     let home = horn.feet;
     for x in -2..=2 {
@@ -135,7 +179,7 @@ fn a_committed_charge_at_the_boundary_turns_back_without_despawning() {
     }
     // A sidestepped charge is locked to the original heading. Its next
     // sprint step would take this Cinderhorn beyond its 32-block limit.
-    let mut actor = Actor::new(horn, 1, true);
+    let mut actor = Actor::new(horn, 1);
     actor.body.feet = Position::new(home.block, home.offset + Vec3::Z * 31.9);
     actor.walker.feet = actor.body.feet;
     actor.charge = Some((Vec3::Z, 0.5));

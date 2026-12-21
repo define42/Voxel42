@@ -130,7 +130,7 @@ impl Corpse {
 impl Combat {
     pub fn restore_death(&mut self, mut death: Death) {
         let remaining = death.ready_ms.saturating_sub(self.now_ms).min(RESPAWN_MS);
-        if remaining == 0 {
+        if remaining == 0 || super::encounters::inside_spawn(death.body.feet, death.body.radius()) {
             return;
         }
         self.restore_cooldown(death.home, remaining);

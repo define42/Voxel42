@@ -8,9 +8,9 @@ Voxel42 is an open-source 3D voxel sandbox built with Rust, WebAssembly and WebG
 
 ## Play Sunfall Rift
 
-You start with **10 hearts** on the bank of a river. In a two-player world, your friend starts on the opposite bank. Swim across, build a cedar bridge together or take on the [monsters near the crossing](#fighting-monsters).
+You start with **10 hearts** on the bank of a river. In a two-player world, your friend starts on the opposite bank. Swim across, build a cedar bridge together or venture beyond the safe crossing to [hunt monsters](#fighting-monsters).
 
-![A Mireling beside the cedar bridge, a second explorer across the river and ten full hearts in the upper left](docs/sunfall-rift.jpg)
+![A cedar bridge across the safe crossing with another explorer on the far bank and ten full hearts in the upper left](docs/sunfall-rift.jpg)
 
 Beyond the crossing, explore [ten biomes](#exploring-biomes) from desert dunes to snowy ridges. Choose from six building materials and shape them into cubes, ramps and matching corners. Grow [five kinds of plants](#growing-and-harvesting-plants) or use [water springs](#water-and-swimming) to feed a garden pool. Your builds persist between visits. Voxel42 has its own original textures, environments, explorers and monsters.
 
@@ -62,7 +62,11 @@ Start a new multiplayer demo using the [deployment template](.do/deploy.template
 
 ### Fighting monsters
 
-For your first fight in single-player, look down and to the right for the green **Mireling** on the near bank. If it wanders out of reach, follow it or wait for it to turn back. Aim at its body to see its health. When the crosshair turns gold, you're within striking distance. Left-click or press **Q** to strike once. Hold **X** to keep swinging without digging if your target moves away. On iPad and other touch screens, **tap the crosshair** to strike once or **hold it** to keep swinging. You can also tap **Attack**.
+**Both spawn points are safe.** Monsters can't enter the 24-block radius around either starting point, even when chasing you. The boundary applies at every height. You can build at the crossing without taking monster damage.
+
+For a first fight, start the game locally and [visit the clearing northwest of spawn](http://localhost:8080/?seed=42&x=-68&z=-94) on seed 42. A **Mireling** lives two blocks north of where you arrive. Look down slightly and watch for it patrolling the clearing.
+
+Aim at its body to see its health. When the crosshair turns gold, you're within striking distance. Left-click or press **Q** to strike once. Hold **X** to keep swinging without digging if your target moves away. On iPad and other touch screens, **tap the crosshair** to strike once or **hold it** to keep swinging. You can also tap **Attack**.
 
 ![A fanged green Mireling, an armored Cinderhorn with glowing fissures and a skull-faced Riftwing with purple wings at dusk](docs/monsters.jpg)
 
@@ -82,35 +86,29 @@ For your first fight in single-player, look down and to the right for the green 
 
 **Watch how they approach.** Some rush you, others hesitate or take aim from up to 12 blocks away. Once a monster starts aiming, sidestep or duck behind a solid block. Each projectile costs one heart. Wounded monsters are more likely to flee after a strike. They can turn around and attack again.
 
-- **Mirelings** growl, snap their jaws and spit green venom. The first green Mireling by the crossing sticks to close combat while you learn to strike.
+- **Mirelings** growl, snap their jaws and spit green venom.
 - **Cinderhorns** bellow and lower their horns before charging. At range they hurl burning coals.
 - **Riftwings** shriek before diving or firing a bright crystal. Aim between the wings.
 
 Monsters flinch on impact, and cuts deepen as they lose health. Their eyes and markings glow after dark.
 
-**Monsters patrol their territory between fights.** The trio at the crossing stays closer to home. These patrol limits measure horizontal distance from each monster's own home. Ground monsters turn away from drops, water and walls, so terrain can shorten their routes. Riftwings change altitude as they fly.
+**Every monster has a home.** In generated worlds, the seed keeps roughly one in five suitable sites on clear, dry ground, with at most one home per 24×24 area. The same sites stay occupied across visits. Ember Isles has two fixed homes. You can spot monsters out to your terrain view distance (2–8 chunks, or 32–128 blocks), with fog at the horizon.
 
-| Monster | Patrol radius at the crossing | Patrol radius in the wild |
-| --- | ---: | ---: |
-| Mireling | 4 blocks | 12 blocks |
-| Cinderhorn | 6 blocks | 16 blocks |
-| Riftwing | 8 blocks | 24 blocks |
+| Monster | Favorite terrain | Patrol radius | Home on seed 42 |
+| --- | --- | ---: | --- |
+| Mireling | Meadows and wetlands | 12 blocks | [X −68, Z −96](http://localhost:8080/?seed=42&x=-68&z=-94) |
+| Cinderhorn | Savannas and deserts | 16 blocks | [X −70, Z −114](http://localhost:8080/?seed=42&x=-70&z=-110) |
+| Riftwing | Mountains and colder forests | 24 blocks | [X 26, Z 48](http://localhost:8080/?seed=42&x=26&z=52) |
 
-**To escape a chase**, move more than **32 blocks** horizontally from the monster's home or break its line of sight. A monster still needs to spot you at close range to start chasing. Give a charging Cinderhorn room to finish its rush.
+The links start you just south of each home. Patrols stay within the listed horizontal distance of home. Ground monsters turn away from drops, water and walls, so terrain can shorten their routes. Riftwings change altitude as they fly.
 
-**Every monster has a home.** You can spot monsters out to your terrain view distance (2–8 chunks, or 32–128 blocks), with fog at the horizon. To find the Riftwing below, start the game locally and open either view on seed 42. Look slightly up toward the north.
-
-| [Across the water, 38 blocks away](http://localhost:8080/?seed=42&distance=4&x=28&z=16) | [The same Riftwing from 12 blocks away](http://localhost:8080/?seed=42&distance=4&x=28&z=-10) |
-| --- | --- |
-| ![A purple Riftwing above the crosshair on the far bank, with a Cinderhorn on the left](docs/riftwing-38-blocks.jpg) | ![The Riftwing patrolling above flowers near its home on the far bank](docs/riftwing-12-blocks.jpg) |
-
-The crossing and Ember Isles have hand-picked homes. Elsewhere, the world seed determines up to one home per 24×24 area on clear, dry ground. Mirelings favor meadows and wetlands, Cinderhorns favor savannas and deserts, and Riftwings favor mountains and colder forests. Monsters leave you alone near spawn unless you attack them.
+**To escape a chase**, return to either safe zone, move more than **32 blocks** horizontally from the monster's home or break its line of sight. A monster needs to spot you at close range to start chasing.
 
 Each swing can hit one monster within **3.5 blocks**. Solid walls block attacks in both directions. In [multiplayer](docs/hosting.md#multiplayer-combat), friends fight the same monsters and can't hurt each other. The player who lands the final blow gets credit. The crossed swords beside your hearts show your kill count.
 
-| Trading hits with a Mireling | A Riftwing over the river |
+| Landing a hit on a Mireling | A Riftwing over the river |
 | --- | --- |
-| ![A gold crosshair on the Mireling, two of its three health segments left and nine player hearts](docs/mireling-fight.jpg) | ![A Riftwing swoops into reach as the player faces it with six hearts and one kill](docs/riftwing-fight.jpg) |
+| ![A gold crosshair on the Mireling, two of its three health segments left and ten player hearts](docs/mireling-fight.jpg) | ![A Riftwing swoops into reach as the player faces it with six hearts and one kill](docs/riftwing-fight.jpg) |
 
 ### Respawning
 
@@ -122,7 +120,7 @@ Each swing can hit one monster within **3.5 blocks**. Solid walls block attacks 
 
 | The player respawns with ten hearts | The Mireling respawns at full health |
 | --- | --- |
-| ![The respawn message, ten full hearts and the player's first kill still on the counter](docs/player-respawn.jpg) | ![The Mireling back on the riverbank with all three health segments restored](docs/monster-respawn.jpg) |
+| ![The respawn message, ten full hearts and the player's first kill still on the counter](docs/player-respawn.jpg) | ![The Mireling back in its clearing with all three health segments restored](docs/monster-respawn.jpg) |
 
 Your health and kills reset when you reload or reconnect. Your builds stay in the world save.
 

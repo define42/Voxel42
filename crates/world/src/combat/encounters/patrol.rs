@@ -41,7 +41,7 @@ impl Patrol {
     fn circle_home(&mut self, home: Vec3, radius: f32, speed: f32, dt: f32) {
         self.steer(dt);
         // Lead the turn by the distance it takes to swing around. Change
-        // direction gradually in open space, even on the short starter route.
+        // direction gradually in open space.
         let turn_rate = 4.2;
         let edge = radius - speed / turn_rate * 1.35;
         if home.xz().length_squared() > edge * edge {
@@ -57,12 +57,7 @@ impl Patrol {
 impl Actor {
     // Horizontal radius and speed in blocks per second.
     fn patrol_limits(&self) -> (f32, f32) {
-        let kind = self.body.kind as usize;
-        if region(self.home.block) == [0, 0] {
-            [(4., 0.65), (6., 0.96), (8., 1.9)][kind]
-        } else {
-            [(12., 1.12), (16., 0.96), (24., 1.9)][kind]
-        }
+        [(12., 1.12), (16., 0.96), (24., 1.9)][self.body.kind as usize]
     }
 
     // The server does not load terrain out to the horizon. Wild homes have
@@ -77,7 +72,7 @@ impl Actor {
         let feet = m.feet;
         let pos = feet.offset.xz();
         let [lo, hi] = *self.patrol.clearing.get_or_insert_with(|| {
-            if feet == self.home && region(self.home.block) != [0, 0] {
+            if feet == self.home {
                 [Vec2::splat(0.1), Vec2::splat(0.9)]
             } else {
                 let r = m.radius();
@@ -112,6 +107,10 @@ impl Actor {
                 self.patrol.course += PI;
                 return;
             }
+        }
+        if inside_spawn(next, m.radius()) {
+            self.patrol.course += PI;
+            return;
         }
         if !world.edits.is_empty()
             && (!clear_body(next, m.radius(), m.height(), |p| {
@@ -209,7 +208,7 @@ impl Actor {
                 }
                 walker = Some(trial);
             }
-            if !self.clear_of_players(next, players, observers) {
+            if inside_spawn(next, m.radius()) || !self.clear_of_players(next, players, observers) {
                 continue;
             }
             if let Some(trial) = walker {
@@ -269,33 +268,33 @@ mod tests {
             hurt: 0.,
             attack: 0.,
         };
-        Actor::new(m, 11, false)
+        Actor::new(m, 11)
     }
 
     #[test]
-    fn all_six_patrol_radii_are_reachable_and_bounded_on_open_ground() {
+    fn patrol_radii_are_reachable_and_bounded_on_open_ground() {
         let mut world = World::default();
-        for (center, radii) in [(0, [4., 6., 8.]), (64, [12., 16., 24.])] {
-            for x in center - 26..=center + 26 {
-                for z in center - 26..=center + 26 {
-                    world.set(i64vec3(x, 5, z), Block::STONE);
-                }
+        let center = 64;
+        let radii = [12., 16., 24.];
+        for x in center - 26..=center + 26 {
+            for z in center - 26..=center + 26 {
+                world.set(i64vec3(x, 5, z), Block::STONE);
             }
-            for (kind, radius) in radii.into_iter().enumerate() {
-                let mut m = patrol(kind as u8).body;
-                m.feet = Position::new(i64vec3(center, 6, center), vec3(0.5, 0., 0.5));
-                let mut actor = Actor::new(m, 11, false);
-                let mut furthest = 0f32;
-                for _ in 0..1800 {
-                    assert!(actor.roam(&world, &[], &[], 0.05));
-                    let d = actor.body.feet.relative_to(m.feet.block) - m.feet.offset;
-                    furthest = furthest.max(d.xz().length());
-                }
-                assert!(
-                    furthest <= radius + 1e-4 && furthest >= radius * 0.85,
-                    "kind {kind} at {center}: reached {furthest} of {radius}"
-                );
+        }
+        for (kind, radius) in radii.into_iter().enumerate() {
+            let mut m = patrol(kind as u8).body;
+            m.feet = Position::new(i64vec3(center, 6, center), vec3(0.5, 0., 0.5));
+            let mut actor = Actor::new(m, 11);
+            let mut furthest = 0f32;
+            for _ in 0..1800 {
+                assert!(actor.roam(&world, &[], &[], 0.05));
+                let d = actor.body.feet.relative_to(m.feet.block) - m.feet.offset;
+                furthest = furthest.max(d.xz().length());
             }
+            assert!(
+                furthest <= radius + 1e-4 && furthest >= radius * 0.85,
+                "kind {kind} at {center}: reached {furthest} of {radius}"
+            );
         }
     }
 

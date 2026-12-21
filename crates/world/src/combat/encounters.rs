@@ -43,8 +43,17 @@ pub(super) struct Slot {
 impl Pack {
     fn new(world: &World, key: Region) -> Self {
         let [x, z] = key;
+        let site = if let Some(seed) = world.seed() {
+            wild_home(seed, key)
+        } else {
+            // Ember Isles has two occupied outcrops out of the original nine.
+            [(0, vec3(-25.5, 7., -11.5)), (1, vec3(28.5, 9., 33.5))]
+                .into_iter()
+                .map(|(kind, p)| (kind, Position::from(p)))
+                .find(|(_, p)| region(p.block) == key)
+        };
         let mut slots = Vec::new();
-        let mut add = |kind: u8, home: Position| {
+        if let Some((kind, home)) = site {
             let id = HomeId { x, z, kind };
             let mut resident = Monster {
                 id: 0,
@@ -58,60 +67,20 @@ impl Pack {
                 attack: 0.,
             };
             resident.health = resident.max_health();
-            slots.push(Slot {
-                id,
-                resident,
-                live: None,
-            })
-        };
-        if key == [0, 0] {
-            // Fixed landmarks at the two original crossings.
-            let sites = if world.seed().is_some() {
-                [
-                    vec3(2.35, 6., 7.85),
-                    vec3(2.5, 6., 0.5),
-                    vec3(-2.5, 7.15, 5.5),
-                ]
-            } else {
-                [
-                    vec3(2.35, 6., 7.85),
-                    vec3(-1.5, 6., 5.5),
-                    vec3(4.5, 7.15, 2.5),
-                ]
-            };
-            for (kind, site) in sites.into_iter().enumerate() {
-                add(kind as u8, site.into());
-            }
-        } else if let Some(seed) = world.seed() {
-            if let Some((kind, home)) = wild_home(seed, key) {
-                add(kind, home);
-            }
-        } else {
-            // Ember Isles' authored outcrops have no procedural climate.
-            for (kind, p) in [
-                (0, vec3(-25.5, 7., -11.5)),
-                (1, vec3(14.5, 4., -9.5)),
-                (2, vec3(-8.5, 8., -24.5)),
-                (0, vec3(-8.5, 1., 43.5)),
-                (1, vec3(28.5, 9., 33.5)),
-                (2, vec3(43.5, -4., 9.5)),
-            ] {
-                let home = Position::from(p);
-                if region(home.block) == key {
-                    add(kind, home);
-                }
+            if !inside_spawn(home, resident.radius()) {
+                slots.push(Slot {
+                    id,
+                    resident,
+                    live: None,
+                });
             }
         }
         Self { slots }
     }
 }
 
-// A home always produces the same creature, even if visited in a different
-// order. The three residents at the crossing are deliberately different.
+// A home always produces the same creature, even if visited in a different order.
 fn appearance(seed: Option<u32>, id: HomeId) -> u8 {
-    if [id.x, id.z] == [0, 0] {
-        return [0, 2, 5][id.kind as usize];
-    }
     let salt = i64::from(seed.unwrap_or(0)) * 4 + i64::from(id.kind);
     let roll = noise(i64vec3(id.x, salt, id.z));
     let size = match roll % 10 {
@@ -183,7 +152,6 @@ impl Combat {
         for (i, player) in players.iter_mut().enumerate() {
             player.swing = (player.swing - dt).max(0.);
             player.immunity = (player.immunity - dt).max(0.);
-            player.provoked = (player.provoked - dt).max(0.);
             let key = region(player.feet.block);
             for home in nearby_homes(player.feet.block) {
                 nearby.entry(home).or_default().push(i);
@@ -218,11 +186,7 @@ impl Combat {
                     let seed = self.now_ms
                         ^ (u64::from(noise(body.feet.block)) << 32)
                         ^ u64::from(self.serial);
-                    // Let a new player learn to strike on the first nearby
-                    // Mireling. Subsequent encounters use the full set of tactics.
-                    let starter = slot.id == FIRST_MIRELING && !self.met_mireling;
-                    self.met_mireling |= starter;
-                    let actor = Actor::new(body, seed, starter);
+                    let actor = Actor::new(body, seed);
                     self.monsters.push(actor.body);
                     slot.live = Some(actor);
                     continue;
@@ -292,17 +256,19 @@ fn can_spawn(world: &World, slot: &Slot, players: &[Fighter], observers: &[usize
     })
 }
 
-fn sanctuary(feet: Position) -> bool {
-    [false, true].into_iter().any(|side| {
-        let delta = feet.relative_to(I64Vec3::ZERO) - spawn(side);
-        delta.length_squared() <= 3.5 * 3.5
-    })
+// Using the same horizontal boundary at every altitude protects players on
+// towers and below ground. Include the collider when checking a monster.
+pub(super) fn inside_spawn(feet: Position, margin: f32) -> bool {
+    let p = feet.relative_to(I64Vec3::ZERO).xz();
+    [false, true]
+        .into_iter()
+        .any(|side| p.distance_squared(spawn(side).xz()) <= (SPAWN_RADIUS + margin).powi(2))
 }
 
 impl Actor {
-    fn new(body: Monster, seed: u64, starter: bool) -> Self {
+    fn new(body: Monster, seed: u64) -> Self {
         Self {
-            mind: Mind::new(seed, starter),
+            mind: Mind::new(seed),
             patrol: Patrol::new(body),
             body,
             home: body.feet,

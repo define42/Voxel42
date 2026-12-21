@@ -8,7 +8,19 @@ pub(crate) const REGION_SIZE: i64 = 24;
 pub(crate) const REGION_OFFSET: I64Vec2 = i64vec2(12, 8);
 
 pub(crate) fn wild_home(seed: u32, region: [i64; 2]) -> Option<(u8, Position)> {
-    // Bound the indices before multiplying. The crossing has its own trio.
+    // An independent channel keeps one in five of the same regions for
+    // every visit. Skip the expensive terrain scan in the other four.
+    if !Terrain(seed)
+        .hash(I64Vec2::from_array(region), 1200)
+        .is_multiple_of(5)
+    {
+        return None;
+    }
+    candidate(seed, region)
+}
+
+fn candidate(seed: u32, region: [i64; 2]) -> Option<(u8, Position)> {
+    // Bound the indices before multiplying. Keep the crossing empty.
     const LIMIT: i64 = HORIZONTAL_LIMIT / REGION_SIZE + 1;
     if region == [0, 0] || region.iter().any(|r| !(-LIMIT..=LIMIT).contains(r)) {
         return None;
@@ -83,8 +95,30 @@ mod tests {
     use crate::{Shape, World, chunk_of, climate};
     use glam::I64Vec3;
 
+    #[test]
+    fn about_one_in_five_viable_homes_remains_at_the_same_site() {
+        let mut viable = 0;
+        let mut kept = 0;
+        for seed in [0, 42, 2026, u32::MAX] {
+            for x in -16..16 {
+                for z in 8..40 {
+                    let key = [x, z];
+                    let site = candidate(seed, key);
+                    viable += usize::from(site.is_some());
+                    if let Some(home) = wild_home(seed, key) {
+                        assert_eq!(site, Some(home));
+                        kept += 1;
+                    }
+                }
+            }
+        }
+        let fraction = kept as f32 / viable as f32;
+        assert!((0.18..=0.22).contains(&fraction), "{kept} of {viable}");
+        println!("Retained {kept} of {viable} viable homes on four seeds");
+    }
+
     fn check_site(seed: u32, region: [i64; 2]) -> Biome {
-        let (kind, feet) = wild_home(seed, region).unwrap();
+        let (kind, feet) = candidate(seed, region).unwrap();
         assert!(feet.is_valid());
         let local = feet.block.xz() + REGION_OFFSET - I64Vec2::from_array(region) * REGION_SIZE;
         assert!(local.min_element() >= 5 && local.max_element() < REGION_SIZE - 5);
@@ -128,7 +162,7 @@ mod tests {
             seen[check_site(42, region) as usize] = true;
         }
         assert!(seen.into_iter().all(|v| v));
-        assert_ne!(wild_home(0, [1, 0]), wild_home(42, [1, 0]));
+        assert_ne!(candidate(0, [1, 0]), candidate(42, [1, 0]));
     }
 
     #[test]

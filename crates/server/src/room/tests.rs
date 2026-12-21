@@ -1,5 +1,6 @@
 use super::*;
 use glam::i64vec3;
+use voxel42_world::combat::{Monster, SPAWN_RADIUS};
 use voxel42_world::{Biome, HORIZONTAL_LIMIT, MAX_Y, MIN_Y, Shape, climate};
 
 fn travel(block: I64Vec3, radius: u8) -> Action {
@@ -1235,28 +1236,46 @@ fn roster_includes(record: &[u8], id: u32) -> bool {
     roster_entry(record, id).is_some()
 }
 
-fn starter_mireling(room: &Room) -> Option<voxel42_world::combat::Monster> {
-    let spawn = Position::from(spawn(false));
+// Seed 42 has a regular Mireling in region (1, 1), two blocks north of
+// this patch of flat ground and well outside the protected crossing.
+const HUNTER: Vec3 = Vec3::new(28.5, 7., 28.5);
+
+fn wild_mireling(room: &Room) -> Option<Monster> {
+    let hunter = Position::from(HUNTER);
     room.battle.sim.monsters.iter().copied().find(|m| {
-        !m.projectile && m.kind == 0 && m.feet.relative_to(spawn.block).distance(spawn.offset) < 5.
+        !m.projectile
+            && m.kind == 0
+            && m.feet.relative_to(hunter.block).distance(hunter.offset) < 5.
     })
 }
 
-fn swing_at(m: voxel42_world::combat::Monster) -> Action {
-    let spawn = Position::from(spawn(false));
-    let eye = Player::new(spawn).eye();
+fn swing_at(m: Monster) -> Action {
+    let hunter = Position::from(HUNTER);
+    let eye = Player::new(hunter).eye();
     let dir = m.feet.relative_to(eye.block) - eye.offset + Vec3::Y * (0.5 * m.height());
     Action {
         yaw: dir.x.atan2(-dir.z),
         kind: Kind::Strike {
             pitch: dir.y.atan2(dir.with_y(0.).length()),
         },
-        ..travel(spawn.block, 4)
+        ..travel(hunter.block, 4)
+    }
+}
+
+fn assert_spawn_banks_clear(room: &Room) {
+    for monster in &room.battle.sim.monsters {
+        for side in [false, true] {
+            let delta = monster.feet.relative_to(I64Vec3::ZERO) - spawn(side);
+            assert!(
+                delta.with_y(0.).length() > SPAWN_RADIUS + monster.radius(),
+                "{monster:?}"
+            );
+        }
     }
 }
 
 #[test]
-fn idle_players_on_opposite_banks_see_the_same_roaming_monsters() {
+fn opposite_spawn_banks_stay_clear_but_share_distant_roaming_monsters() {
     let mut room = Room::open(":memory:", 42).unwrap();
     let mut south = room.join(wire::Hello::default());
     let mut north = room.join(wire::Hello::default());
@@ -1265,29 +1284,32 @@ fn idle_players_on_opposite_banks_see_the_same_roaming_monsters() {
         room.apply(id, travel(feet.block, 4)).unwrap();
     }
     room.advance_combat(0.05);
+    assert_spawn_banks_clear(&room);
     room.flush();
     let initial = batch(&mut south);
     let other = batch(&mut north);
-    let trio: Vec<_> = room
+    let shared: Vec<_> = room
         .battle
         .sim
         .monsters
         .iter()
-        .filter(|m| m.feet.block.x.abs() < 10 && m.feet.block.z.abs() < 10)
+        .filter(|m| roster_includes(&initial[3..], m.id) && roster_includes(&other[3..], m.id))
         .map(|m| m.id)
         .collect();
-    assert_eq!(trio.len(), 3);
+    assert!(!shared.is_empty());
     let entry = |packet: &[u8], id| *roster_entry(&packet[3..], id).unwrap();
-    for &id in &trio {
+    for &id in &shared {
         assert_eq!(entry(&initial, id), entry(&other, id));
     }
 
     // Neither player moves or provokes a monster. Compare each broadcast
     // by ID because the two view circles include different distant homes.
-    let mut moved = [false; 3];
+    let mut moved = vec![false; shared.len()];
     for _ in 0..40 {
-        room.advance_combat(0.05);
-        room.advance_combat(0.05);
+        for _ in 0..2 {
+            room.advance_combat(0.05);
+            assert_spawn_banks_clear(&room);
+        }
         room.flush();
         if south.events.is_empty() && north.events.is_empty() {
             continue;
@@ -1295,14 +1317,14 @@ fn idle_players_on_opposite_banks_see_the_same_roaming_monsters() {
         let a = batch(&mut south);
         let b = batch(&mut north);
         assert_eq!((a[4], b[4]), (10, 10));
-        for (i, &id) in trio.iter().enumerate() {
+        for (i, &id) in shared.iter().enumerate() {
             let pose = entry(&a, id);
             assert_eq!(pose, entry(&b, id));
             // Compare cells and offsets only, ignoring head turns.
             moved[i] |= pose[8..44] != entry(&initial, id)[8..44];
         }
     }
-    assert_eq!(moved, [true; 3]);
+    assert!(moved.into_iter().all(|m| m));
 }
 
 #[test]
@@ -1310,20 +1332,20 @@ fn shared_strikes_are_aimed_rate_limited_and_credited_once() {
     let mut room = Room::open(":memory:", 42).unwrap();
     let mut a = room.join(wire::Hello::default());
     let mut b = room.join(wire::Hello::default());
-    let spawn = Position::from(spawn(false));
+    let hunter = Position::from(HUNTER);
     room.advance_combat(0.05);
     assert!(room.battle.sim.monsters.is_empty()); // Both still loading.
     for session in [&a, &b] {
-        room.apply(session.id, travel(spawn.block, 4)).unwrap();
+        room.apply(session.id, travel(hunter.block, 4)).unwrap();
     }
     for _ in 0..2 {
         room.advance_combat(0.05);
     }
     room.flush();
-    // Both players share the same five-by-six area beside the X seam.
-    assert_eq!(room.battle.terrain.len(), 30);
-    let starter = starter_mireling(&room).unwrap();
-    let id = starter.id;
+    // Both players share one five-by-five terrain area.
+    assert_eq!(room.battle.terrain.len(), 25);
+    let living = wild_mireling(&room).unwrap();
+    let id = living.id;
     for session in [&mut a, &mut b] {
         let first = batch(session);
         assert_eq!(&first[3..13], &[11, 10, 0, 0, 0, 0, 0, 0, 0, 0]);
@@ -1331,14 +1353,14 @@ fn shared_strikes_are_aimed_rate_limited_and_credited_once() {
     }
     let strike = |pitch| Action {
         kind: Kind::Strike { pitch },
-        ..travel(spawn.block, 4)
+        ..travel(hunter.block, 4)
     };
     assert!(room.apply(a.id, strike(f32::NAN)).is_err());
     room.apply(a.id, strike(1.)).unwrap(); // Miss.
-    for expected in (0..starter.health).rev() {
+    for expected in (0..living.health).rev() {
         // Both players see the same monster. A second instantaneous input
         // should neither deal an extra point nor give the attacker a hit.
-        let m = starter_mireling(&room).unwrap();
+        let m = wild_mireling(&room).unwrap();
         room.apply(a.id, swing_at(m)).unwrap();
         room.apply(a.id, swing_at(m)).unwrap();
         room.advance_combat(0.05);
@@ -1350,9 +1372,9 @@ fn shared_strikes_are_aimed_rate_limited_and_credited_once() {
         assert_eq!(roster(&local[5..]), roster(&remote[3..]));
         // The fatal hit changes health, preserving appearance and identity.
         let seen = roster_entry(&remote[3..], id).unwrap();
-        assert_eq!(seen[4], starter.kind | starter.variant << 2);
+        assert_eq!(seen[4], living.kind | living.variant << 2);
         assert_eq!(seen[5], expected);
-        assert_eq!(starter_mireling(&room).unwrap().health, expected);
+        assert_eq!(wild_mireling(&room).unwrap().health, expected);
         for _ in 0..9 {
             room.advance_combat(0.05);
             room.flush();
@@ -1360,7 +1382,7 @@ fn shared_strikes_are_aimed_rate_limited_and_credited_once() {
             while b.events.try_recv().is_ok() {}
         }
     }
-    let body = starter_mireling(&room).unwrap();
+    let body = wild_mireling(&room).unwrap();
     room.apply(b.id, swing_at(body)).unwrap();
     assert_eq!(room.peers[&a.id].fighter.kills, 1);
     assert_eq!(room.peers[&b.id].fighter.kills, 0);
@@ -1454,7 +1476,7 @@ fn distant_homes_follow_each_view_without_loading_their_terrain() {
 #[test]
 fn bodies_last_two_minutes_and_respawns_take_five_across_disconnects_and_restarts() {
     let path = std::env::temp_dir().join(format!("voxel42-respawn-{}.sqlite3", std::process::id()));
-    let start = Position::from(spawn(false));
+    let start = Position::from(HUNTER);
     let (living, body, ready) = {
         // Emulate an existing version 7 world before the timer table existed.
         let room = Room::open(&path, 42).unwrap();
@@ -1471,10 +1493,10 @@ fn bodies_last_two_minutes_and_respawns_take_five_across_disconnects_and_restart
         assert_eq!(welcome_cells(&a).len(), 1);
         room.apply(a.id, travel(start.block, 4)).unwrap();
         room.advance_combat(0.05);
-        let m = starter_mireling(&room).unwrap();
+        let m = wild_mireling(&room).unwrap();
         let before = unix_ms();
         for _ in 0..m.health {
-            let target = starter_mireling(&room).unwrap();
+            let target = wild_mireling(&room).unwrap();
             room.apply(a.id, swing_at(target)).unwrap();
             for _ in 0..9 {
                 room.advance_combat(0.05);
@@ -1484,7 +1506,7 @@ fn bodies_last_two_minutes_and_respawns_take_five_across_disconnects_and_restart
             .db
             .query_row(
                 "SELECT ready_ms FROM monster_respawns
-                 WHERE region_x=0 AND region_z=0 AND kind=0",
+                 WHERE region_x=1 AND region_z=1 AND kind=0",
                 [],
                 |r| r.get::<_, i64>(0),
             )
@@ -1493,7 +1515,7 @@ fn bodies_last_two_minutes_and_respawns_take_five_across_disconnects_and_restart
         // Let the collapse finish before comparing its resting pose.
         room.battle.sim.set_time_ms(ready - 299_000);
         room.advance_combat(0.05);
-        let body = starter_mireling(&room).unwrap();
+        let body = wild_mireling(&room).unwrap();
         assert_eq!(body.health, 0);
         assert_eq!(body.variant, m.variant);
         room.leave(a.id);
@@ -1501,7 +1523,7 @@ fn bodies_last_two_minutes_and_respawns_take_five_across_disconnects_and_restart
         let b = room.join(wire::Hello::default());
         room.apply(b.id, travel(start.block, 4)).unwrap();
         room.advance_combat(0.05);
-        assert_eq!(starter_mireling(&room).unwrap().health, 0);
+        assert_eq!(wild_mireling(&room).unwrap().health, 0);
         (m, body, ready)
     };
     let mut room = Room::open(&path, 123).unwrap();
@@ -1510,7 +1532,7 @@ fn bodies_last_two_minutes_and_respawns_take_five_across_disconnects_and_restart
     room.battle.sim.set_time_ms(ready - 180_001);
     room.advance_combat(0.05);
     room.flush();
-    let restored = starter_mireling(&room).unwrap();
+    let restored = wild_mireling(&room).unwrap();
     assert_eq!(restored.feet, body.feet);
     assert_eq!(restored.yaw, body.yaw);
     assert_eq!(restored.variant, body.variant);
@@ -1525,13 +1547,13 @@ fn bodies_last_two_minutes_and_respawns_take_five_across_disconnects_and_restart
     }
     room.flush();
     assert!(!roster_includes(&batch(&mut p)[3..], restored.id));
-    assert!(starter_mireling(&room).is_none());
+    assert!(wild_mireling(&room).is_none());
     room.battle.sim.set_time_ms(ready - 1);
     room.advance_combat(0.05);
-    assert!(starter_mireling(&room).is_none());
+    assert!(wild_mireling(&room).is_none());
     room.battle.sim.set_time_ms(ready);
     room.advance_combat(0.05);
-    let returned = starter_mireling(&room).unwrap();
+    let returned = wild_mireling(&room).unwrap();
     assert_eq!(returned.feet, living.feet);
     assert_eq!(returned.health, living.max_health());
     assert_eq!(returned.variant, living.variant);
@@ -1546,6 +1568,30 @@ fn bodies_last_two_minutes_and_respawns_take_five_across_disconnects_and_restart
 }
 
 #[test]
+fn old_crossing_deaths_cannot_restore_a_body_or_spawn_a_replacement() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    // A previous build saved a fallen Mireling at (2, 6, 8) beside spawn.
+    // Its two-minute body timer and five-minute respawn timer are both live.
+    let ready = unix_ms() + 290_000;
+    let pose = [2, 6, 8, 0, 0, 0, 0, 0].map(i64::to_le_bytes);
+    room.db
+        .execute(
+            "INSERT INTO monster_respawns VALUES (0,0,0,?1,?2)",
+            (ready as i64, pose.as_flattened()),
+        )
+        .unwrap();
+    room.battle = Battle::open(&room.db, unix_ms()).unwrap();
+    let player = room.join(wire::Hello::default());
+    let feet = Position::from(spawn(false));
+    room.apply(player.id, travel(feet.block, 4)).unwrap();
+    for now in [unix_ms(), ready] {
+        room.battle.sim.set_time_ms(now);
+        room.advance_combat(0.05);
+        assert_spawn_banks_clear(&room);
+    }
+}
+
+#[test]
 fn upgrading_existing_deadlines_does_not_invent_a_body_or_reset_the_timer() {
     let mut room = Room::open(":memory:", 42).unwrap();
     room.db
@@ -1554,28 +1600,31 @@ fn upgrading_existing_deadlines_does_not_invent_a_body_or_reset_the_timer() {
     let ready = unix_ms() + 100_000;
     room.db
         .execute(
-            "INSERT INTO monster_respawns VALUES (0,0,0,?1)",
+            "INSERT INTO monster_respawns VALUES (1,1,0,?1)",
             [ready as i64],
         )
         .unwrap();
     room.battle = Battle::open(&room.db, unix_ms()).unwrap();
     let p = room.join(wire::Hello::default());
-    room.apply(p.id, travel(Position::from(spawn(false)).block, 4))
+    room.apply(p.id, travel(Position::from(HUNTER).block, 4))
         .unwrap();
     room.advance_combat(0.05);
-    assert!(starter_mireling(&room).is_none());
+    assert!(wild_mireling(&room).is_none());
     room.battle.sim.set_time_ms(ready);
     room.advance_combat(0.05);
-    assert!(starter_mireling(&room).unwrap().health > 0);
+    assert!(wild_mireling(&room).unwrap().health > 0);
 }
 
 #[test]
 fn distant_monsters_and_unchanged_rosters_do_not_generate_traffic() {
     let mut room = Room::open(":memory:", 42).unwrap();
     let mut p = room.join(wire::Hello::default());
-    // Same horizontal sector as the starting trio, well above the surface.
-    room.apply(p.id, travel(i64vec3(0, MAX_Y - 2, 10), 4))
-        .unwrap();
+    // Directly above the wild Mireling, beyond the vertical view limit.
+    room.apply(
+        p.id,
+        travel(Position::from(HUNTER).block.with_y(MAX_Y - 2), 4),
+    )
+    .unwrap();
     room.advance_combat(0.05);
     room.flush();
     let mut expected = wire::batch(1);

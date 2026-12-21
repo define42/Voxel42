@@ -1,5 +1,5 @@
 // Exercise actual game controls. For --multiplayer use a fresh, empty server
-// so the first player spawns on the south bank and all three monsters are alive.
+// so the first player respawns on the south bank and the wild sites are alive.
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
@@ -17,9 +17,12 @@ const browser = await chromium.launch({ args });
 const errors = [];
 const url = new URL(origin);
 url.search = "?seed=42&distance=" + (online ? "4&multiplayer" : "2") + (webgpu ? "" : "&backend=webgl");
-const home = [2.35, 6, 7.85];
+// Seed 42 has a Mireling two blocks north of this clearing and a
+// Cinderhorn another eighteen blocks up the same trail.
+const home = [-67.5, 7, -95.5];
+const start = [-67.5, 7, -93.5];
 
-async function enter(mobile) {
+async function enter(mobile, observer = false) {
   const page = await browser.newPage({
     viewport: !mobile ? { width: 640, height: 400 }
       : tablet ? { width: 1024, height: 768 } : { width: 390, height: 844 },
@@ -36,7 +39,11 @@ async function enter(mobile) {
   const now = new Date("2026-01-01T00:00:00Z");
   await page.clock.install({ time: now });
   await page.clock.pauseAt(new Date(now.getTime() + 1000));
-  await page.goto(url.href);
+  const visit = new URL(url);
+  visit.searchParams.set("x", Math.floor(start[0]));
+  // The witness watches the same patrol from over 32 blocks away.
+  visit.searchParams.set("z", observer ? -45 : Math.floor(start[2]));
+  await page.goto(visit.href);
   await page.waitForSelector("#hud");
   assert.equal(await page.getAttribute("body", "data-backend"), webgpu ? "WebGPU" : "WebGL 2");
   const tick = (ms = 100) => page.clock.fastForward(ms);
@@ -44,7 +51,7 @@ async function enter(mobile) {
 }
 
 // Measure movement in world coordinates, including when a monster crosses
-// a block boundary. These tests run near the origin on seed 42.
+// a block boundary. The test visits a clearing northwest of spawn.
 function position(record, id) {
   const i = record.ids.indexOf(id);
   assert.ok(i >= 0, "Missing monster " + id);
@@ -60,9 +67,12 @@ async function roamingMireling(updates, witness) {
     const [x, , z] = position(first, id);
     return Math.hypot(x - home[0], z - home[2]) < 4.1;
   });
-  assert.ok(frog, "Expected a Mireling on the near bank");
-  assert.ok(first.ids.some((_, i) => Math.abs(Number(first.blocks[3*i])) > 32));
-  // Both players are still at spawn. Check horizontal travel before a
+  assert.ok(frog, "Expected a Mireling in the clearing");
+  assert.ok(first.ids.some(id => {
+    const [x, , z] = position(first, id);
+    return Math.hypot(x - start[0], z - start[2]) > 32;
+  }));
+  // Both players are stationary. Check horizontal travel before a
   // strike can provoke a chase. Turning and idle animations don't count.
   function moved(records) {
     if (records.length < 2) return false;
@@ -74,7 +84,7 @@ async function roamingMireling(updates, witness) {
   // it's close enough for a strike with room to move during the screenshot.
   for (let i = 0; i < 300; i++) {
     const [x, , z] = position(updates.at(-1), frog);
-    if (moved(updates) && moved(witness.updates) && Math.hypot(x - 0.5, 10.5 - z) < 3.4) return frog;
+    if (moved(updates) && moved(witness.updates) && Math.hypot(x - start[0], start[2] - z) < 3.4) return frog;
     await sleep(100);
   }
   assert.fail("Expected both players to see the Mireling roam into reach");
@@ -82,7 +92,7 @@ async function roamingMireling(updates, witness) {
 
 try {
   const player = await enter(touch);
-  const witness = online && await enter(false);
+  const witness = online && await enter(false, true);
   // The room starts moving the monsters on the first player pose. Load
   // both browsers before sending it so GPU startup can't steal the hunt.
   await Promise.all((online ? [player, witness] : [player]).map(async client => {
@@ -115,15 +125,11 @@ try {
     await contacts("touchEnd");
     assert.equal(await page.evaluate(() => visualViewport.scale), 1, "Pinch zoomed the game");
   }
-  // Solo time is paused next to the home. In a room the monster can keep
-  // moving while we capture a screenshot.
+  // Solo time is paused next to the home. In a room track the moving target.
   let dx = 0, dy = 0;
-  async function aim() {
-    const [x, y, z] = online ? position(updates.at(-1), frog) : home;
-    // The first player looks down 0.18 radians from eye (0.5, 7.62, 10.5).
+  async function turn(yaw, down) {
+    // The player begins facing north, looking down 0.18 radians.
     // A drag on the canvas turns by 0.003 radians per pixel.
-    const yaw = Math.atan2(x - 0.5, 10.5 - z);
-    const down = Math.atan2(7.62 - y - 0.5, Math.hypot(x - 0.5, 10.5 - z));
     const nextX = Math.round(yaw / 0.003), nextY = Math.round((down - 0.18) / 0.003);
     if (Math.hypot(nextX - dx, nextY - dy) < (tablet ? 10 : 3)) return;
     if (tablet) {
@@ -137,6 +143,11 @@ try {
     dx = nextX;
     dy = nextY;
   }
+  async function aim() {
+    const [x, y, z] = online ? position(updates.at(-1), frog) : home;
+    const east = x - start[0], north = start[2] - z;
+    await turn(Math.atan2(east, north), Math.atan2(start[1] + 1.62 - y - 0.5, Math.hypot(east, north)));
+  }
   for (let i = 0; i < 10; i++) {
     await aim();
     await tick();
@@ -145,8 +156,8 @@ try {
   assert.equal(await page.textContent("#enemy strong"), "Mireling");
   assert.equal(await page.textContent("#enemy span"), "3 / 3");
   assert.equal(await page.locator("#crosshair.hostile").count(), 1);
-  await shot("aim");
-  if (online) await aim();
+  // Capturing a screenshot can outlast the initial immunity in a live room.
+  if (!online) await shot("aim");
   if (tablet) {
     if (!online) {
       // Neither a tap away from the crosshair nor a swipe starting on it
@@ -237,14 +248,14 @@ try {
     });
     assert.deepEqual(sizes, [0, 12]);
   }
-  // Wait on the Riftwing's route to the west. It may have flown to the
-  // far edge of its patrol by the time the Mireling goes down.
-  await page.keyboard.press("r");
-  for (const [key, steps] of [["a", 7], ["w", 6]]) {
-    await page.keyboard.down(key);
-    for (let i = 0; i < steps; i++) await tick();
-    await page.keyboard.up(key);
-  }
+  // Continue north to the Cinderhorn's patrol. The player keeps the kill
+  // after dying here and returns to the protected crossing, not this visit.
+  if (online) await turn(0, 0.18);
+  await page.keyboard.down("Shift");
+  await page.keyboard.down("w");
+  for (let i = 0; i < 26; i++) await tick();
+  await page.keyboard.up("w");
+  await page.keyboard.up("Shift");
   let damaged = false;
   for (let i = 0; i < 180; i++) {
     if (online) await sleep(220);
