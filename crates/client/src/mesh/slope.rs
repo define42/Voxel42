@@ -1,100 +1,190 @@
-//! Partial faces use the existing shared quad index buffer. Repeating the
-//! last vertex of a triangle makes the second indexed triangle degenerate.
-use super::{Vertex, face_light};
+//! Mesh the actual exposed intervals of a cell's four sides. Both the cap
+//! and the collision code use the same corner heights from the world crate.
+use super::{UV_SCALE, Vertex, face_light};
 use glam::{IVec3, Vec3};
 use voxel42_world::{Block, Shape};
 
-/// Heights along the left and right ends of a vertical face seen from outside.
-fn edge(block: Block, normal: IVec3) -> [u8; 2] {
-    let [nw, ne, se, sw] = block.heights();
-    match normal {
-        IVec3::NEG_Z => [ne, nw],
-        IVec3::X => [se, ne],
-        IVec3::Z => [sw, se],
-        IVec3::NEG_X => [nw, sw],
-        _ => unreachable!(),
-    }
+/// Endpoints as seen from outside a vertical face, ordered left to right.
+fn edge(block: Block, normal: IVec3) -> [[f32; 2]; 2] {
+    block
+        .bounds_at_corners()
+        .map(|[nw, ne, se, sw]| match normal {
+            IVec3::NEG_Z => [ne, nw],
+            IVec3::X => [se, ne],
+            IVec3::Z => [sw, se],
+            IVec3::NEG_X => [nw, sw],
+            _ => unreachable!(),
+        })
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Span {
+    x: f32,
+    bottom: f32,
+    top: f32,
+    // Align the turf fringe to the original surface, even when clipped.
+    turf: f32,
 }
 
 pub(super) enum Side {
     Hidden,
     Full,
-    // At one end the whole block height is visible. The opposite point
-    // can be at height 0, 1/2 (crossing ramps), or 1, in half-block units.
-    Triangle { left: bool, tip: u8 },
+    Clipped(Span, Span, Option<Span>),
 }
 
 impl Side {
     pub(super) fn between(block: Block, other: Block, normal: IVec3) -> Self {
-        let [a, b] = edge(block, normal);
-        let [d, c] = edge(other, -normal);
-        match (a > c, b > d) {
-            (false, false) => Self::Hidden,
-            (true, true) => Self::Full,
-            (true, false) => Self::Triangle {
-                left: true,
-                tip: b + d,
-            },
-            (false, true) => Self::Triangle {
-                left: false,
-                tip: a + c,
-            },
+        let [bottom, top] = edge(block, normal);
+        let [other_bottom, other_top] = edge(other, -normal);
+        // An upright neighbor obscures the lower interval and an inverted
+        // neighbor obscures the upper one. Its left is our right.
+        let mut limit = if other.inverted() {
+            other_bottom
+        } else {
+            other_top
+        };
+        limit.reverse();
+        let span = |x: f32| {
+            let at = |[a, b]: [f32; 2]| a + x * (b - a);
+            let low = at(bottom);
+            let high = at(top);
+            let cut = at(limit);
+            let (lo, hi) = if other.inverted() {
+                (low, high.min(cut))
+            } else {
+                (low.max(cut), high)
+            };
+            Span {
+                x,
+                bottom: lo,
+                top: hi,
+                turf: if block.inverted() { low } else { high },
+            }
+        };
+        let left = span(0.);
+        let right = span(1.);
+        // Only one of the block's two bounds can slope. If it crosses the
+        // neighbor, split there. Opposite mounts can leave both halves visible.
+        let surface = if block.inverted() { bottom } else { top };
+        let [a, b] = [surface[0] - limit[0], surface[1] - limit[1]];
+        let mid = if a * b < 0. {
+            let mut s = span(a / (a - b));
+            if block.inverted() == other.inverted() {
+                // Both limits meet at the same point, including at thirds
+                // where separate floating point expressions can differ.
+                s.top = s.turf;
+                s.bottom = s.turf;
+            }
+            Some(s)
+        } else {
+            None
+        };
+        if left.bottom >= left.top
+            && right.bottom >= right.top
+            && mid.is_none_or(|m| m.bottom >= m.top)
+        {
+            Self::Hidden
+        } else if left.bottom == 0. && right.bottom == 0. && left.top == 1. && right.top == 1. {
+            Self::Full
+        } else {
+            Self::Clipped(left, right, mid)
         }
     }
 
-    pub(super) fn clip(self, quad: &mut [Vertex; 4], grass: bool) {
-        let Self::Triangle { left, tip } = self else {
+    pub(super) fn emit(self, vertices: &mut Vec<Vertex>, quad: [Vertex; 4], grass: bool) {
+        let Self::Clipped(left, right, mid) = self else {
+            if matches!(self, Self::Full) {
+                vertices.extend(quad);
+            }
             return;
         };
-        let [a, b, c, d] = *quad;
-        let mut point = match (left, tip) {
-            (true, 0) => b,
-            (false, 0) => a,
-            (true, 2) => c,
-            (false, 2) => d,
-            _ => {
-                let mut mid = a;
-                for i in 0..3 {
-                    mid.position[i] = (a.position[i] + c.position[i]) * 0.5;
-                    mid.light[i] = a.light[i].midpoint(c.light[i]);
-                }
-                mid.material[..2].copy_from_slice(&[1, 1]);
-                mid.light[3] &= c.light[3];
-                mid
+        let [a, b, c, d] = quad;
+        let origin = Vec3::from_array(a.position);
+        let u = Vec3::from_array(b.position) - origin;
+        let vertex = |s: Span, y: f32| {
+            let mut v = a;
+            let position = origin + u * s.x + Vec3::Y * y;
+            v.position = position.to_array();
+            // The UV mapping may be turned or flipped by the block rotation.
+            for i in 0..2 {
+                let base = f32::from(a.material[i]);
+                let du = f32::from(b.material[i]) - base;
+                let dv = f32::from(d.material[i]) - base;
+                v.material[i] = (base + du * s.x + dv * y).round() as i8;
+            }
+            if grass {
+                v.material[1] = ((s.turf - y).abs() * f32::from(UV_SCALE)).round() as i8;
+            }
+            for i in 0..3 {
+                let lerp = |v: Vertex, w: Vertex| {
+                    f32::from(v.light[i]) * (1. - s.x) + f32::from(w.light[i]) * s.x
+                };
+                v.light[i] = (lerp(a, b) * (1. - y) + lerp(d, c) * y).round() as u8;
+            }
+            // Owner bits are the corners shared by both horizontal endpoints,
+            // plus the axis at its high end for an original left/right vertex.
+            let (owner, vertical) = if s.x == 0. {
+                (a.light[3], 4)
+            } else if s.x == 1. {
+                (b.light[3], 12)
+            } else {
+                (a.light[3] & b.light[3], 0)
+            };
+            let edges = vertical | u8::from(y == s.bottom) | (u8::from(y == s.top) << 1);
+            v.light[3] = owner | (u8::from(y == 1.) << 1) | (edges << 4);
+            v
+        };
+        let mut emit = |l: Span, r: Span| {
+            if l.top > l.bottom || r.top > r.bottom {
+                vertices.extend([
+                    vertex(l, l.bottom),
+                    vertex(r, r.bottom),
+                    vertex(r, r.top),
+                    vertex(l, l.top),
+                ]);
             }
         };
-        // The turf fringe follows the slope instead of a horizontal band.
-        if grass {
-            point.material[1] = 0;
-        }
-        *quad = if left {
-            [a, point, d, d]
+        if let Some(m) = mid {
+            emit(left, m);
+            emit(m, right);
         } else {
-            [point, b, c, c]
-        };
-        for (i, vertex) in quad.iter_mut().enumerate() {
-            // Barycentric corner IDs let the shader outline the diagonal edge.
-            vertex.light[3] |= ((i + 1).min(3) as u8) << 4;
+            emit(left, right);
         }
     }
 }
 
-/// Tilt the top quad. Folding along the diagonal with unequal heights
-/// produces the two intersecting planes of an inside or outside corner.
-pub(super) fn top(vertices: &mut Vec<Vertex>, block: Block, mut quad: [Vertex; 4], sunlit: bool) {
-    // The top face starts at SW and runs toward SE, NE, NW.
-    let [nw, ne, se, sw] = block.heights();
-    for (v, h) in quad.iter_mut().zip([sw, se, ne, nw]) {
-        v.position[1] -= f32::from(1 - h);
-        if h == 0 {
-            v.light[3] &= !2;
-        }
+/// Fold corner pieces along the diagonal with unequal heights. A repeated
+/// vertex makes the second indexed triangle of each folded half degenerate.
+pub(super) fn cap(vertices: &mut Vec<Vertex>, block: Block, mut quad: [Vertex; 4], lit: bool) {
+    let [bottom, top] = block.bounds_at_corners();
+    // Top windings start SW, SE, NE, NW. Downward normals reverse X.
+    let heights = if block.inverted() {
+        let [nw, ne, se, sw] = bottom;
+        [se, sw, nw, ne]
+    } else {
+        let [nw, ne, se, sw] = top;
+        [sw, se, ne, nw]
+    };
+    let cell_y = quad[0].position[1] - if block.inverted() { 0. } else { 1. };
+    for (v, h) in quad.iter_mut().zip(heights) {
+        v.position[1] = cell_y + h;
+        // A bent underside is visible from the side as well as below.
+        v.light[3] = (v.light[3] & !10) | (u8::from(h == 1.) << 1);
     }
     let mut emit = |mut face: [Vertex; 4]| {
-        if sunlit {
+        if lit {
             let [a, b, c, _] = face.map(|v| Vec3::from_array(v.position));
-            let outward = (b - a).cross(c - a).as_ivec3().with_y(0);
-            let tint = (Vec3::ONE + face_light(outward) / face_light(IVec3::Y)) * 0.5;
+            let outward = (b - a).cross(c - a).with_y(0.);
+            let direction = (outward * 2.).as_ivec3().signum();
+            let base = if block.inverted() {
+                IVec3::NEG_Y
+            } else {
+                IVec3::Y
+            };
+            let tint = Vec3::ONE.lerp(
+                face_light(direction) / face_light(base),
+                outward.length() * 0.5,
+            );
             for v in &mut face {
                 for (channel, factor) in v.light.iter_mut().zip(tint.to_array()) {
                     *channel = (f32::from(*channel) * factor).round() as u8;
@@ -103,10 +193,10 @@ pub(super) fn top(vertices: &mut Vec<Vertex>, block: Block, mut quad: [Vertex; 4
         }
         vertices.extend(face);
     };
-    if block.shape() == Shape::Ramp {
+    if block.shape().profile() == Shape::Ramp {
         emit(quad);
     } else {
-        if sw == ne {
+        if heights[0] == heights[2] {
             quad.rotate_left(1);
         }
         let [a, b, c, d] = quad;
@@ -123,12 +213,12 @@ mod tests {
     use voxel42_world::{SIDE, World, chunk_of};
 
     fn slopes() -> impl Iterator<Item = Block> {
-        [Shape::Ramp, Shape::Inner, Shape::Outer]
-            .into_iter()
-            .flat_map(|shape| {
-                let id = Block::GRASS.with_shape(shape).unwrap().id();
-                [0, 4, 8, 12].map(move |rotation| Block::new(id, 31, rotation).unwrap())
-            })
+        Shape::ALL.into_iter().skip(1).flat_map(|shape| {
+            let id = Block::GRASS.with_shape(shape).unwrap().id();
+            (0..16)
+                .step_by(2)
+                .filter_map(move |orientation| Block::new(id, 31, orientation))
+        })
     }
 
     fn triangles(vertices: &[Vertex], cell: I64Vec3) -> impl Iterator<Item = [Vec3; 3]> {
@@ -140,6 +230,7 @@ mod tests {
                 let p = Vec3::from_array(v.position);
                 let high = [1, 2, 4].map(|mask| f32::from(v.light[3] & mask != 0));
                 assert_eq!(p.floor() - Vec3::from_array(high), local);
+                assert!(v.material[..2].iter().all(|n| (0..=UV_SCALE).contains(n)));
                 p - local
             });
             [[a, b, c], [a, c, d]]
@@ -168,17 +259,25 @@ mod tests {
                 }
                 let center = (a + b + c) / 3.;
                 let height = block.surface_height(center.x, center.z);
-                if normal.y > 0. {
+                let bottom = block.bottom_height(center.x, center.z);
+                let grade = if block.shape().is_shallow() { 0.5 } else { 1. };
+                let slope = if normal.y > 0. {
                     assert!((center.y - height).abs() < 1e-5);
-                    assert_eq!(normal.y, 1.);
-                    assert_eq!(normal.length_squared(), 2.);
                     top += 1;
+                    !block.inverted()
                 } else if normal.y < 0. {
-                    assert_eq!(center.y, 0.);
+                    assert!((center.y - bottom).abs() < 1e-5);
                     base += 1;
+                    block.inverted()
                 } else {
-                    assert!(center.y < height);
-                }
+                    assert!(center.y < height && center.y > bottom);
+                    continue;
+                };
+                assert_eq!(normal.y.abs(), 1.);
+                assert_eq!(
+                    normal.length_squared(),
+                    if slope { 1. + grade * grade } else { 1. }
+                );
             }
             assert_eq!((top, base), (2, 2));
         }
@@ -207,22 +306,95 @@ mod tests {
                                 area += projected * 0.5;
                             }
                         }
-                        // Opposing edges can only cross at the midpoint. The
-                        // midpoint rule on each half integrates exactly.
-                        let expected: f32 = [-0.25, 0.25]
-                            .into_iter()
-                            .map(|t| {
+                        // All intersections occur at halves or thirds. Integrate
+                        // the exposed height exactly on sixths, independently
+                        // of the mesh's choice of splitting positions.
+                        let expected: f32 = (0..6)
+                            .map(|i| {
+                                let t = (i as f32 + 0.5) / 6. - 0.5;
                                 let s = face + Vec3::Y.cross(normal) * t;
-                                let other = s - normal;
-                                let difference = here.surface_height(s.x, s.z)
-                                    - there.surface_height(other.x, other.z);
-                                difference.max(0.) * 0.5
+                                let o = s - normal;
+                                let lo = here.bottom_height(s.x, s.z);
+                                let hi = here.surface_height(s.x, s.z);
+                                let bottom = lo.max(there.bottom_height(o.x, o.z));
+                                let top = hi.min(there.surface_height(o.x, o.z));
+                                (hi - lo - (top - bottom).max(0.)) / 6.
                             })
                             .sum();
-                        assert_eq!(area, expected, "{here:?} against {there:?} at {n}");
+                        assert!(
+                            (area - expected).abs() < 2e-6,
+                            "{here:?} against {there:?} at {n} has area {area}, expected {expected}"
+                        );
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn only_a_pair_of_flat_caps_can_seal_a_vertical_seam() {
+        let p = i64vec3(3, SIDE - 1, 3);
+        let q = p + I64Vec3::Y;
+        let mut world = World::default();
+        let piece = |shape, rotation| {
+            let id = Block::STONE.with_shape(shape).unwrap().id();
+            Block::new(id, 0, rotation).unwrap()
+        };
+        for lower in [
+            Block::STONE,
+            piece(Shape::LowRamp, 0),
+            piece(Shape::LowInner, 2),
+        ] {
+            for upper in [
+                Block::STONE,
+                piece(Shape::HighRamp, 0),
+                piece(Shape::HighInner, 2),
+            ] {
+                world.set(p, lower);
+                world.set(q, upper);
+                let flat_top = lower.shape() == Shape::Cube || lower.inverted();
+                let flat_base = upper.shape() == Shape::Cube || !upper.inverted();
+                for (cell, normal, flat) in [(p, 1., flat_top), (q, -1., flat_base)] {
+                    let vertices = build(&world, chunk_of(cell));
+                    let mut area = 0.;
+                    for [a, b, c] in triangles(&vertices, cell) {
+                        let ny = (b - a).cross(c - a).y;
+                        if ny * normal > 0. {
+                            area += ny.abs() * 0.5;
+                            let horizontal = a.y == b.y && b.y == c.y;
+                            assert_eq!(horizontal, flat);
+                        }
+                    }
+                    assert_eq!(area, if flat_top && flat_base { 0. } else { 1. });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_crossing_can_expose_two_quads_without_highlighting_an_interior_edge() {
+        let mut world = World::default();
+        let p = i64vec3(SIDE - 1, 2, 3);
+        let upright = Block::STONE.with_shape(Shape::Ramp).unwrap();
+        let id = Block::AMBER.with_shape(Shape::LowRamp).unwrap().id();
+        let hanging = Block::new(id, 0, 2).unwrap();
+        world.set(p, upright);
+        world.set(p + I64Vec3::X, hanging);
+        let vertices = build(&world, chunk_of(p));
+        let side: Vec<_> = vertices
+            .iter()
+            .filter(|v| v.position[0] == SIDE as f32 && v.material[2] == 1 && v.light[3] >> 4 != 0)
+            .collect();
+        let split: Vec<_> = side
+            .into_iter()
+            .filter(|v| v.position[2].fract() != 0.)
+            .collect();
+        assert_eq!(split.len(), 4);
+        for v in split {
+            assert!((v.position[2] - 10. / 3.).abs() < 1e-5);
+            // No left or right outline at the shared cut.
+            assert_eq!(v.light[3] >> 6, 0);
+            assert_eq!(v.material[0], 8);
         }
     }
 

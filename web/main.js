@@ -223,6 +223,7 @@ async function boot() {
     if (/^Digit[1-6]$/.test(key)) bar.select(+key.slice(-1) - 1);
     if (key === "KeyQ" || key === "KeyE") edit(key === "KeyE");
     if (key === "KeyB") bar.changeShape();
+    if (key === "KeyV") bar.changeRise();
     if (key === "KeyG") bar.face();
     if (key === "KeyT") bar.roll();
     if (key === "KeyR") respawn();

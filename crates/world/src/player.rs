@@ -56,20 +56,25 @@ fn footprint(feet: Vec3) -> impl Iterator<Item = I64Vec3> {
     (lo.x..=hi.x).flat_map(move |x| (lo.z..=hi.z).map(move |z| I64Vec3::new(x, 0, z)))
 }
 
-/// Highest solid point under the body in this cell. A ramp and both kinds
-/// of corner are monotone in X and Z, so the maximum lies at a corner of
-/// the clipped footprint. The feet here are relative to the cell.
-fn support(block: Block, feet: Vec3) -> f32 {
+/// Solid vertical interval over the part of this nonempty cell covered by
+/// the player. Thickness is monotone in X and Z even on folded corners, so
+/// its maximum lies at one corner of the clipped footprint.
+fn interval(block: Block, feet: Vec3) -> [f32; 2] {
     if block.shape() == Shape::Cube {
-        return 1.;
+        return [0., 1.];
     }
     let lo = (feet + MIN).clamp(Vec3::ZERO, Vec3::ONE);
     let hi = (feet + MAX).clamp(Vec3::ZERO, Vec3::ONE);
-    block
-        .surface_height(lo.x, lo.z)
-        .max(block.surface_height(hi.x, lo.z))
-        .max(block.surface_height(lo.x, hi.z))
-        .max(block.surface_height(hi.x, hi.z))
+    let thickness = block
+        .thickness(lo.x, lo.z)
+        .max(block.thickness(hi.x, lo.z))
+        .max(block.thickness(lo.x, hi.z))
+        .max(block.thickness(hi.x, hi.z));
+    if block.inverted() {
+        [1. - thickness, 1.]
+    } else {
+        [0., thickness]
+    }
 }
 
 pub struct Player {
@@ -102,7 +107,8 @@ impl Player {
             return false;
         }
         let feet = self.feet.relative_to(cell);
-        feet.y < support(block, feet) - EPS
+        let [bottom, top] = interval(block, feet);
+        feet.y < top - EPS && feet.y + MAX.y > bottom + EPS
     }
 
     /// Advance by `dt` seconds with a world-space movement input of length 0..1.
@@ -185,18 +191,24 @@ impl Player {
                     continue;
                 }
                 let base = cell.as_vec3();
-                if base.y >= start.y + MAX.y - EPS {
-                    ceiling = ceiling.min(base.y);
+                let [bottom, top] = interval(block, end - base);
+                let head = start.y + MAX.y - EPS;
+                // Compare against the final head height after following the
+                // floor. The ceiling and floor can descend together.
+                if base.y + bottom >= head
+                    || (block.inverted() && base.y + interval(block, start - base)[0] >= head)
+                {
+                    ceiling = ceiling.min(base.y + bottom);
                     continue;
                 }
-                let top = base.y + support(block, end - base);
+                let top = base.y + top;
                 // Reject a vertical step, including the high side of a ramp.
                 // Projecting the old footprint onto the candidate cell tests
                 // the height at the point where the body entered that cell.
                 if top > start.y + EPS
                     && (self.vertical_speed > 0.
                         || top > start.y + rise + EPS
-                        || base.y + support(block, start - base) > start.y + EPS)
+                        || base.y + interval(block, start - base)[1] > start.y + EPS)
                 {
                     return false;
                 }
@@ -217,29 +229,31 @@ impl Player {
         let start = self.feet.offset;
         let mut end = start + Vec3::Y * delta;
         let mut contact = false;
-        if delta > 0. {
-            // Every shape has a flat bottom covering the whole cell.
-            let y = (end.y + MAX.y).floor() as i64;
-            if footprint(start).any(|p| world.solid(self.feet.block + p.with_y(y))) {
-                end.y = y as f32 - MAX.y;
-                contact = true;
-            }
-        } else {
-            // A thin part of a wedge may be crossed entirely before the
-            // feet reach the next cell. Sweep both layers and land on the
-            // highest point under any part of the footprint.
-            let lo = end.y.floor() as i64;
-            let hi = start.y.floor() as i64;
-            for column in footprint(start) {
-                for y in lo..=hi {
-                    let cell = column.with_y(y);
-                    let block = world.get(self.feet.block + cell);
-                    if !block.is_air() {
-                        let top = y as f32 + support(block, start - cell.as_vec3());
-                        if top >= end.y && top <= start.y + EPS {
-                            end.y = top;
-                            contact = true;
-                        }
+        // Sweep every layer crossed by the leading face. A thin wedge may
+        // be crossed entirely before the head or feet reach the next cell.
+        let rising = delta > 0.;
+        let edge = if rising { MAX.y } else { 0. };
+        let lo = (start.y.min(end.y) + edge).floor() as i64;
+        let hi = (start.y.max(end.y) + edge).floor() as i64;
+        for column in footprint(start) {
+            for y in lo..=hi {
+                let cell = column.with_y(y);
+                let block = world.get(self.feet.block + cell);
+                if block.is_air() {
+                    continue;
+                }
+                let [bottom, top] = interval(block, start - cell.as_vec3());
+                if rising {
+                    let limit = y as f32 + bottom - edge;
+                    if limit <= end.y && limit >= start.y - EPS {
+                        end.y = limit;
+                        contact = true;
+                    }
+                } else {
+                    let limit = y as f32 + top;
+                    if limit >= end.y && limit <= start.y + EPS {
+                        end.y = limit;
+                        contact = true;
                     }
                 }
             }
@@ -252,8 +266,8 @@ impl Player {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub block: I64Vec3,
-    /// Adjacent placement direction. Sloping tops use +Y and rays starting
-    /// inside a solid use zero.
+    /// Adjacent placement direction. Sloping tops use +Y, sloping undersides
+    /// use -Y and rays starting inside a solid use zero.
     pub normal: I64Vec3,
 }
 
@@ -261,14 +275,22 @@ pub struct Hit {
 /// varies linearly on each triangle. An outer corner can peak between two
 /// clear endpoints, so also check its diagonal ridge.
 fn hit_face(block: Block, entry: I64Vec3, a: Vec3, b: Vec3) -> Option<I64Vec3> {
-    let inside = |p: Vec3| p.y <= block.surface_height(p.x.clamp(0., 1.), p.z.clamp(0., 1.));
+    let inside = |p: Vec3| {
+        let depth = if block.inverted() { 1. - p.y } else { p.y };
+        depth <= block.thickness(p.x.clamp(0., 1.), p.z.clamp(0., 1.))
+    };
     if block.shape() == Shape::Cube || inside(a) {
         return Some(entry);
     }
+    let face = if block.inverted() {
+        I64Vec3::NEG_Y
+    } else {
+        I64Vec3::Y
+    };
     if inside(b) {
-        return Some(I64Vec3::Y);
+        return Some(face);
     }
-    if block.shape() == Shape::Outer {
+    if block.shape().profile() == Shape::Outer {
         let h = block.heights();
         let side = |p: Vec3| {
             if h[0] != h[2] {
@@ -279,7 +301,7 @@ fn hit_face(block: Block, entry: I64Vec3, a: Vec3, b: Vec3) -> Option<I64Vec3> {
         };
         let (u, v) = (side(a), side(b));
         if u * v < 0. && inside(a.lerp(b, u / (u - v))) {
-            return Some(I64Vec3::Y);
+            return Some(face);
         }
     }
     None
@@ -338,28 +360,31 @@ mod tests {
 
     #[test]
     fn ascends_and_descends_two_ramps_across_remote_seams_in_every_direction() {
+        check_pair(Shape::Ramp, Shape::Ramp, 1.);
+        check_pair(Shape::LowRamp, Shape::HighRamp, 0.5);
+    }
+
+    fn check_pair(first: Shape, second: Shape, grade: f32) {
         for (facing, uphill) in [I64Vec3::NEG_Z, I64Vec3::X, I64Vec3::Z, I64Vec3::NEG_X]
             .into_iter()
             .enumerate()
         {
             let origin = I64Vec3::new(1 << 60, -16, -(1 << 60)) - uphill;
-            let ramp = Block::new(Block::GRASS.id(), 0, 4 * facing as u8)
-                .unwrap()
-                .with_shape(Shape::Ramp)
-                .unwrap();
+            let grass = Block::new(Block::GRASS.id(), 0, 4 * facing as u8).unwrap();
             let mut world = World::default();
             world.set(origin - uphill - I64Vec3::Y, Block::STONE);
-            world.set(origin, ramp);
-            world.set(origin + uphill, Block::STONE);
-            world.set(origin + uphill + I64Vec3::Y, ramp);
-            world.set(origin + 2 * uphill + I64Vec3::Y, Block::STONE);
+            world.set(origin, grass.with_shape(first).unwrap());
+            let next = origin + uphill + I64Vec3::Y * i64::from(!first.is_shallow());
+            world.set(next - I64Vec3::Y, Block::STONE);
+            world.set(next, grass.with_shape(second).unwrap());
+            world.set(next + uphill, Block::STONE);
             let start = vec3(0.5, 0., 0.5) - uphill.as_vec3();
             let mut player = Player::new(Position::new(origin, start));
             for sign in [1., -1.] {
                 for i in 1..=24 {
                     player.step(&world, sign * uphill.as_vec3(), false, true, 1. / 60.);
                     let travel = if sign > 0. { i } else { 24 - i } as f32 * 0.125;
-                    let height = (travel - 0.2).clamp(0., 2.);
+                    let height = (travel - 0.2).clamp(0., 2.) * grade;
                     let expected = start + travel * uphill.as_vec3() + height * Vec3::Y;
                     let feet = player.feet.relative_to(origin);
                     assert!(feet.abs_diff_eq(expected, 1e-5), "{feet:?} vs {expected:?}");
@@ -371,7 +396,10 @@ mod tests {
 
     #[test]
     fn traverses_both_corner_creases_and_can_jump_on_them() {
-        for shape in [Shape::Inner, Shape::Outer] {
+        for shape in Shape::ALL {
+            if !matches!(shape.profile(), Shape::Inner | Shape::Outer) {
+                continue;
+            }
             let mut world = World::default();
             let corner = Block::GRASS.with_shape(shape).unwrap();
             world.set(I64Vec3::ZERO, corner);
@@ -399,6 +427,66 @@ mod tests {
                     .abs_diff_eq(ground, EPS)
             );
         }
+    }
+
+    #[test]
+    fn inverted_pieces_have_sloping_ceilings_and_flat_tops() {
+        let cell = I64Vec3::new(1 << 60, 2, -(1 << 60));
+        for shape in Shape::ALL.into_iter().filter(|s| s.is_shallow()) {
+            for orientation in [2, 6, 10, 14] {
+                let piece = Block::new(Block::AMBER.id(), 0, orientation)
+                    .unwrap()
+                    .with_shape(shape)
+                    .unwrap();
+                let mut world = World::default();
+                world.set(cell, piece);
+                let under = vec3(0.5, -2., 0.5);
+                let mut player = Player::new(Position::new(cell, under));
+                let bottom = piece
+                    .bottom_height(0.2, 0.2)
+                    .min(piece.bottom_height(0.8, 0.2))
+                    .min(piece.bottom_height(0.2, 0.8))
+                    .min(piece.bottom_height(0.8, 0.8));
+                assert!(player.move_vertical(&world, 1.));
+                let head = player.feet.relative_to(cell).y + MAX.y;
+                assert!((head - bottom).abs() < EPS);
+                assert!(!player.overlaps_block(cell, piece));
+                assert!(player.overlaps_block(cell, Block::STONE));
+                player.feet = Position::new(cell, under.with_y(bottom - MAX.y + 0.01));
+                assert!(player.overlaps_block(cell, piece));
+
+                player.feet = Position::new(cell, under.with_y(1.2));
+                assert!(player.move_vertical(&world, -0.5));
+                assert_eq!(player.feet.relative_to(cell).y, 1.);
+            }
+        }
+    }
+
+    #[test]
+    fn walks_under_shallow_overhang_until_the_leading_edge_touches() {
+        let mut world = World::default();
+        let piece = Block::from_shallow(Block::AMBER, [1, 1, 0, 0], true).unwrap();
+        world.set(I64Vec3::Y, piece);
+        for z in 0..=2 {
+            world.set(I64Vec3::new(0, -1, z), Block::STONE);
+        }
+        let mut player = Player::new(vec3(0.5, 0., 1.5));
+        player.step(&world, Vec3::NEG_Z, false, false, 0.5);
+        // Front at Z=0.6, where the underside reaches head height (Y=1.8).
+        assert!(player.feet.offset.abs_diff_eq(vec3(0.5, 0., 0.9), EPS));
+        assert!(player.grounded && !player.overlaps_block(I64Vec3::Y, piece));
+        player.step(&world, Vec3::Z, false, false, 0.25);
+        assert!(player.feet.relative_to(I64Vec3::ZERO).z > 2.);
+    }
+
+    #[test]
+    fn head_cannot_skip_a_thin_inverted_tip_when_crossing_a_grid_plane() {
+        let mut world = World::default();
+        let piece = Block::from_shallow(Block::AMBER, [1, 1, 0, 0], true).unwrap();
+        world.set(I64Vec3::Y, piece);
+        let mut player = Player::new(vec3(0.5, 0.14, 1.25));
+        assert!(player.move_vertical(&world, 0.13));
+        assert!((player.feet.offset.y + MAX.y - 1.975).abs() < EPS);
     }
 
     #[test]
@@ -472,6 +560,44 @@ mod tests {
             assert!(shot(0.6).is_none());
             assert_eq!(shot(0.4).unwrap().normal, I64Vec3::Y);
         }
+    }
+
+    #[test]
+    fn rays_measure_actual_clearance_above_and_below_half_rise_pieces() {
+        for shape in Shape::ALL.into_iter().filter(|s| s.is_shallow()) {
+            for orientation in [0, 2, 4, 6, 8, 10, 12, 14] {
+                let mut world = World::default();
+                let piece = Block::new(Block::AMBER.id(), 0, orientation)
+                    .unwrap()
+                    .with_shape(shape)
+                    .unwrap();
+                world.set(I64Vec3::ZERO, piece);
+                let (y, direction) = if piece.inverted() {
+                    (-1., Vec3::Y)
+                } else {
+                    (2., Vec3::NEG_Y)
+                };
+                let eye = vec3(0.25, y, 0.5);
+                let distance = 2. - piece.thickness(eye.x, eye.z);
+                assert!(raycast(&world, eye, direction, distance - 0.01).is_none());
+                let hit = raycast(&world, eye, direction, distance).unwrap();
+                assert_eq!(hit.block, I64Vec3::ZERO);
+                assert_eq!(hit.normal, -direction.as_i64vec3());
+            }
+        }
+    }
+
+    #[test]
+    fn ray_can_pass_under_a_fold_or_hit_its_lowest_point() {
+        let mut world = World::default();
+        let piece = Block::from_shallow(Block::AMBER, [0, 1, 0, 0], true).unwrap();
+        world.set(I64Vec3::ZERO, piece);
+        world.set(I64Vec3::X + I64Vec3::Z, Block::STONE);
+        let shot = |y| raycast(&world, vec3(0.1, y, 0.1), vec3(1., 0., 1.), 2.).unwrap();
+        assert_eq!(shot(0.7).block, I64Vec3::X + I64Vec3::Z);
+        let hit = shot(0.8);
+        assert_eq!(hit.block, I64Vec3::ZERO);
+        assert_eq!(hit.normal, I64Vec3::NEG_Y);
     }
 
     #[test]

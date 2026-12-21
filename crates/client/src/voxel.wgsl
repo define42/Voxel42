@@ -23,7 +23,7 @@ struct VertexOut {
 @vertex
 fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) light: vec4f,
           @location(3) origin: vec3f) -> VertexOut {
-    let uv = vec2f(material.xy) * 0.5;
+    let uv = vec2f(material.xy) / 12.;
     let tile = vec2f(material.zw);
     var p = pos;
     var out: VertexOut;
@@ -38,12 +38,14 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
         let high = vec3f(vec3u(flags, flags >> 1u, flags >> 2u) & vec3u(1u));
         let center = origin + floor(pos) - high + 0.5;
         if all(center == camera.selected.xyz) {
-            let corner = flags >> 4u;
-            // Triangular sides use barycentric coordinates, so the highlight
-            // also follows the diagonal. Folded tops share one UV square.
+            // A clipped side can comprise two quads. Mark only its outer
+            // boundaries so the shared cut never appears in the outline.
+            let edges = flags >> 4u;
             out.edge = vec3f(uv, 0.5);
-            if corner != 0u {
-                out.edge = select(vec3f(0.), vec3f(1.), vec3u(corner) == vec3u(1,2,3));
+            if edges != 0u {
+                let horizontal = select(0.5, f32(edges >> 3u), (edges & 4u) != 0u);
+                let limits = vec2u(edges, edges >> 1u) & vec2u(1u);
+                out.edge = vec3f(horizontal, vec2f(limits));
             }
         }
     }

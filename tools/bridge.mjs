@@ -36,7 +36,7 @@ async function join(browser, url, side) {
   await tick();
   const welcome = events[0];
   assert.equal(welcome.type, "welcome");
-  assert.equal(welcome.protocol, 4);
+  assert.equal(welcome.protocol, 5);
   assert.equal(welcome.side, side);
   let dy = 0;
   return {
@@ -99,8 +99,8 @@ export async function testBridge(url, restart, extraArgs = []) {
       }
     }
     console.log("Both clients received all placements and the removal in order.");
-    // At spawn, use all three shapes in the same cell. The outer corner
-    // stays in place beside the footpath while the server restarts.
+    // Test ordinary slopes, then shallow leaves in the same cell.
+    // Leave an inverted upper corner in place during the restart.
     const near = new URL(url);
     near.searchParams.set("x", "2");
     near.searchParams.set("z", "10");
@@ -108,9 +108,13 @@ export async function testBridge(url, restart, extraArgs = []) {
     await builder.aim(2.8);
     await builder.page.keyboard.press("g");
     const pieces = [];
-    for (const id of [11,21,31]) {
-      await builder.page.keyboard.press("b");
-      for (const value of id === 31 ? [id | (4 << 21)] : [id | (4 << 21), 0]) {
+    for (const [keys, id] of [
+      ["b", 11], ["b", 21], ["b", 31],
+      ["b4v", 44], ["v", 74], ["bbt", 94],
+    ]) {
+      for (const key of keys) await builder.page.keyboard.press(key);
+      const placed = id | ((id === 94 ? 6 : 4) << 21);
+      for (const value of id === 94 ? [placed] : [placed, 0]) {
         await builder.page.keyboard.press(value ? "e" : "q");
         pieces.push(["2","6","8",value]);
         await until(() => builder.changes().length >= pieces.length &&
@@ -137,7 +141,7 @@ export async function testBridge(url, restart, extraArgs = []) {
       assert.ok(i ? z > 7 : z < 2, "player did not reach opposite bank");
       assert.deepEqual(client.errors, []);
     }
-    console.log("Restart restored the seed, bridge and rotated corner. Both players crossed.");
+    console.log("Restart restored the seed, bridge and inverted leaf corner. Both players crossed.");
 
     near.searchParams.set("x", "5");
     near.searchParams.set("z", "-1");

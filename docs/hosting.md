@@ -24,7 +24,7 @@ If the host restarts, select **Rejoin world** to load the latest snapshot. Playe
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
 | `VOXEL42_ADDR` | `127.0.0.1:8080` | Bind address and port. With Make, `PORT=9000` sets the port when the address is omitted. |
-| `VOXEL42_DB` | `voxel42-v3.sqlite3` | Path to a writable SQLite database. |
+| `VOXEL42_DB` | `voxel42-v4.sqlite3` | Path to a writable SQLite database. |
 | `VOXEL42_SEED` | `42` | Unsigned 32-bit seed for a new database. An existing database retains its seed. |
 | `VOXEL42_WEB` | `web` | Directory containing the built browser client. |
 | `VOXEL42_CERT`, `VOXEL42_KEY` | Unset | Supply both PEM paths for HTTPS and WSS. |
@@ -35,9 +35,9 @@ The server accepts up to 32 simultaneous connections. It keeps up to 64 terrain 
 
 ## Upgrading a shared world
 
-The [sloped terrain generator](../README.md#building-and-walking-on-slopes) starts a fresh world. SQLite format 3 stores each packed block in `edits.value`. The native server defaults to `voxel42-v3.sqlite3` and containers use `/data/world-v3.sqlite3`. Reusing a named volume leaves the previous file in place. If you set `VOXEL42_DB` yourself, point it at a new filename. The server refuses to open incompatible worlds and does not migrate them.
+The [new tree generator](../README.md#building-and-walking-on-slopes) starts a fresh world. SQLite format 4 stores each packed block in `edits.value`. The native server defaults to `voxel42-v4.sqlite3` and containers use `/data/world-v4.sqlite3`. Reusing a named volume leaves the previous file in place. If you set `VOXEL42_DB` yourself, point it at a new filename. The server refuses to open incompatible worlds and does not migrate them.
 
-Deploy the server and browser assets together and reload existing tabs. WebSocket protocol 4 sends each saved or broadcast edit as `[x, y, z, value]`. Coordinates are decimal strings to preserve every bit of a signed 64-bit integer. The packed block is a JSON number, with zero meaning removal. Single-player saves use the separate IndexedDB database `voxel42-blocks-v3`.
+Deploy the server and browser assets together and reload existing tabs. WebSocket protocol 5 sends each saved or broadcast edit as `[x, y, z, value]`. Coordinates are decimal strings to preserve every bit of a signed 64-bit integer. The packed block is a JSON number, with zero meaning removal. Single-player saves use the separate IndexedDB database `voxel42-blocks-v4`.
 
 ## Docker or Podman on Linux
 
@@ -51,7 +51,7 @@ docker run --rm --name voxel42 -p 127.0.0.1:8080:8080 \
 
 If you already have the Rust build tools on Linux, `make image` or `make image ENGINE=podman` builds the same runtime using your local toolchain. This path prepares a separate [offline build context](#isolated-deployment).
 
-The container runs as UID and GID 10001. Its SQLite file is `/data/world-v3.sqlite3`. Reuse the same named volume after a restart or image update. To host on a LAN, publish the intended network interface, mount the certificate directory read-only, and pass both paths inside the container.
+The container runs as UID and GID 10001. Its SQLite file is `/data/world-v4.sqlite3`. Reuse the same named volume after a restart or image update. To host on a LAN, publish the intended network interface, mount the certificate directory read-only, and pass both paths inside the container.
 
 ```sh
 podman run --rm --name voxel42 -p 8443:8080 \

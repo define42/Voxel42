@@ -19,13 +19,13 @@ use voxel42_world::{
 
 const MAX_COLUMNS: usize = 64;
 const REACH: f32 = 7.;
-const WORLD_VERSION: u32 = 3;
+const WORLD_VERSION: u32 = 4;
 const INCOMPATIBLE_WORLD: &str =
     "Incompatible Voxel42 world. Set VOXEL42_DB to a new file to start a fresh world.";
 pub const MAX_PLAYERS: usize = 32;
 
-// Protocol 4 supports sloped terrain and uses decimal strings for coordinates beyond the browser's safe
-// integer range. Packed u32 block values fit exactly in a JSON number.
+// Protocol 5 adds shallow and inverted slopes. Coordinates use decimal
+// strings for precision. Packed u32 block values fit exactly in a JSON number.
 fn parse_cell<'de, D: Deserializer<'de>>(input: D) -> Result<I64Vec3, D::Error> {
     let [x, y, z] = <[String; 3]>::deserialize(input)?;
     let parse = |s: String| s.parse::<i64>().map_err(serde::de::Error::custom);
@@ -204,7 +204,7 @@ impl Room {
         let feet = Position::from(self.world.safe_spawn(side));
         let yaw = if side { PI } else { 0. };
         let welcome = json!({
-            "type":"welcome", "protocol":4, "id":id, "seed":self.seed, "side":side,
+            "type":"welcome", "protocol":5, "id":id, "seed":self.seed, "side":side,
             "edits":snapshot(&self.db)?, "players":self.peers.values().map(Peer::message).collect::<Vec<_>>(),
         })
         .to_string()

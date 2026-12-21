@@ -97,8 +97,20 @@ try {
   await ramp();
   await page.keyboard.press("q");
   await page.waitForFunction(() => document.querySelector("#stats").textContent.includes("ID 1 · State"));
+  await page.keyboard.press("4");
+  await page.keyboard.press("v");
+  await page.click("#cycle-rise");
+  await page.click("#turn-slope");
+  await page.click("#flip-slope");
+  await page.keyboard.press("e");
+  const underside = () => page.waitForFunction(() =>
+    document.querySelector("#stats").textContent.includes("ID 74 · State 0 · Orientation 6\nRamp · 26.6° upper · flipped"));
+  await underside();
+  await page.reload();
+  await aim();
+  await underside();
   assert.deepEqual(errors, []);
-  console.log("Placed, saved, reloaded and mined an east-facing ramp.");
+  console.log("Saved and reloaded a ramp and an inverted shallow leaf block.");
 } finally {
   await browser.close();
 }

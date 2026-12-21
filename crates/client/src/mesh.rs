@@ -7,15 +7,21 @@ pub mod explorer;
 mod slope;
 pub mod view;
 
+// Side intersections can fall at half, quarter or third tile coordinates.
+const UV_SCALE: i8 = 12;
+// A folded cap, a flat base, and at most two quads on each side when
+// inverted pieces cross. Cubes need at most six faces and two plant quads.
+const MAX_QUADS: u32 = 2 + 1 + 4 * 2;
+
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct Vertex {
     position: [f32; 3],
-    // UV in half tiles and atlas column/row. Negative rows are sky (-1),
+    // UV in twelfths of a tile and atlas column/row. Negative rows are sky (-1),
     // plants (-2), and explorer fabric (-3).
     material: [i8; 4],
     // RGB lighting. Last byte holds XYZ high corner bits (0..2), downward
-    // face (bit 3), and clipped triangle vertex number (bits 4..5).
+    // face (bit 3), and clipped side edges (bits 4..7).
     light: [u8; 4],
 }
 
@@ -24,7 +30,12 @@ impl Vertex {
         let [r, g, b] = (light * 200.).round().to_array();
         Self {
             position: position.to_array(),
-            material: [material[0] * 2, material[1] * 2, material[2], material[3]],
+            material: [
+                material[0] * UV_SCALE,
+                material[1] * UV_SCALE,
+                material[2],
+                material[3],
+            ],
             // The shader rescales this to support values up to 1.275.
             light: [r as u8, g as u8, b as u8, 0],
         }
@@ -46,11 +57,9 @@ const NORMALS: [IVec3; 6] = [
     IVec3::NEG_Z,
 ];
 
-/// One index buffer for every batch. Each voxel contributes at most six
-/// faces plus two crossed plant quads. Corners need two quads for
-/// their top but do not have plants.
+/// One index buffer sized for the largest possible chunk batch.
 pub fn quad_indices() -> Vec<u32> {
-    (0..8 * (SIDE as u32).pow(3))
+    (0..MAX_QUADS * (SIDE as u32).pow(3))
         .flat_map(|i| [0, 1, 2, 0, 2, 3].map(|j| i * 4 + j))
         .collect()
 }
@@ -92,7 +101,9 @@ impl<'a> Neighbors<'a> {
             return u8::from(!block.is_air());
         }
         let p = (corner - cell).as_vec3();
-        block.surface_height(p.x, p.z) as u8
+        let bottom = block.bottom_height(p.x, p.z);
+        let top = block.surface_height(p.x, p.z);
+        u8::from(top > bottom && (bottom..=top).contains(&p.y))
     }
 }
 
@@ -123,8 +134,14 @@ pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
             let outer = local + normal;
             let neighbor = neighbors.get(outer);
             let top = normal.y == 1;
-            // A slope has a full base, but its top never seals the next cell.
-            if !(slope && top) && !neighbor.is_air() && (top || neighbor.shape() == Shape::Cube) {
+            // Only a flat cap against a flat base seals a vertical seam.
+            // Inversion moves the bent surface to the underside.
+            let bent = normal.y != 0 && slope && top != block.inverted();
+            if !neighbor.is_air()
+                && !bent
+                && (neighbor.shape() == Shape::Cube
+                    || (normal.y != 0 && top != neighbor.inverted()))
+            {
                 continue;
             }
             let side = if normal.y == 0 && (slope || !neighbor.is_air()) {
@@ -166,7 +183,7 @@ pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
                 _ => face_light(normal),
             } * tint;
 
-            let mut quad = CORNERS.map(|(i, j)| {
+            let quad = CORNERS.map(|(i, j)| {
                 let (du, dv) = (u * i, v * j);
                 let corner = du + dv;
                 let offset = (IVec3::ONE + normal + corner) / 2;
@@ -190,8 +207,8 @@ pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
                     | (u8::from(normal == IVec3::NEG_Y) << 3);
                 vertex
             });
-            if slope && top {
-                slope::top(
+            if bent {
+                slope::cap(
                     &mut vertices,
                     block,
                     quad,
@@ -199,9 +216,8 @@ pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
                 );
                 continue;
             }
-            side.clip(&mut quad, slope && material == Block::GRASS);
-            vertices.extend(quad);
-            if top && col == 0 && material == Block::GRASS && n % 5 < 3 {
+            side.emit(&mut vertices, quad, slope && material == Block::GRASS);
+            if !slope && top && col == 0 && material == Block::GRASS && n % 5 < 3 {
                 plants(&mut vertices, center, n, light);
             }
         }
@@ -374,7 +390,7 @@ mod tests {
         assert_eq!(size_of::<Vertex>(), 20);
         let indices = quad_indices();
         assert_eq!(indices[..12], [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
-        assert_eq!(indices.len(), 8 * SIDE.pow(3) as usize * 6);
+        assert_eq!(indices.len(), MAX_QUADS as usize * SIDE.pow(3) as usize * 6);
     }
 
     #[test]

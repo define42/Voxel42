@@ -1,5 +1,5 @@
 //! A small, authored group of islands for testing the first playable client.
-use super::{Block, World, noise};
+use super::{Block, World, noise, terrain::crown};
 use glam::{I64Vec3, i64vec3};
 
 impl World {
@@ -153,39 +153,21 @@ impl World {
         for h in 0..height {
             self.set(root + I64Vec3::Y * h, Block::WOOD);
         }
-        let crown = root + I64Vec3::Y * height;
-        let radius = if height >= 5 { 3 } else { 2 };
-        for (dx, dy, dz, r) in [
-            (-2, -1, 0, radius - 1),
-            (2, 0, 1, radius - 1),
-            (0, 0, -2, radius - 1),
-            (0, 2, 0, radius),
-        ] {
-            let center = crown + i64vec3(dx, dy, dz);
+        let top = root + I64Vec3::Y * height;
+        for (dx, dy, dz) in [(-2, -1, 0), (2, 0, 1), (0, 0, -2), (0, 2, 0)] {
             for t in 0..=2 {
                 self.set(
-                    crown + i64vec3(dx * t / 2, dy * t / 2 - 1, dz * t / 2),
+                    top + i64vec3(dx * t / 2, dy * t / 2 - 1, dz * t / 2),
                     Block::WOOD,
                 );
             }
-            for x in -r..=r {
-                for z in -r..=r {
-                    for y in -1..=1 {
-                        let p = center + i64vec3(x, y, z);
-                        let n = noise(p);
-                        if x * x + z * z + 2 * y * y > r * r + (n % 4) as i64 || self.solid(p) {
-                            continue;
-                        }
-                        let dark = if red {
-                            y < 1 || !n.is_multiple_of(4)
-                        } else {
-                            y == -1 && !n.is_multiple_of(3)
-                        };
-                        self.set(p, if dark { Block::RED } else { Block::AMBER });
-                    }
-                }
-            }
         }
+        let color = if red { Block::RED } else { Block::AMBER };
+        crown::foliage(top, color, height < 5, &mut |p, leaf| {
+            if !self.solid(p) {
+                self.set(p, leaf);
+            }
+        });
     }
 }
 

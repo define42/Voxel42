@@ -41,7 +41,9 @@
       <div id="choice" aria-live="polite">
         <span id="material"></span>
         <button id="cycle-shape" title="Change block shape (B)"><span>Cube</span><kbd>B</kbd></button>
+        <button id="cycle-rise" title="Cycle through 45°, lower and upper 26.6° pieces (V)" hidden><span></span><kbd>V</kbd></button>
         <button id="turn-slope" title="Rotate slope (G)" hidden><span></span><kbd>G</kbd></button>
+        <button id="flip-slope" title="Flip shallow slope vertically (T)" aria-pressed="false" hidden><span>Flip</span><kbd>T</kbd></button>
       </div>
       <div id="slots" role="group" aria-label="Building blocks"></div>
     </div>
@@ -69,6 +71,12 @@
           <option>Cube</option><option>Ramp</option><option>Inner corner</option><option>Outer corner</option>
         </select>
       </label>
+      <label hidden>Slope (V)
+        <select id="rise">
+          <option>45°</option><option>26.6° lower</option><option>26.6° upper</option>
+        </select>
+      </label>
+      <label hidden>Flip vertically (T)<input id="inverted" type="checkbox"></label>
       <label><span id="facing-label">Block facing (G)</span>
         <select id="facing">
           <option>North</option><option>East</option><option>South</option>
@@ -104,15 +112,16 @@
         <dt>Place block</dt><dd>Right click / E</dd>
         <dt>Choose block</dt><dd>1 – 6 / Scroll</dd>
         <dt>Change shape</dt><dd>B</dd>
+        <dt>45° / Lower / Upper</dt><dd>V</dd>
         <dt>Change facing</dt><dd>G</dd>
-        <dt>Roll cube 90°</dt><dd>T</dd>
+        <dt>Roll cube / Flip shallow slope</dt><dd>T</dd>
         <dt>Return to spawn</dt><dd>R</dd>
         <dt>Release mouse</dt><dd>Esc</dd>
         <dt>Game menu</dt><dd>M</dd>
         <dt>Performance stats</dt><dd>F3</dd>
       </dl>
-      <p>Click the world to capture the mouse. You can also drag to look around. Aim at a nearby block to edit it.</p>
-      <p id="touch-guide">Use the left stick to walk and swipe the world to look. Tap a material, then aim and tap Place or Break. Tap the shape above the toolbar to switch shapes and the direction to turn a slope.</p>
+      <p>Click the world or drag to look around. Aim at a nearby block to edit it. For a gentle slope, place a lower piece followed by an upper piece facing the same way.</p>
+      <p id="touch-guide">Use the left stick to walk and swipe to look. Tap a material and choose a shape above the toolbar. Tap 45° to cycle through lower and upper pieces, then tap Flip to build an underside. Aim and tap Place or Break.</p>
       <button id="done">Back to game</button>
     </section>
   </dialog>

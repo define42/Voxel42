@@ -30,7 +30,7 @@ fn joins_edits_and_departures_are_ordered() {
     let mut room = Room::open(":memory:", 42).unwrap();
     let mut a = room.join().unwrap();
     let mut b = room.join().unwrap();
-    assert_eq!(welcome(&a)["protocol"], 4);
+    assert_eq!(welcome(&a)["protocol"], 5);
     assert_eq!(welcome(&a)["side"], false);
     assert_eq!(welcome(&b)["side"], true);
     assert_eq!(welcome(&b)["players"][0]["id"], a.id);
@@ -150,6 +150,8 @@ fn malformed_and_unavailable_block_values_are_rejected() {
         Block::SAND.with_shape(Shape::Outer).unwrap().raw(),
         (1 << 21) | 11,  // tilted slope
         (16 << 21) | 21, // upward facing corner
+        (5 << 21) | 44,  // sideways shallow ramp
+        (18 << 21) | 94, // upside-down corner facing up
         u16::MAX as u32, // unknown ID
         1 << 16,         // air with state
         (24 << 21) | 1,  // unused orientation
@@ -167,7 +169,7 @@ fn malformed_and_unavailable_block_values_are_rejected() {
 #[test]
 fn incompatible_saves_are_rejected_without_writing() {
     let path = std::env::temp_dir().join(format!("voxel42-format-{}.sqlite3", std::process::id()));
-    for version in [2, 4] {
+    for version in [3, 5] {
         let room = Room::open(&path, 123).unwrap();
         room.db
             .execute("INSERT INTO edits VALUES (0, 6, 8, 1)", [])
@@ -282,6 +284,24 @@ fn state_and_orientation_beyond_js_safe_coordinates_survive_restart() {
     let x = (1_i64 << 53) + 1;
     let z = -HORIZONTAL_LIMIT + 10;
     let materials = [
+        (
+            x - 3,
+            Block::new(
+                Block::AMBER.with_shape(Shape::LowInner).unwrap().id(),
+                31,
+                14,
+            )
+            .unwrap(),
+        ),
+        (
+            x - 2,
+            Block::new(
+                Block::BRICK.with_shape(Shape::HighOuter).unwrap().id(),
+                19,
+                8,
+            )
+            .unwrap(),
+        ),
         (x - 1, Block::new(Block::WOOD.id(), 31, 23).unwrap()),
         (x, Block::new(Block::WOOD.id(), 17, 7).unwrap()),
     ];

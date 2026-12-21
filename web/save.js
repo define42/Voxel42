@@ -3,7 +3,7 @@ export async function openSave(seed) {
   const world = seed ?? "isles";
   const store = "edits";
   const db = await new Promise((resolve, reject) => {
-    const req = indexedDB.open("voxel42-blocks-v3", 1);
+    const req = indexedDB.open("voxel42-blocks-v4", 1);
     req.onupgradeneeded = () => req.result.createObjectStore(store);
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);

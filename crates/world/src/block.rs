@@ -1,6 +1,7 @@
 use glam::{IVec3, ivec3};
 
-/// Upright slopes share the cube grid. Corners join two perpendicular ramps.
+/// The three slope profiles each come in full, lower-half and upper-half
+/// forms. The two shallow pieces together rise one block in two cells.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum Shape {
@@ -8,10 +9,48 @@ pub enum Shape {
     Ramp = 1,
     Inner = 2,
     Outer = 3,
+    LowRamp = 4,
+    LowInner = 5,
+    LowOuter = 6,
+    HighRamp = 7,
+    HighInner = 8,
+    HighOuter = 9,
 }
 
 impl Shape {
-    pub const ALL: [Self; 4] = [Self::Cube, Self::Ramp, Self::Inner, Self::Outer];
+    pub const ALL: [Self; 10] = [
+        Self::Cube,
+        Self::Ramp,
+        Self::Inner,
+        Self::Outer,
+        Self::LowRamp,
+        Self::LowInner,
+        Self::LowOuter,
+        Self::HighRamp,
+        Self::HighInner,
+        Self::HighOuter,
+    ];
+
+    pub const fn profile(self) -> Self {
+        match self {
+            Self::Cube => Self::Cube,
+            Self::Ramp | Self::LowRamp | Self::HighRamp => Self::Ramp,
+            Self::Inner | Self::LowInner | Self::HighInner => Self::Inner,
+            Self::Outer | Self::LowOuter | Self::HighOuter => Self::Outer,
+        }
+    }
+
+    pub const fn is_shallow(self) -> bool {
+        self as u8 >= Self::LowRamp as u8
+    }
+
+    const fn scale(self, height: f32) -> f32 {
+        match self {
+            Self::LowRamp | Self::LowInner | Self::LowOuter => 0.5 * height,
+            Self::HighRamp | Self::HighInner | Self::HighOuter => 0.5 * height + 0.5,
+            _ => height,
+        }
+    }
 }
 
 /// Packed voxel shared by chunks, saves and the network. All fields are
@@ -55,9 +94,13 @@ impl Block {
         if state > Self::FIELD_MASK as u8
             || orientation >= 24
             || (id == 0 && (state != 0 || orientation != 0))
-            || (id > Self::MATERIALS
-                && id < Self::COUNT as u16
-                && (orientation >= 16 || !orientation.is_multiple_of(4)))
+        {
+            return None;
+        }
+        let shape = Self(id as u32).shape();
+        if !matches!(shape, Shape::Cube)
+            && (orientation >= 16
+                || !(orientation.is_multiple_of(4) || (shape.is_shallow() && orientation % 4 == 2)))
         {
             return None;
         }
@@ -129,17 +172,34 @@ impl Block {
         Self::new(id, self.state(), self.orientation())
     }
 
-    /// Heights at NW, NE, SE and SW (north = -Z). The high end of a ramp
-    /// faces north at rotation 0. Both corners join north and east ramps.
+    /// On shallow pieces a half turn of roll reflects the surface vertically.
+    /// The direction of greatest thickness is unchanged.
+    pub const fn inverted(self) -> bool {
+        self.shape().is_shallow() && self.orientation() % 4 == 2
+    }
+
+    /// Binary thickness mask in NW, NE, SE, SW order, before scaling.
     pub fn heights(self) -> [u8; 4] {
-        let mut corners = match self.shape() {
+        let mut corners = match self.shape().profile() {
             Shape::Cube => return [u8::from(!self.is_air()); 4],
             Shape::Ramp => [1, 1, 0, 0],
             Shape::Inner => [1, 1, 1, 0],
             Shape::Outer => [0, 1, 0, 0],
+            _ => unreachable!(),
         };
         corners.rotate_right(usize::from(self.orientation() / 4));
         corners
+    }
+
+    /// Lower and upper surface heights at the four unit-square corners.
+    pub fn bounds_at_corners(self) -> [[f32; 4]; 2] {
+        let shape = self.shape();
+        let thickness = self.heights().map(|h| shape.scale(f32::from(h)));
+        if self.inverted() {
+            [thickness.map(|h| 1. - h), [1.; 4]]
+        } else {
+            [[0.; 4], thickness]
+        }
     }
 
     /// Select a terrain piece from its four shared corner heights. Alternating
@@ -148,13 +208,15 @@ impl Block {
         if !material.is_known() || material.is_air() {
             return None;
         }
-        let shape = match heights.iter().filter(|&&h| h == 1).count() {
-            0 if heights == [0; 4] => return Some(Self::AIR),
-            1 => Shape::Outer,
-            2 => Shape::Ramp,
-            3 => Shape::Inner,
-            4 => Shape::Cube,
-            _ => return None,
+        let shape = match heights {
+            [0, 0, 0, 0] => return Some(Self::AIR),
+            [1, 1, 1, 1] => return Self::new(material.material().id(), material.state(), 0),
+            _ => match heights.iter().filter(|&&h| h == 1).count() {
+                1 => Shape::Outer,
+                2 => Shape::Ramp,
+                3 => Shape::Inner,
+                _ => return None,
+            },
         };
         let kind = material.material().with_shape(shape)?;
         [0, 4, 8, 12].into_iter().find_map(|orientation| {
@@ -163,15 +225,40 @@ impl Block {
         })
     }
 
-    /// Height above the bottom face at local X and Z in the unit square.
-    pub fn surface_height(self, x: f32, z: f32) -> f32 {
+    /// Choose a half-rise piece from corner thicknesses in half blocks.
+    /// Inverted pieces hang down from the top of their cell.
+    pub fn from_shallow(material: Self, thickness: [u8; 4], inverted: bool) -> Option<Self> {
+        if !material.is_known() || material.is_air() {
+            return None;
+        }
+        let base = *thickness.iter().min()?;
+        let high = *thickness.iter().max()?;
+        match (base, high) {
+            (0, 0) => return Some(Self::AIR),
+            (2, 2) => return Self::new(material.material().id(), material.state(), 0),
+            (0, 1) | (1, 2) => (),
+            _ => return None,
+        }
+        let profile = Self::from_heights(material, thickness.map(|h| h - base))?;
+        let shape = Shape::ALL[profile.shape() as usize + 3 * (1 + usize::from(base))];
+        let id = material.material().with_shape(shape)?.id();
+        Self::new(
+            id,
+            material.state(),
+            profile.orientation() + if inverted { 2 } else { 0 },
+        )
+    }
+
+    /// Vertical solid extent at a local X and Z in the unit square.
+    pub fn thickness(self, x: f32, z: f32) -> f32 {
         let (north, east) = match self.orientation() / 4 {
             0 => (1. - z, x),
             1 => (x, z),
             2 => (z, 1. - x),
             _ => (1. - x, 1. - z),
         };
-        match self.shape() {
+        let shape = self.shape();
+        shape.scale(match shape.profile() {
             Shape::Cube => {
                 if self.is_air() {
                     0.
@@ -182,6 +269,23 @@ impl Block {
             Shape::Ramp => north,
             Shape::Inner => north.max(east),
             Shape::Outer => north.min(east),
+            _ => unreachable!(),
+        })
+    }
+
+    pub fn surface_height(self, x: f32, z: f32) -> f32 {
+        if self.inverted() {
+            1.
+        } else {
+            self.thickness(x, z)
+        }
+    }
+
+    pub fn bottom_height(self, x: f32, z: f32) -> f32 {
+        if self.inverted() {
+            1. - self.thickness(x, z)
+        } else {
+            0.
         }
     }
 
@@ -251,11 +355,27 @@ mod tests {
                 for orientation in [0, 4, 8, 12] {
                     let b = Block::new(block.id(), 31, orientation).unwrap();
                     assert_eq!(Block::from_raw(b.raw()), Some(b));
-                    let heights = [(0., 0.), (1., 0.), (1., 1.), (0., 1.)]
-                        .map(|(x, z)| b.surface_height(x, z) as u8);
-                    assert_eq!(b.heights(), heights);
-                    if shape != Shape::Cube {
-                        assert_eq!(Block::from_heights(base, heights), Some(b));
+                    if shape.is_shallow() {
+                        let halves = b.bounds_at_corners()[1].map(|h| (2. * h) as u8);
+                        assert_eq!(Block::from_shallow(base, halves, false), Some(b));
+                        let inverse = Block::from_shallow(base, halves, true).unwrap();
+                        assert_eq!(inverse, Block::new(b.id(), 31, orientation + 2).unwrap());
+                        assert_eq!(
+                            inverse.bounds_at_corners(),
+                            [halves.map(|h| 1. - f32::from(h) * 0.5), [1.; 4]]
+                        );
+                        for (x, z) in [(0., 0.), (0.25, 0.5), (1., 0.75), (1., 1.)] {
+                            assert_eq!(b.bottom_height(x, z), 0.);
+                            assert_eq!(inverse.surface_height(x, z), 1.);
+                            assert_eq!(b.surface_height(x, z) + inverse.bottom_height(x, z), 1.);
+                        }
+                    } else {
+                        let heights = [(0., 0.), (1., 0.), (1., 1.), (0., 1.)]
+                            .map(|(x, z)| b.surface_height(x, z) as u8);
+                        assert_eq!(b.heights(), heights);
+                        if shape != Shape::Cube {
+                            assert_eq!(Block::from_heights(base, heights), Some(b));
+                        }
                     }
                 }
             }
@@ -264,7 +384,37 @@ mod tests {
     }
 
     #[test]
-    fn slopes_are_upright_and_saddles_are_not_corner_pieces() {
+    fn shallow_pairs_join_at_half_height_and_preserve_grid_alignment() {
+        let low = Block::AMBER.with_shape(Shape::LowRamp).unwrap();
+        let high = Block::AMBER.with_shape(Shape::HighRamp).unwrap();
+        for x in [0., 0.5, 1.] {
+            assert_eq!(low.surface_height(x, 1.), 0.);
+            assert_eq!(low.surface_height(x, 0.), 0.5);
+            assert_eq!(high.surface_height(x, 1.), 0.5);
+            assert_eq!(high.surface_height(x, 0.), 1.);
+        }
+        for shape in Shape::ALL.into_iter().filter(|s| s.is_shallow()) {
+            let piece = Block::WOOD.with_shape(shape).unwrap();
+            for orientation in 0..32 {
+                assert_eq!(
+                    Block::from_raw(piece.raw() | orientation << 21).is_some(),
+                    matches!(orientation, 0 | 2 | 4 | 6 | 8 | 10 | 12 | 14)
+                );
+            }
+        }
+        for invalid in [
+            [1; 4],
+            [2, 0, 0, 0],
+            [1, 2, 1, 2],
+            [1, 0, 1, 0],
+            [2, 2, 3, 2],
+        ] {
+            assert_eq!(Block::from_shallow(Block::AMBER, invalid, false), None);
+        }
+    }
+
+    #[test]
+    fn full_rise_slopes_are_upright_and_saddles_are_not_corner_pieces() {
         for shape in [Shape::Ramp, Shape::Inner, Shape::Outer] {
             let slope = Block::GRASS.with_shape(shape).unwrap();
             for orientation in 0..24 {

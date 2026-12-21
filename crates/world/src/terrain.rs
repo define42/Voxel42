@@ -1,5 +1,7 @@
-//! Version 2 of the seeded landscape. Generation only reads world coordinates
+//! Version 3 of the seeded landscape. Generation only reads world coordinates
 //! and the seed, never the load order or contents of neighboring columns.
+pub(super) mod crown;
+
 use super::{Block, FLOOR, SIDE, Shape, World, noise};
 use glam::{I64Vec2, I64Vec3, Vec3, i64vec2, i64vec3, vec3};
 
@@ -291,25 +293,7 @@ fn tree(root: I64Vec3, height: i64, color: Block, put: &mut impl FnMut(I64Vec3, 
         put(top + i64vec3(x, -1, z), Block::WOOD);
         put(top + i64vec3(2 * x, 0, 2 * z), Block::WOOD);
     }
-    for (x, y, z, radius) in [(-2, 0, 0, 2), (2, 0, 2, 2), (0, 0, -2, 2), (0, 2, 0, 3)] {
-        let center = top + i64vec3(x, y, z);
-        for dx in -radius..=radius {
-            for dz in -radius..=radius {
-                for dy in -1..=1 {
-                    let p = center + i64vec3(dx, dy, dz);
-                    let n = noise(p);
-                    if dx * dx + dz * dz + 2 * dy * dy <= radius * radius + (n % 4) as i64 {
-                        let leaf = match (color, dy) {
-                            (Block::AMBER, -1) if !n.is_multiple_of(3) => Block::RED,
-                            (Block::RED, 1) if n.is_multiple_of(4) => Block::AMBER,
-                            _ => color,
-                        };
-                        put(p, leaf);
-                    }
-                }
-            }
-        }
-    }
+    crown::foliage(top, color, false, put);
 }
 
 #[cfg(test)]
@@ -320,12 +304,12 @@ mod tests {
     use glam::Vec3Swizzles;
 
     #[test]
-    fn seeded_landscape_v2_is_reproducible() {
+    fn seeded_landscape_v3_is_reproducible() {
         // Packed fingerprints include slope orientation and decorations.
         for (seed, column, expected) in [
-            (42, i64vec2(0, 0), 0x0452_d4da_756b_9588),
-            (u32::MAX, i64vec2(-62_500, 62_499), 0xa4f5_54ba_164f_eec7),
-            (74_890, i64vec2(2718, -3141), 0xfc5e_0668_e530_c5c6),
+            (42, i64vec2(0, 0), 0x0762_5bd7_2364_53da),
+            (u32::MAX, i64vec2(-62_500, 62_499), 0x2b76_1661_b0cd_0694),
+            (74_890, i64vec2(2718, -3141), 0xe1a6_9ff8_57d8_949b),
         ] {
             let mut world = World::seeded(seed);
             world.load_column(column);
@@ -342,6 +326,45 @@ mod tests {
             }
             assert_eq!(signature, expected);
         }
+    }
+
+    #[test]
+    fn canopy_ramps_meet_and_edits_survive_seam_reloads() {
+        let mut world = World::seeded(42);
+        let top = i64vec3(-10, Terrain(42).height(i64vec2(-10, 0)) + 7, 0);
+        let north = i64vec2(-1, -1);
+        let south = i64vec2(-1, 0);
+        world.load_column(south);
+        world.load_column(north);
+        // North edge of the top lobe, and underside of the western lobe.
+        let tip = top + i64vec3(0, 3, -3);
+        let outside = top + i64vec3(-4, -1, 0);
+        for (start, step, inverted) in [(tip, I64Vec3::Z, false), (outside, I64Vec3::X, true)] {
+            let low = world.get(start);
+            let high = world.get(start + step);
+            assert_eq!(low.shape(), Shape::LowRamp);
+            assert_eq!(high.shape(), Shape::HighRamp);
+            assert_eq!(low.inverted(), inverted);
+            assert_eq!(high.inverted(), inverted);
+            let [x, _, z] = step.as_vec3().to_array();
+            assert_eq!(low.thickness(x, z), 0.5);
+            assert_eq!(high.thickness(0., 0.), 0.5);
+            assert_eq!(high.thickness(x, z), 1.);
+        }
+        let edge = top + i64vec3(1, 3, 0);
+        let here = world.get(edge);
+        let there = world.get(edge - I64Vec3::Z);
+        assert!(here.shape().is_shallow() && there.shape().is_shallow());
+        for x in [0., 0.5, 1.] {
+            assert_eq!(here.surface_height(x, 0.), there.surface_height(x, 1.));
+        }
+        world.set_edit(edge, Block::AIR);
+        world.unload_column(south);
+        world.unload_column(north);
+        world.load_column(north);
+        world.load_column(south);
+        assert_eq!(world.get(edge), Block::AIR);
+        assert_eq!(world.get(edge - I64Vec3::Z), there);
     }
 
     #[test]
@@ -364,7 +387,8 @@ mod tests {
                 let p = i64vec2(0, -SIDE) + (I64Vec2::ONE - axis) * i;
                 let (a, left) = surface(p - axis);
                 let (b, right) = surface(p);
-                if a != Shape::Cube && b != Shape::Cube {
+                // A shallow leaf can be the highest block above a hillside.
+                if a != Shape::Cube && b != Shape::Cube && !a.is_shallow() && !b.is_shallow() {
                     assert_eq!(near.map(|i| left[i]), far.map(|i| right[i]));
                     shapes.extend([a, b]);
                     pairs += 1;

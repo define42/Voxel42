@@ -3,7 +3,7 @@ const names = ["Meadow grass", "Slate", "Cedar", "Amber leaves", "Sun crystal", 
 
 // The four corners of each preview are ordered back, right, front, left.
 // Show the low edge toward the camera so the inclination is always visible.
-function icon(tile, block, shape) {
+function icon(tile, block, profile, rise = 0, flipped = false) {
   const size = 16;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size * 4;
@@ -20,15 +20,19 @@ function icon(tile, block, shape) {
     ctx.fillRect(0, 0, size, size);
     ctx.restore();
   }
-  const back = [32, 0], right = [64, shape === 3 ? 48 : 16];
-  const front = [32, shape ? 64 : 32], left = [0, shape === 1 || shape === 3 ? 48 : 16];
-  face(1, .12, [left, front, [32,64], [0,48]], 2, 1, 0, 2, 0, 16);
-  face(1, .36, [front, right, [64,48], [32,64]], 2, -1, 0, 2, 32, 32);
+  const mask = [[1,1,1,1], [1,1,0,0], [1,1,0,1], [1,0,0,0]][profile];
+  const thickness = mask.map(h => rise ? (h + rise - 1) / 2 : h);
+  const corners = [[32,0], [64,16], [32,32], [0,16]];
+  const upper = corners.map(([x,y], i) => [x, y + (flipped ? 0 : 32 * (1-thickness[i]))]);
+  const lower = upper.map(([x,y], i) => [x, y + 32 * thickness[i]]);
+  const [back, right, front, left] = upper;
+  face(1, .12, [left, front, lower[2], lower[3]], 2, 1, 0, 2, 0, 16);
+  face(1, .36, [front, right, lower[1], lower[2]], 2, -1, 0, 2, 32, 32);
   // Two independently lit planes share a diagonal on corner pieces.
-  face(0, shape > 1 ? .24 : 0, [back, right, front],
-    2, right[1]/size, -2, (front[1]-right[1])/size, 32, 0);
+  face(0, profile > 1 && !flipped ? .24 : 0, [back, right, front],
+    2, (right[1]-back[1])/size, -2, (front[1]-right[1])/size, 32, back[1]);
   face(0, 0, [back, front, left],
-    2, (front[1]-left[1])/size, -2, left[1]/size, 32, 0);
+    2, (front[1]-left[1])/size, -2, (left[1]-back[1])/size, 32, back[1]);
   return canvas;
 }
 
@@ -38,6 +42,10 @@ export function inventory(atlas, sound) {
   const facing = document.querySelector("#facing");
   const roll = document.querySelector("#roll");
   const shape = document.querySelector("#shape");
+  const rise = document.querySelector("#rise");
+  const inverted = document.querySelector("#inverted");
+  const cycleRise = document.querySelector("#cycle-rise");
+  const flipSlope = document.querySelector("#flip-slope");
   const cycleShape = document.querySelector("#cycle-shape");
   const turnSlope = document.querySelector("#turn-slope");
   const tile = document.createElement("canvas");
@@ -55,22 +63,36 @@ export function inventory(atlas, sound) {
     slot.onclick = () => select(i);
     return slot;
   });
-  let active, lastShape = 0;
+  let active, lastIcon = 0;
   const isSlope = () => shape.selectedIndex !== 0;
-  const orientation = () => 4 * facing.selectedIndex + (isSlope() ? 0 : roll.selectedIndex);
+  const isShallow = () => isSlope() && rise.selectedIndex !== 0;
+  const flipped = () => isShallow() && inverted.checked;
+  // Each rise has the same three profiles in the world's Shape enum.
+  const shapeId = () => isSlope() ? shape.selectedIndex + 3 * rise.selectedIndex : 0;
+  const orientation = () => 4 * facing.selectedIndex + (isSlope() ? Number(flipped()) * 2 : roll.selectedIndex);
   function updateLabel() {
     material.textContent = names[active] + (!isSlope() && orientation() ? " · " + facing.value + " " + roll.value : "");
     cycleShape.firstElementChild.textContent = shape.value;
+    cycleRise.hidden = !isSlope();
+    cycleRise.firstElementChild.textContent = ["45°", "Lower", "Upper"][rise.selectedIndex];
+    flipSlope.hidden = !isShallow();
+    flipSlope.setAttribute("aria-pressed", flipped());
+    flipSlope.firstElementChild.textContent = flipped() ? "Flipped" : "Flip";
     turnSlope.hidden = !isSlope();
     turnSlope.firstElementChild.textContent = facing.value;
   }
   function updateShape() {
-    if (lastShape !== shape.selectedIndex) {
-      lastShape = shape.selectedIndex;
-      buttons.forEach((b, i) => b.firstElementChild.replaceWith(icon(tile, i + 1, lastShape)));
+    const preview = shapeId() * 2 + Number(flipped());
+    if (lastIcon !== preview) {
+      lastIcon = preview;
+      buttons.forEach((b, i) => b.firstElementChild.replaceWith(
+        icon(tile, i + 1, shape.selectedIndex, isSlope() ? rise.selectedIndex : 0, flipped())
+      ));
     }
+    rise.closest("label").hidden = !isSlope();
+    inverted.closest("label").hidden = !isShallow();
     const corner = shape.selectedIndex > 1;
-    document.querySelector("#facing-label").textContent = isSlope() ? "Uphill (G)" : "Block facing (G)";
+    document.querySelector("#facing-label").textContent = isSlope() ? "Thick end (G)" : "Block facing (G)";
     roll.closest("label").hidden = isSlope();
     if (isSlope() && facing.selectedIndex >= 4) facing.selectedIndex = 0;
     for (let i = 0; i < 4; i++) {
@@ -79,17 +101,29 @@ export function inventory(atlas, sound) {
     for (const i of [4, 5]) facing.options[i].hidden = facing.options[i].disabled = isSlope();
     updateLabel();
   }
-  shape.onchange = updateShape;
+  shape.onchange = rise.onchange = inverted.onchange = updateShape;
   facing.onchange = roll.onchange = updateLabel;
   function cycle(control) {
     const count = control === facing && isSlope() ? 4 : control.length;
     control.selectedIndex = (control.selectedIndex + 1) % count;
-    if (control === shape) updateShape();
+    if (control === shape || control === rise) updateShape();
     else updateLabel();
     sound.play("select");
   }
   cycleShape.onclick = () => cycle(shape);
+  cycleRise.onclick = () => {
+    if (!isSlope()) {
+      shape.selectedIndex = 1;
+      rise.selectedIndex = 0;
+    }
+    cycle(rise);
+  };
   turnSlope.onclick = () => cycle(facing);
+  flipSlope.onclick = () => {
+    inverted.checked = !inverted.checked;
+    updateShape();
+    sound.play("select");
+  };
   function select(index) {
     const next = (index + names.length) % names.length;
     if (active === next) return;
@@ -104,10 +138,14 @@ export function inventory(atlas, sound) {
     select,
     get active() { return active; },
     get orientation() { return orientation(); },
-    get shape() { return shape.selectedIndex; },
+    get shape() { return shapeId(); },
+    changeRise: cycleRise.onclick,
     changeShape: cycleShape.onclick,
     face: turnSlope.onclick,
-    roll: () => { if (!isSlope()) cycle(roll); },
+    roll() {
+      if (!isSlope()) cycle(roll);
+      else if (isShallow()) flipSlope.onclick();
+    },
   };
 }
 
@@ -137,6 +175,7 @@ export function heading(degrees) {
 export function monitor(game, radius) {
   const panel = document.querySelector("#stats");
   const shapes = document.querySelector("#shape").options;
+  const rises = document.querySelector("#rise").options;
   const toggle = document.querySelector("#metrics");
   let previous, intervals = [];
   const reset = () => { previous = undefined; intervals = []; };
@@ -156,7 +195,12 @@ export function monitor(game, radius) {
       if (target) {
         const [id, state, orientation, shape] = target;
         inspection.push("ID " + id + " · State " + state + " · Orientation " + orientation);
-        if (shape) inspection.push(shapes[shape].textContent);
+        if (shape) {
+          const profile = (shape-1) % 3 + 1;
+          const rise = Math.floor((shape-1) / 3);
+          const suffix = rise ? " · " + rises[rise].textContent + (orientation % 4 === 2 ? " · flipped" : "") : "";
+          inspection.push(shapes[profile].textContent + suffix);
+        }
       }
       const pose = game.pose();
       const xyz = Array.from(game.block(), (block, i) => {

@@ -17,7 +17,7 @@ export function joinRoom() {
       const data = JSON.parse(event.data);
       if (!snapshot) {
         if (data.type !== "welcome") return socket.close();
-        if (data.protocol !== 4) {
+        if (data.protocol !== 5) {
           reject(new Error("The client and server versions differ. Reload after updating both."));
           return socket.close();
         }
