@@ -1,6 +1,9 @@
 //! One turn takes 20 minutes. Phase zero is 06:00, with the sun due east.
-use glam::{Vec3, vec3};
-use voxel42_world::player::Position;
+use glam::{I64Vec2, Vec3, vec3};
+use voxel42_world::{
+    player::Position,
+    weather::{self, Weather},
+};
 
 /// The cloud field repeats every 1,024 blocks. Wrap before floating-point
 /// conversion so a single step still moves the clouds at the world limits.
@@ -12,7 +15,7 @@ fn air_origin(eye: Position) -> Vec3 {
     )
 }
 
-const PERIOD: f64 = 1200.;
+const PERIOD: f64 = weather::DAY_SECONDS as f64;
 const START: f64 = 35.;
 
 fn cloud_turn(phase: f64) -> f32 {
@@ -22,6 +25,7 @@ fn cloud_turn(phase: f64) -> f32 {
 pub struct Clock {
     local: f64,
     preview: Option<Sky>,
+    weather_preview: Option<Weather>,
     // The sample is paired with a monotonic browser timestamp. A suspended
     // tab or a slow frame cannot slow the clock relative to other explorers.
     server: Option<(f64, f64)>,
@@ -32,6 +36,7 @@ impl Default for Clock {
         Self {
             local: START,
             preview: None,
+            weather_preview: None,
             server: None,
         }
     }
@@ -41,6 +46,7 @@ impl Clock {
     pub fn sync(&mut self, phase: f64, now_ms: f64) {
         if (0.0..PERIOD).contains(&phase) {
             self.preview = None;
+            self.weather_preview = None;
             self.server = Some((phase, now_ms));
         }
     }
@@ -57,10 +63,42 @@ impl Clock {
         }
     }
 
-    pub fn sky(&self, now_ms: f64) -> Sky {
+    fn seconds(&self, now_ms: f64) -> f64 {
         if let Some((phase, received)) = self.server {
-            return Sky::at(phase + (now_ms - received) / 1000.);
+            phase + (now_ms - received) / 1000.
+        } else {
+            self.local
         }
+    }
+
+    // Time and weather previews are independent. Neither one changes the
+    // running clock, and joining a room always clears both.
+    pub fn preview_weather(&mut self, kind: &str) {
+        if self.server.is_some() {
+            return;
+        }
+        let clear = Weather::default();
+        let cloudy = Weather { cloud: 1., ..clear };
+        self.weather_preview = match kind {
+            "clear" => Some(clear),
+            "cloudy" => Some(cloudy),
+            "rain" => Some(Weather { rain: 1., ..cloudy }),
+            "snow" => Some(Weather { snow: 1., ..cloudy }),
+            "fog" => Some(Weather {
+                fog: 1.,
+                cloud: 0.45,
+                ..clear
+            }),
+            _ => None,
+        };
+    }
+
+    pub fn weather(&self, seed: Option<u32>, pos: I64Vec2, now_ms: f64) -> Weather {
+        self.weather_preview
+            .unwrap_or_else(|| weather::sample(seed, pos, self.seconds(now_ms)))
+    }
+
+    pub fn sky(&self, now_ms: f64) -> Sky {
         // A lighting preview pins the sun but leaves the wind running.
         if let Some(sky) = self.preview {
             return Sky {
@@ -68,7 +106,7 @@ impl Clock {
                 ..sky
             };
         }
-        Sky::at(self.local)
+        Sky::at(self.seconds(now_ms))
     }
 }
 
@@ -137,6 +175,28 @@ impl Sky {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn weather_follows_the_room_through_late_joins_and_solo_previews() {
+        let weather = |c: &Clock, now| c.weather(Some(42), I64Vec2::ZERO, now);
+        let mut host = Clock::default();
+        let mut guest = Clock::default();
+        host.sync(280., 0.);
+        guest.preview_weather("snow");
+        assert_eq!(weather(&guest, 0.).label(), "Snow");
+        guest.sync(300., 20000.);
+        guest.preview_weather("clear");
+        assert_eq!(weather(&guest, 20000.).label(), "Rain");
+        for now in [20000., 63456., 1_342_300.] {
+            assert_eq!(weather(&host, now), weather(&guest, now));
+        }
+        let mut solo = Clock::default();
+        solo.preview_weather("fog");
+        solo.preview(Some(Sky::at(900.)));
+        solo.advance(265.);
+        assert_eq!(weather(&solo, 0.).label(), "Fog");
+        solo.preview_weather("auto");
+        assert_eq!(weather(&solo, 0.), weather(&host, 20000.));
+    }
 
     #[test]
     fn wind_survives_solar_previews_and_matches_late_joins_at_wrap() {

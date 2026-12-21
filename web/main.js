@@ -150,10 +150,19 @@ async function boot() {
   const bloom = el("bloom"), shadows = el("shadows"), exposure = el("exposure");
   const reflections = el("reflections"), sunPosition = el("sun-position");
   const volumetrics = el("volumetrics");
+  const weather = el("weather");
   const phases = { morning: 105, midday: 300, evening: 548, night: 900 };
   if (room) {
     sunPosition.disabled = true;
     sunPosition.options[0].textContent = "Server time";
+    weather.disabled = true;
+    weather.options[0].textContent = "Shared weather";
+  } else {
+    const preview = query.get("weather");
+    if (preview && Array.from(weather.options).some(option => option.value === preview)) {
+      weather.value = preview;
+      game.preview_weather(preview);
+    }
   }
   // Graphics preferences belong to the device. A fixed sun is a temporary
   // local preview and never changes the world or other players' settings.
@@ -176,7 +185,10 @@ async function boot() {
   }
   applyLighting();
   el("lighting").oninput = event => {
-    if (event.target === sunPosition) {
+    if (event.target === weather) {
+      if (room) return;
+      game.preview_weather(weather.value);
+    } else if (event.target === sunPosition) {
       if (room) return;
       const preset = sunPosition.value;
       if (preset === "low") game.set_sun(4.94, 9.2);

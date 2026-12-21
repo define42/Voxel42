@@ -4,7 +4,7 @@
 
 Voxel42 is an open-source 3D voxel sandbox built with Rust, WebAssembly and WebGPU, with a WebGL 2 fallback. Play solo or join friends on a self-hosted server. The game runs in your browser without extensions or a launcher.
 
-[Quick start](#quick-start-on-ubuntu) · [Controls](#controls) · [Monsters](#fighting-monsters) · [Respawning](#respawning) · [Hosting](docs/hosting.md) · [Roadmap](#development-roadmap)
+[Quick start](#quick-start-on-ubuntu) · [Controls](#controls) · [Monsters](#fighting-monsters) · [Respawning](#respawning) · [Weather](#regional-weather) · [Hosting](docs/hosting.md) · [Roadmap](#development-roadmap)
 
 ## Play Sunfall Rift
 
@@ -158,7 +158,19 @@ With `make run` active, open any of these locations in seed 42.
 
 Press **F3** to inspect the original terrain under your feet. Elevation is the top terrain cell's Y before trees, water and player edits. Temperature, humidity, continentalness and erosion are indices from 0 to 100. Higher continentalness favors inland terrain. Low erosion allows sharper ridges, and higher elevations cool the local climate.
 
-The [generator](crates/world/src/terrain/climate.rs) blends these fields across chunk boundaries and keeps the river crossing clear on every seed. The browser and server use the same Rust code and integer coordinates. The database only needs the seed, version and player changes to reconstruct the landscape. Weather is planned for 7.9.2.
+The [generator](crates/world/src/terrain/climate.rs) blends these fields across chunk boundaries and keeps the river crossing clear on every seed. The browser and server use the same Rust code and integer coordinates. The database only needs the seed, version and player changes to reconstruct the landscape.
+
+### Regional weather
+
+Rain at the crossing can turn to snow as you travel into colder country. Clouds soften the sunlight and its reflection on the river. Fog obscures distant hills, especially in the valleys. Stand under a solid roof to shelter from rain or snow. Mine an opening and watch the drops fall through.
+
+| Rain at the crossing | Snow in the Snowlands |
+| --- | --- |
+| ![Rain streaks over the river and a glowing crystal on the opposite bank](docs/weather-rain.jpg) | ![Snow falling between white-capped pines at the same time on seed 42](docs/weather-snow.jpg) |
+
+**Nearby players share the weather.** Every 96 blocks the game samples the original climate to decide how wet or cold the region is. Forecasts blend gradually between neighboring regions and repeat each [20-minute day](#day-and-night). On seed 42 at noon it rains at the crossing, snows at X −168, Z 176 and stays dry in the desert at X 96, Z 96. Check **F3** for local conditions.
+
+**Try it in single-player.** Open **M → Lighting and weather → Weather** or use the local preview links for [clear skies](http://localhost:8080/?weather=clear), [clouds](http://localhost:8080/?weather=cloudy), [rain](http://localhost:8080/?weather=rain), [snow](http://localhost:8080/?weather=snow) and [fog](http://localhost:8080/?weather=fog). Select **Regional** to return to the current forecast. Time and weather previews work independently. Neither changes your save. Multiplayer always follows the shared forecast.
 
 ### Pre-production compatibility policy
 
@@ -188,7 +200,7 @@ Both WebGPU and WebGL 2 use the same [physically based shading](docs/testing.md#
 
 ### Sunlight and shadows
 
-Open **M → Lighting** in single-player. Place a pillar beside a path, switch between **Morning** and **Evening**, and watch its shadow cross the path. Mine the pillar to see sunlight return. Choose **Midnight** to see how the path looks in moonlight. Select **Day and night** to resume the cycle.
+Open **M → Lighting and weather** in single-player. Place a pillar beside a path, switch between **Morning** and **Evening**, and watch its shadow cross the path. Mine the pillar to see sunlight return. Choose **Midnight** to see how the path looks in moonlight. Select **Day and night** to resume the cycle.
 
 ![The sun framed by a ring of slate, brick and sun crystals above a garden path](docs/sun-garden.png)
 
@@ -208,13 +220,13 @@ In a shared world, the server controls time. Players share the same time of day,
 
 ### Reflections and ambient occlusion
 
-Build a slate floor with **2**, then place a pillar topped with a sun crystal using **5**. Look down at the floor and toggle **M → Lighting → Block reflections**. Even when the lamp is outside your view, its reflection moves as you walk. Mining it removes both its reflection and its glow.
+Build a slate floor with **2**, then place a pillar topped with a sun crystal using **5**. Look down at the floor and toggle **M → Lighting and weather → Block reflections**. Even when the lamp is outside your view, its reflection moves as you walk. Mining it removes both its reflection and its glow.
 
 Slate and sun crystals trace reflections of nearby solid blocks up to 10 blocks along a reflected ray. The effect fades with distance. Plants and explorers are outside this first version of the reflection pass. Ambient occlusion darkens surfaces where blocks meet. Sloped and upside-down pieces now leave more light in open corners than a full cube. See the [rendering tests](docs/testing.md#day-night-and-reflections) for examples.
 
 ### Atmosphere and volumetric light
 
-Open **M → Lighting** in single-player, choose **Low sun · North** and look north through a gap between trees. As the sun shines through, the air in the gap catches the light. Place a block across the opening to cut off the beam, then mine it to let the light back through.
+Open **M → Lighting and weather** in single-player, choose **Low sun · North** and look north through a gap between trees. As the sun shines through, the air in the gap catches the light. Place a block across the opening to cut off the beam, then mine it to let the light back through.
 
 ![Early sunlight streams through a cedar arcade and reflects in a garden pool beside a flower-lined path](docs/light-garden.jpg)
 
@@ -234,7 +246,7 @@ On sloped banks, water covers the low part of each ramp or corner up to the wate
 
 Generated rivers and lakes hold still water. You can scoop it one cell at a time. Only springs feed streams, so digging under a lake leaves the surrounding water in place. Select a building material to mine the bed through the water or replace water with a block. In multiplayer, everyone nearby sees the same flow and the server saves it with the edit.
 
-Look straight down to see the shallows, then lower your viewing angle to see the sky and banks reflected in the ripples. The water absorbs more red light with depth. **M → Lighting → Block reflections** toggles reflections of nearby solid blocks. Sky reflections and refraction stay on. See the [water tests](docs/testing.md#water-and-swimming) for the rendering and gameplay checks.
+Look straight down to see the shallows, then lower your viewing angle to see the sky and banks reflected in the ripples. The water absorbs more red light with depth. **M → Lighting and weather → Block reflections** toggles reflections of nearby solid blocks. Sky reflections and refraction stay on. See the [water tests](docs/testing.md#water-and-swimming) for the rendering and gameplay checks.
 
 ### Growing and harvesting plants
 
@@ -347,7 +359,7 @@ For offline play, run `python3 tools/standalone.py` after building. Open the res
 | Return to spawn without healing | R |
 | Release the mouse | Esc |
 | Controls, game menu, fullscreen | H, M, F |
-| Show biome, climate, time, graphics settings, block details and frame timings | F3 |
+| Show biome, climate, weather, time, graphics settings, block details and frame timings | F3 |
 
 On touch screens, use the left stick to walk and swipe the world to look around. Tap the shape above the toolbar to select a ramp or corner. Tap **45°** to cycle through lower and upper pieces, the direction to turn, or **Flip** to shape an underside. The game menu has the same options. Aim the crosshair at a nearby block, then tap **Break** or **Place**. When you aim at a monster, **Break** changes to **Attack**.
 
@@ -427,7 +439,7 @@ The Phase 6 browser test covers the following sequence. It restarts the server i
 
 The prototype implements the goals for Phases 1–6. See [the hosting guide](docs/hosting.md) for multiplayer limits and [the tests](docs/testing.md) for what has been verified.
 
-**Phase 7 is in progress.** [Vegetation](#growing-and-harvesting-plants) and milestones 7.1 through 7.8 are playable. The first part of 7.9 adds [ten biomes](#exploring-biomes).
+**Phase 7 is in progress.** [Vegetation](#growing-and-harvesting-plants) and milestones 7.1 through 7.8 are playable. Milestone 7.9 now includes [ten biomes](#exploring-biomes) and [regional weather](#regional-weather).
 
 | Milestone | Feature | Status |
 | --- | --- | --- |
@@ -441,8 +453,8 @@ The prototype implements the goals for Phases 1–6. See [the hosting guide](doc
 | 7.8 | [Water and swimming](#water-and-swimming) | Playable |
 | 7.9 | Biomes and weather | In progress |
 | 7.9.1 | [Seeded climate, terrain and biome vegetation](#exploring-biomes) | Playable |
-| 7.9.2 | Weather shared by players in the same region | Next |
-| 7.9.3 | Wind and vegetation movement during weather changes | Planned |
+| 7.9.2 | [Weather shared by players in the same region](#regional-weather) | Playable |
+| 7.9.3 | Wind and vegetation movement during weather changes | Next |
 | 7.9.4 | Material response to weather | Planned |
 | 7.9.5 | Environmental audio | Planned |
 | 7.9.6 | Performance and multiplayer verification across weather conditions | Planned |

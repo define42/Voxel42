@@ -21,7 +21,7 @@ fn water_body(c: vec3f, distance_in_water: f32, light: vec3f) -> vec3f {
 
 fn water_light(visibility: f32, lamps: vec3f) -> vec3f {
     let sky_tint = mix(vec3f(0.09,0.18,0.29), vec3f(1.05,1.08,1.1), camera.cycle.w);
-    return vec3f(0.015,0.025,0.06) + sky_tint * visibility * visibility + lamps*lamps;
+    return vec3f(0.015,0.025,0.06) + sky_tint * sky_filter() * visibility * visibility + lamps*lamps;
 }
 
 // Submerged rays share the same scatter at the eye, whether they end

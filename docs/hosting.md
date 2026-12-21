@@ -75,6 +75,8 @@ The server assigns [cedar grain](../README.md#building-with-connected-cedar) whe
 
 The server sets [world time](../README.md#day-and-night) from its Unix clock modulo 1,200 seconds, with phase zero at sunrise. The welcome frame includes a four-byte millisecond count. Every 15 seconds, even an idle client gets a five-byte clock record (eight bytes including an otherwise empty batch header). The browser counts elapsed time since receipt, including time spent loading the game. A restart picks up the cycle without a database write. Network delay and changes to the host clock can cause small differences until the next sample. No external time service is required.
 
+[Regional weather](../README.md#regional-weather) uses the same clock, the world seed and each player's horizontal position. Browsers calculate the forecast locally, including after a late join or restart. The server sends no extra weather messages and stores no forecast rows. A multiplayer link ignores the single-player weather preview.
+
 Each WebSocket message is a little-endian binary frame. The client starts with the protocol version, view distance and optional visit coordinates. Each server batch contains the world population and a sequence of typed records. Absolute positions and cell addresses use signed 64-bit integers. Following the first sighting, avatars use signed one-byte block offsets relative to the last position sent to that viewer when all three offsets fit. Packed blocks remain unsigned 32-bit values. The [server codec](../crates/server/src/room/wire.rs) and [browser codec](../web/wire.js) define the layout.
 
 ## Docker or Podman on Linux

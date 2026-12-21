@@ -7,6 +7,7 @@ pub mod player;
 mod terrain;
 mod vegetation;
 mod water;
+pub mod weather;
 
 use glam::{I64Vec2, I64Vec3, Vec3Swizzles};
 use std::collections::{HashMap, HashSet};

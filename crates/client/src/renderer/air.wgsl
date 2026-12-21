@@ -76,7 +76,12 @@ fn aerial(color: vec3f, ray: vec3f, dist: f32) -> vec3f {
     let step_y = ray.y * dist * 0.5;
     let density = (air_density(camera.air.z) + 4.*air_density(camera.air.z + step_y)
                    + air_density(camera.air.z + step_y*2.)) / 6.;
-    let depth = max(dist-3.,0.) * mix(0.009,0.023,smoothstep(5.,54.,dist)) * density;
+    // Precipitation hangs in the air even on ridges. Fog pools in valleys.
+    // Exclude the first few blocks and sheltered spaces from weather haze.
+    let w = camera.weather;
+    let extinction = (0.016*w.y + 0.027*w.z) * mix(0.62,1.,density) + 0.068*w.w*density;
+    let depth = max(dist-3.,0.) * (mix(0.009,0.023,smoothstep(5.,54.,dist)) * density
+                                    + extinction * open);
     let haze = mix(vec3f(0.0003,0.0006,0.0024),air_horizon(ray),open);
     var result = mix(haze,color,exp(-depth));
     // Match the exact background before the final visible columns end.

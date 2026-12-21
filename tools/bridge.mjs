@@ -49,6 +49,7 @@ async function join(browser, url, side, startupDelay = 0) {
   const age = (Date.now() / 1000 - welcome.clock + DAY_SECONDS / 2) % DAY_SECONDS - DAY_SECONDS / 2;
   assert.ok(age >= -1 && age <= (Date.now() - before) / 1000 + 1, "Stale server time");
   assert.ok(await page.locator("#sun-position").isDisabled(), "Online time controls must be locked");
+  assert.ok(await page.locator("#weather").isDisabled(), "Weather must follow the shared clock");
   assert.ok(sent.every(Buffer.isBuffer));
   const radius = Number(new URL(url).searchParams.get("distance") || 4);
   assert.deepEqual([...sent[0].subarray(0, 3)], [1, 15, radius]);
@@ -104,6 +105,9 @@ async function checkTime(client, phase) {
   const expected = (360 + phase * 1.2) % 1440;
   const error = Math.abs(Number(time[1]) * 60 + Number(time[2]) - expected);
   assert.ok(Math.min(error, 1440 - error) < 2, time[0] + " disagrees with phase " + phase);
+  const weather = stats.match(/^Weather .+$/m);
+  assert.ok(weather, "Missing regional weather in F3");
+  return weather[0];
 }
 
 export async function testBridge(url, restart, extraArgs = []) {
@@ -219,7 +223,10 @@ export async function testBridge(url, restart, extraArgs = []) {
     }
     await restart();
     const a = await join(browser, url, false);
-    const b = await join(browser, url, true, 60);
+    const late = new URL(url);
+    late.searchParams.set("weather", "snow");
+    const b = await join(browser, late.href, true, 60);
+    assert.equal(await b.page.locator("#weather").inputValue(), "auto");
     await checkTime(a, a.welcome.clock);
     await checkTime(b, b.welcome.clock + 60);
     // Both clients stay idle with their clocks paused an entire minute
@@ -227,8 +234,9 @@ export async function testBridge(url, restart, extraArgs = []) {
     await until(() => [a,b].every(p => p.records("clock").length), "idle clock update", 400);
     const phase = a.records("clock")[0].clock;
     assert.equal(b.records("clock")[0].clock, phase);
-    await Promise.all([a,b].map(client => checkTime(client, phase)));
-    console.log("Both skies followed server time across restart, slow startup and idle clock correction.");
+    const forecasts = await Promise.all([a,b].map(client => checkTime(client, phase)));
+    assert.equal(forecasts[0], forecasts[1], "Different weather on opposite banks");
+    console.log("Both skies and forecasts agreed after restart, slow startup and idle clock correction.", forecasts[0]);
     const bridge = [...[2n,3n,4n,5n,6n].map(z => [0n, 5n, z, cedar]), pieces.at(-1)];
     const byZ = (p, q) => Number(p[2] - q[2]);
     for (const [i, client] of [a,b].entries()) {

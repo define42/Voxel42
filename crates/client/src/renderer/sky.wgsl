@@ -5,10 +5,14 @@ fn air_horizon(ray: vec3f) -> vec3f {
     let sunward = 0.5 + 0.5 * dot(ray, sun);
     let dawn = mix(vec3f(0.46,0.22,0.47), vec3f(1.34,0.56,0.22), sunward * sunward);
     let day = mix(dawn, vec3f(0.58,0.77,1.04), smoothstep(0.10,0.63,sun.y));
-    return mix(vec3f(0.071,0.060,0.17), day, camera.cycle.w);
+    let clear = mix(vec3f(0.071,0.060,0.17), day, camera.cycle.w);
+    let w = camera.weather;
+    let grey = mix(vec3f(0.044,0.076,0.125),vec3f(0.63,0.75,0.86),camera.cycle.w);
+    let deck = grey * (1.-0.45*w.y+0.19*w.z);
+    return mix(clear,deck,max(0.88*w.x,w.w));
 }
 
-fn clear_day(ray: vec3f, mu: f32, high: f32) -> vec3f {
+fn clear_day(ray: vec3f, mu: f32, high: f32, horizon: vec3f) -> vec3f {
     // Approximate a curved atmosphere with a finite grazing path. Short
     // wavelengths scatter most, leaving a warm direct beam at low elevations.
     let up = max(ray.y, 0.);
@@ -32,10 +36,10 @@ fn clear_day(ray: vec3f, mu: f32, high: f32) -> vec3f {
     let twilight = mix(vec3f(0.055,0.036,0.16), vec3f(0.51,0.105,0.16),
                        exp(-8. * (up - 0.20) * (up - 0.20)));
     let radiance = scatter * beam * 1.68 + twilight * (1. - high);
-    return mix(air_horizon(ray),radiance,smoothstep(0.,0.46,up));
+    return mix(horizon,radiance,smoothstep(0.,0.46,up));
 }
 
-fn cloud_layer(ray: vec3f, high: f32, background: vec3f) -> vec3f {
+fn cloud_layer(ray: vec3f, high: f32, background: vec3f, horizon: vec3f) -> vec3f {
     // Intersect a drifting cloud deck. Blend it into haze near the horizon,
     // where tiny changes of viewing angle cover hundreds of blocks.
     let height = 88. - clamp(camera.air.z,-48.,64.);
@@ -48,7 +52,11 @@ fn cloud_layer(ray: vec3f, high: f32, background: vec3f) -> vec3f {
     let curl = ground_noise(p * 3. + vec2f(7.,9.) - shear,16.);
     let detail = ground_noise(p * 7. + vec2f(3.,15.) - shear.yx,16.);
     let mass = 0.61 * billow.x + 0.27 * curl.x + 0.12 * detail.x;
-    let opacity = smoothstep(0.51,0.608,mass) * smoothstep(0.045,0.22,ray.y);
+    // Let existing billows swell and coalesce as a front moves through.
+    // Keep their positions and gradients continuous through the transition.
+    let cover = camera.weather.x;
+    let thickness = mass + cover * 0.39;
+    let opacity = smoothstep(0.51,0.608,thickness) * smoothstep(0.045,0.22,ray.y);
     if opacity <= 0. { return background; }
 
     // Reuse the analytic noise gradients to light billows from the side
@@ -57,32 +65,42 @@ fn cloud_layer(ray: vec3f, high: f32, background: vec3f) -> vec3f {
     let normal = normalize(vec3f(-gradient.x,0.34,-gradient.y));
     let light = camera.sun.xyz;
     let facing = max(dot(normal,light),0.);
-    let rim = 1. - smoothstep(0.52,0.69,mass);
+    let rim = 1. - smoothstep(0.52,0.69,thickness);
     let silver = exp(10. * (dot(ray,light) - 1.));
     let shade = mix(vec3f(0.20,0.085,0.21),vec3f(0.35,0.47,0.68),high);
     let lit = mix(vec3f(1.55,0.66,0.30),vec3f(1.31,1.33,1.32),high);
     let sunlight = mix(shade,lit,0.13 + 0.50 * facing + 0.44 * rim)
                  + lit * silver * (0.19 + 1.8 * rim);
     let moonlight = vec3f(0.048,0.073,0.16) * (0.23 + 0.49 * facing + rim * (0.43 + silver));
-    return mix(background,mix(moonlight,sunlight,camera.cycle.w),opacity * 0.94);
+    // Thin patches in an overcast sky still transmit a broad halo. Dense
+    // rain clouds have a dark underside while snow diffuses the light.
+    let soft = 0.70 + 0.47*facing + 0.41*silver - 0.47*mass;
+    let overcast = horizon * soft * vec3f(0.81,0.92,1.);
+    let color = mix(mix(moonlight,sunlight,camera.cycle.w),overcast,cover);
+    return mix(background,color,opacity * 0.94);
 }
 
 fn sky(ray: vec3f) -> vec3f {
     let sun = camera.cycle.xyz;
     let daylight = camera.cycle.w;
     let high = smoothstep(0.10,0.63,sun.y);
+    let horizon = air_horizon(ray);
     let q = floor(ray * 170.) / 170.;
     var c = vec3f(0.);
     if daylight < 1. { c = night_sky(ray,q); }
     if daylight > 0. {
         let mu = clamp(dot(ray,sun),-1.,1.);
-        var day = clear_day(ray,mu,high);
+        var day = clear_day(ray,mu,high,horizon);
         day += mix(vec3f(1.40,0.61,0.22),vec3f(0.78,0.83,0.90),high) * exp(22. * (mu - 1.));
         if distance(q,sun) < 0.071 && ray.y > -0.02 {
             day = mix(vec3f(8.,5.6,2.8),vec3f(9.,8.7,8.1),high);
         }
         c = mix(c,day,daylight);
     }
-    if ray.y > 0.045 { c = cloud_layer(ray,high,c); }
+    // Veil the solar disc and stars even behind a gap in a thick deck.
+    let fog = camera.weather.w * air_density(camera.air.z);
+    c = mix(c,horizon,smoothstep(0.,1.,max(camera.weather.x,0.8*fog)));
+    if ray.y > 0.045 { c = cloud_layer(ray,high,c,horizon); }
+    c = mix(c,horizon,fog * (1. - 0.35*smoothstep(0.,0.68,ray.y)));
     return c;
 }

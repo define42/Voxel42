@@ -25,7 +25,7 @@ use voxel42_world::{
 const MAX_COLUMNS: usize = 64;
 const REACH: f32 = 7.;
 const CLOCK_INTERVAL: Duration = Duration::from_secs(15);
-const DAY_MS: u32 = 20 * 60 * 1000;
+const DAY_MS: u32 = voxel42_world::weather::DAY_SECONDS * 1000;
 const WORLD_VERSION: u32 = 7;
 const INCOMPATIBLE_WORLD: &str =
     "Incompatible Voxel42 world. Set VOXEL42_DB to a new file to start a fresh world.";

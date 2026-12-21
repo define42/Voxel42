@@ -7,7 +7,7 @@ use crate::{
     stream::{Stream, prepare_spawn},
     sun, texture,
 };
-use glam::{I64Vec2, I64Vec3, Vec3, i64vec3, vec3};
+use glam::{I64Vec2, I64Vec3, Vec3, Vec3Swizzles, i64vec3, vec3};
 use voxel42_world::{
     Block, Mapping, SIDE, Shape, World, chunk_of, in_bounds,
     player::{Hit, Player, Position, in_water, raycast, raycast_water},
@@ -185,6 +185,9 @@ impl Game {
     }
     pub fn follow_sun(&mut self) {
         self.cycle.preview(None);
+    }
+    pub fn preview_weather(&mut self, kind: &str) {
+        self.cycle.preview_weather(kind);
     }
     pub fn set_time_of_day(&mut self, phase: f64) {
         if phase.is_finite() {
@@ -483,12 +486,16 @@ impl Game {
             .map(|p| self.world.get(p))
             .filter(|b| b.is_plant())
             .map_or(0, Block::raw);
+        let now = self.clock.now();
+        self.renderer.weather =
+            self.cycle
+                .weather(self.world.seed(), self.player.feet.block.xz(), now);
         self.renderer.draw(
             &self.world,
             self.player.eye(),
             self.direction(),
             self.time,
-            self.cycle.sky(self.clock.now()),
+            self.cycle.sky(now),
             selected,
         )?;
         Ok(self.player.grounded)

@@ -11,6 +11,8 @@ mod mesh;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod pbr;
 #[cfg(any(test, target_arch = "wasm32"))]
+mod precipitation;
+#[cfg(any(test, target_arch = "wasm32"))]
 mod reflections;
 #[cfg(target_arch = "wasm32")]
 mod renderer;
@@ -23,7 +25,7 @@ mod texture;
 
 // Camera in voxel.wgsl, including the atmosphere, cascade transforms and ranges.
 #[cfg(any(test, target_arch = "wasm32"))]
-const CAMERA_ROWS: usize = 14 + cascade::COUNT * 4 + 1;
+const CAMERA_ROWS: usize = 15 + cascade::COUNT * 4 + 1;
 
 #[cfg(any(test, target_arch = "wasm32"))]
 const WORLD_SHADER: &str = concat!(
@@ -33,7 +35,9 @@ const WORLD_SHADER: &str = concat!(
     "\n",
     include_str!("renderer/air.wgsl"),
     "\n",
-    include_str!("renderer/water.wgsl")
+    include_str!("renderer/water.wgsl"),
+    "\n",
+    include_str!("renderer/precipitation.wgsl")
 );
 
 #[cfg(test)]

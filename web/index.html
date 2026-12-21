@@ -125,7 +125,7 @@
       </label>
       <label>View distance <output id="radius" for="distance">4</output><input type="range" min="2" max="8" value="4" id="distance"></label>
       <details id="lighting">
-        <summary>Lighting</summary>
+        <summary>Lighting and weather</summary>
         <label>Time of day
           <select id="sun-position">
             <option value="moving">Day and night</option>
@@ -134,6 +134,16 @@
             <option value="midday">Midday · South</option>
             <option value="evening">Evening · West</option>
             <option value="night">Midnight</option>
+          </select>
+        </label>
+        <label>Weather
+          <select id="weather">
+            <option value="auto">Regional</option>
+            <option value="clear">Clear</option>
+            <option value="cloudy">Cloudy</option>
+            <option value="rain">Rain</option>
+            <option value="snow">Snow</option>
+            <option value="fog">Fog</option>
           </select>
         </label>
         <label>Exposure <output id="exposure-value" for="exposure">1.0×</output><input type="range" min="0.5" max="2" step="0.1" value="1" id="exposure"></label>

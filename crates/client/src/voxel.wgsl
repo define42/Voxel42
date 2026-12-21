@@ -10,6 +10,7 @@ struct Camera {
     cycle: vec4f, // solar direction, day fraction
     volume: vec4f, // integer eye offset inside reflection field and enable flag
     air: vec4f, // wind-relative wrapped XZ, eye height, volumetric light enabled
+    weather: vec4f, // cloud cover, rain, snow, fog
     shadow_vp: array<mat4x4f, 3>,
     shadow_ranges: vec4f, // three radial splits, inverse tile size
 }
@@ -182,7 +183,18 @@ const peach = vec3f(1.,0.68,0.52);
 // and moon fade out before the maps switch direction at dawn and dusk.
 fn direct_power() -> f32 {
     let h = camera.cycle.y;
-    return smoothstep(0., 0.145, h) + 0.115 * smoothstep(0., 0.27, -h);
+    let power = smoothstep(0., 0.145, h) + 0.115 * smoothstep(0., 0.27, -h);
+    // Apply the same transmission to shadows, specular glints and shafts.
+    let w = camera.weather;
+    return power * (1.-0.86*w.x) * (1.-0.86*max(w.y,w.z)) * (1.-0.82*w.w);
+}
+
+// Scattered skylight is blue-grey under rain and brighter under snow.
+// Keep local emitters and the light inside sealed rooms independent.
+fn sky_filter() -> vec3f {
+    let w = camera.weather;
+    let overcast = vec3f(1.) - vec3f(0.13,0.07,0.04) * w.x;
+    return overcast - vec3f(0.24,0.19,0.12) * w.y + vec3f(0.22,0.18,0.16) * w.z;
 }
 
 fn night_sky(ray: vec3f, q: vec3f) -> vec3f {
@@ -391,7 +403,8 @@ fn irradiance(face: vec3f, n: vec3f, sky: f32, direct: f32) -> vec3f {
     let sun_color = mix(vec3f(0.40,0.65,1.),sunlight_tint,camera.cycle.w);
     let incidence = max(0., dot(n,camera.sun.xyz));
     let diffuse = incidence + 0.28 * max(face.y,0.) * (1.-high);
-    return mix(vec3f(1.), ambient, smoothstep(0.,0.74,sky)*camera.cycle.w) + direct * diffuse * sun_color;
+    return mix(vec3f(1.), ambient * sky_filter(), smoothstep(0.,0.74,sky)*camera.cycle.w)
+           + direct * diffuse * sun_color;
 }
 
 // Along a ray the slope height is piecewise linear. Split the interval at
@@ -471,7 +484,7 @@ fn trace_blocks(origin: vec3f, dir: vec3f, sky: f32) -> vec4f {
     let direct = max(0.,dot(normal,camera.sun.xyz)) * direct_power() * step(0.99,light.x);
     let ambient = mix(vec3f(0.04,0.08,0.18),vec3f(0.65,0.71,0.83),camera.cycle.w);
     let emission = materials[row].emission.rgb;
-    var color = base * ((ambient + direct) * light.x*light.x + light.yzw*light.yzw);
+    var color = base * ((ambient * sky_filter() + direct) * light.x*light.x + light.yzw*light.yzw);
     if any(emission > vec3f(0.)) { color = base * emission * 2.2; }
     // Fade relative to the viewer, independent of the snapped field origin.
     let fade = 1. - smoothstep(7.,10.,travel);
@@ -517,7 +530,7 @@ fn shade(m: Material, s: Surface, light: vec3f, exposure: vec2f,
     let environment = mix(tint, vec3f(0.30,0.26,0.36), rough * rough);
     let fresnel = f0 + (max(vec3f(1. - rough), f0) - f0) * fifth(1. - nv);
     let background = mix(vec3f(0.034,0.046,0.12),environment,camera.cycle.w);
-    var radiance = background * (0.42 * exposure.x * exposure.x);
+    var radiance = background * sky_filter() * (0.42 * exposure.x * exposure.x);
     // The highest-reflectance finishes (slate and crystal) resolve
     // individual blocks. Matte surfaces keep the broad sky response.
     if camera.volume.w > 0.5 && m.surface.z >= 0.045 && length(ray) < 12. {

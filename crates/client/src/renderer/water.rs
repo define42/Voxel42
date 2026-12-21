@@ -119,9 +119,9 @@ impl Water {
         encoder: &mut CommandEncoder,
         output: &TextureView,
         indices: &Buffer,
-        offsets: &Buffer,
-        start: u64,
+        (offsets, start): (&Buffer, u64),
         batches: &[(&Batch, super::Origin)],
+        depth_store: StoreOp,
     ) -> u32 {
         let targets = self.targets.as_ref().unwrap();
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -139,7 +139,7 @@ impl Water {
                 view: &targets.depth,
                 depth_ops: Some(Operations {
                     load: LoadOp::Load,
-                    store: StoreOp::Discard,
+                    store: depth_store,
                 }),
                 stencil_ops: None,
             }),

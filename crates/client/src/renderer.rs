@@ -1,6 +1,7 @@
 mod air;
 mod monsters;
 mod post;
+mod precipitation;
 mod shadows;
 mod water;
 
@@ -19,6 +20,7 @@ use voxel42_world::{
     SIDE, World, chunk_of,
     combat::Monster,
     player::{Position, in_water},
+    weather::Weather,
 };
 use web_sys::HtmlCanvasElement;
 use wgpu::{
@@ -160,6 +162,9 @@ pub struct Renderer {
     distance: TextureView,
     post: post::Post,
     water: water::Water,
+    precipitation: precipitation::Precipitation,
+    pub weather: Weather,
+    terrain_revision: u64,
     air: air::Air,
     pub volumetrics: bool,
     shadows: shadows::Shadows,
@@ -339,6 +344,8 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let air = air::Air::new(&device, &shader, &camera, &shadows);
+        let precipitation =
+            precipitation::Precipitation::new(&device, &shader, &camera, config.format);
         let tile = texture::SIZE as u32;
         let atlas = device.create_texture_with_data(
             &queue,
@@ -463,6 +470,9 @@ impl Renderer {
             surface,
             post,
             water,
+            precipitation,
+            weather: Weather::default(),
+            terrain_revision: 0,
             shadows,
             hdr,
             revision: 0,
@@ -510,8 +520,9 @@ impl Renderer {
             "Shadows off"
         };
         let body = if sky.sun.y >= 0. { "Sun" } else { "Moon" };
+        let w = self.weather;
         format!(
-            "{format} · {shadows} · {body} {:.0}°\nTime {} · Reflections {} · Rays {}",
+            "{format} · {shadows} · {body} {:.0}°\nTime {} · Reflections {} · Rays {}\nWeather {} · Cloud {:.0}% · Mist {:.0}%",
             sky.light().y.asin().to_degrees(),
             sky.display(),
             if self.reflections { "on" } else { "off" },
@@ -519,7 +530,10 @@ impl Renderer {
                 "on"
             } else {
                 "off"
-            }
+            },
+            w.label(),
+            w.cloud * 100.,
+            w.fog * 100.
         )
     }
 
@@ -546,15 +560,22 @@ impl Renderer {
         self.stats
     }
 
-    pub fn remove_column(&mut self, column: I64Vec2) {
+    // Moving creatures and explorers invalidate shadows but have no effect
+    // on which parts of the world shelter players from rain or snow.
+    fn terrain_changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        self.terrain_revision = self.terrain_revision.wrapping_add(1);
+    }
+
+    pub fn remove_column(&mut self, column: I64Vec2) {
+        self.terrain_changed();
         self.field.column_changed(column);
         self.columns.remove(&column);
         self.lighting.remove(column);
     }
 
     pub fn update_column(&mut self, world: &World, column: I64Vec2) {
-        self.revision = self.revision.wrapping_add(1);
+        self.terrain_changed();
         self.field.column_changed(column);
         let meshes = self.columns.entry(column).or_default();
         meshes.clear();
@@ -579,7 +600,7 @@ impl Renderer {
         // A source can wet an adjacent slope, changing the water face on
         // the far side of the slope. Vertical stacking needs one cell.
         // Changes to distant shadows only invalidate the depth atlas.
-        self.revision = self.revision.wrapping_add(1);
+        self.terrain_changed();
         self.field.invalidate();
         let mut dirty = HashSet::new();
         for &p in edits {
@@ -721,6 +742,8 @@ impl Renderer {
             }
         }
         let submerged = in_water(world, eye);
+        let weather = self.weather;
+        let falling = !submerged && weather.rain + weather.snow > 0.001;
         let rays = self.volumetrics
             && self.cast_shadows
             && !submerged
@@ -745,6 +768,7 @@ impl Renderer {
             sky.sun.extend(daylight),
             field.extend(f32::from(self.reflections)),
             sky.air(eye).extend(f32::from(rays)),
+            glam::vec4(weather.cloud, weather.rain, weather.snow, weather.fog),
         ];
         use CurrentSurfaceTexture::*;
         let frame = match self.surface.get_current_texture() {
@@ -911,7 +935,7 @@ impl Renderer {
                     view: &self.depth,
                     depth_ops: Some(Operations {
                         load: LoadOp::Clear(1.),
-                        store: if wet {
+                        store: if wet || falling {
                             StoreOp::Store
                         } else {
                             StoreOp::Discard
@@ -951,15 +975,30 @@ impl Renderer {
                     &mut encoder,
                     &self.post.scene,
                     &self.indices,
-                    &self.offsets,
-                    start,
+                    (&self.offsets, start),
                     &liquids,
+                    if falling {
+                        StoreOp::Store
+                    } else {
+                        StoreOp::Discard
+                    },
                 );
             }
             self.stats = [total, count, triangles];
         }
         self.post
             .draw(&mut encoder, &self.queue, &view, self.bloom, self.exposure);
+        if falling {
+            self.stats[2] += self.precipitation.draw(
+                &mut encoder,
+                &self.queue,
+                &view,
+                &self.depth,
+                world,
+                eye,
+                self.terrain_revision,
+            );
+        }
         self.queue.submit([encoder.finish()]);
         frame.present();
         Ok(())

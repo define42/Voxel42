@@ -105,6 +105,19 @@ The test visits all ten destinations in seed 42 without adding blocks, waits for
 
 The Rust tests check climate ranges, the surface at chunk boundaries beyond 2⁵³, representative terrain and vegetation, stable column signatures, and a cross-column pine branch after mining and eviction. They also cut wild reeds, golden grass and a thorn bush and verify that the ground stays intact after a reload. The server test mines natural snow, restarts with a different default seed and verifies that the saved seed and single removal take precedence.
 
+## Regional weather
+
+Run these checks against `make run` with the [browser test dependencies](#browser-bridge-test).
+
+```sh
+node tools/weather.mjs http://localhost:8080
+node tools/weather.mjs http://localhost:8080 --webgpu
+```
+
+The [weather test](../tools/weather.mjs) advances through a day on seed 42 and saves screenshots to `dist/weather/`. At local noon it visits the crossing, Snowlands and desert without advancing time. It checks for rain, snow and dry conditions respectively. It also checks the return to regional weather after a solo preview. A roof over the entire particle area must remove all precipitation triangles. Removing one block must restore just a portion of them.
+
+The [bridge test](../tools/bridge.mjs) verifies that the weather menu is locked online and a weather parameter in the join link has no effect. After a delayed join and clock correction, it compares the F3 weather, cloud and mist readings on both banks. Rust tests cover the day boundary, travel across negative and distant coordinates, and roof edits.
+
 ## Growing and harvesting plants
 
 With the same browser dependencies and `make run` active, run both renderers from a second terminal.
