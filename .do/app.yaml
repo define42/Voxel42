@@ -13,7 +13,7 @@ services:
     envs:
       - key: VOXEL42_MAX_PLAYERS
         scope: RUN_TIME
-        value: "32"
+        value: "1024"
     health_check:
       http_path: /index.html
 ingress:

@@ -24,7 +24,7 @@ If the host restarts, select **Rejoin world** to load the latest snapshot. Playe
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
 | `VOXEL42_ADDR` | `127.0.0.1:8080` | Bind address and port. With Make, `PORT=9000` sets the port when the address is omitted. |
-| `VOXEL42_MAX_PLAYERS` | `32` | Maximum concurrent WebSocket connections for one world. Set an integer from 1 to 65,535 and restart the server. |
+| `VOXEL42_MAX_PLAYERS` | `1024` | Maximum concurrent WebSocket connections for one world. Set an integer from 1 to 65,535 and restart the server. |
 | `VOXEL42_DB` | `voxel42-v4.sqlite3` | Path to a writable SQLite database. |
 | `VOXEL42_SEED` | `42` | Unsigned 32-bit seed for a new database. An existing database retains its seed. |
 | `VOXEL42_WEB` | `web` | Directory containing the built browser client. |

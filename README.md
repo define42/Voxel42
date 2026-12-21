@@ -32,7 +32,7 @@ Open [localhost:8080](http://localhost:8080/) and click the world to look around
 
 For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42-v4.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
 
-The multiplayer server defaults to **32 simultaneous players**. To change the limit, start it with `VOXEL42_MAX_PLAYERS=64 make multiplayer`. The online counter shows the whole world. Each browser only receives nearby players and terrain changes. Use the [load test](docs/testing.md#multiplayer-load-test) to check capacity on your hardware.
+The multiplayer server defaults to **1,024 simultaneous players**. To change the limit, start it with `VOXEL42_MAX_PLAYERS=64 make multiplayer`. The online counter shows the whole world. Each browser only receives nearby players and terrain changes. Use the [load test](docs/testing.md#multiplayer-load-test) to check capacity on your hardware.
 
 The first build downloads the Rust WebAssembly target and dependencies. If the matching `wasm-bindgen` CLI is missing, Make installs it under `target/wasm-tools` in this checkout. Later runs reuse the build tools and compiled dependencies.
 

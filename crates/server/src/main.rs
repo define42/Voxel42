@@ -73,7 +73,7 @@ struct Server {
 
 fn player_limit(value: Option<&str>) -> Result<usize, &'static str> {
     value
-        .unwrap_or("32")
+        .unwrap_or("1024")
         .parse::<std::num::NonZeroU16>()
         .map(|n| usize::from(n.get()))
         .map_err(|_| "VOXEL42_MAX_PLAYERS must be an integer from 1 to 65535")
@@ -256,8 +256,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn capacity_defaults_and_limits() {
-    assert_eq!(player_limit(None), Ok(32));
-    for n in [1, 64, 128, 256, 65535] {
+    assert_eq!(player_limit(None), Ok(1024));
+    for n in [1, 32, 64, 128, 256, 1024, 65535] {
         assert_eq!(player_limit(Some(&n.to_string())), Ok(n));
     }
     for value in ["", "0", "65536", "-2", "ten", "0.5"] {
