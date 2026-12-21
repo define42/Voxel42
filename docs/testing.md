@@ -206,6 +206,8 @@ A final check replaces the striped bed with sand, fills the pool with still wate
 
 The [water renderer](../crates/client/src/renderer/water.wgsl) reads the opaque scene and a two-byte per-pixel distance map with 1/128-block precision. The nearest water surface uses that distance to estimate water depth, distort the view of the bed and reject foreground objects at the shoreline. A second scene color target is allocated on demand. The water pass is skipped when no water is visible and the camera is dry.
 
+For a shoreline check, visit [seed 42 at X = 2, Z = −447](http://localhost:8080/?seed=42&x=2&z=-447) and look west along the beach. The surface at Y = 3.875 should meet the sand without a vertical sheet or a foam line at the grid boundary. The [mesh tests](../crates/client/src/mesh/water.rs) cover this exact shore, a submerged ramp across a vertical chunk boundary, and the exposed water area for all nine upright slope shapes in four directions at four water levels. Player tests check the wet interval between the sloping bed and the surface.
+
 Run `make test` for the [flow rules](../crates/world/src/water.rs), swimming, ramp exits, mesh seams, server validation and transaction rollback. The [browser bridge test](#browser-bridge-test) covers multiplayer persistence and drainage.
 
 ## Rendering benchmark

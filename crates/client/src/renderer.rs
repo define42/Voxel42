@@ -569,7 +569,8 @@ impl Renderer {
         streamed: bool,
     ) {
         // A subscription snapshot can change thousands of cells at once.
-        // The mesh only needs a one-cell margin for AO and adjacency.
+        // A source can wet an adjacent slope, changing the water face on
+        // the far side of the slope. Vertical stacking needs one cell.
         // Changes to distant shadows only invalidate the depth atlas.
         self.revision = self.revision.wrapping_add(1);
         self.field.invalidate();
@@ -581,8 +582,9 @@ impl Renderer {
                 let key = chunk_of(p);
                 self.columns.entry(I64Vec2::new(key.x, key.z)).or_default();
             }
-            let lo = chunk_of(p - I64Vec3::ONE);
-            let hi = chunk_of(p + I64Vec3::ONE);
+            let margin = I64Vec3::new(2, 1, 2);
+            let lo = chunk_of(p - margin);
+            let hi = chunk_of(p + margin);
             for z in lo.z..=hi.z {
                 for x in lo.x..=hi.x {
                     for y in lo.y..=hi.y {

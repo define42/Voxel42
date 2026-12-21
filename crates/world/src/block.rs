@@ -247,6 +247,18 @@ impl Block {
         corners
     }
 
+    /// Endpoints as seen from outside a vertical face, ordered left to right.
+    pub fn edge_bounds(self, normal: IVec3) -> [[f32; 2]; 2] {
+        self.bounds_at_corners()
+            .map(|[nw, ne, se, sw]| match normal {
+                IVec3::NEG_Z => [ne, nw],
+                IVec3::X => [se, ne],
+                IVec3::Z => [sw, se],
+                IVec3::NEG_X => [nw, sw],
+                _ => unreachable!(),
+            })
+    }
+
     /// Lower and upper surface heights at the four unit-square corners.
     pub fn bounds_at_corners(self) -> [[f32; 4]; 2] {
         let shape = self.shape();

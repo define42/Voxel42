@@ -162,6 +162,8 @@ From the [seed 42 spawn](http://localhost:8080/?seed=42), walk straight ahead in
 
 **Build a waterfall.** Select **Water spring** with **=** or the blue toolbar slot. Aim at the top of a ledge and press **E** or tap **Pour**. A spring flows down open drops first and spreads sideways where supported. Each path travels up to seven cells. Build a wall to divert it, dig a channel to guide it or aim at the spring and press **Q** or tap **Scoop** to drain it. Streams can wash away plants.
 
+On sloped banks, water covers the low part of each ramp or corner up to the waterline. Try the [sandy inlet on seed 42](http://localhost:8080/?seed=42&x=49&z=-422) and turn south. The water and sand share a cell. To scoop water, aim at a water block beside the slope. To mine the sand, select a building material.
+
 Generated rivers and lakes hold still water. You can scoop it one cell at a time. Only springs feed streams, so digging under a lake leaves the surrounding water in place. Select a building material to mine the bed through the water or replace water with a block. In multiplayer, everyone nearby sees the same flow and the server saves it with the edit.
 
 Look straight down to see the shallows, then lower your viewing angle to see the sky and banks reflected in the ripples. The water absorbs more red light with depth. **M → Lighting → Block reflections** toggles reflections of nearby solid blocks. Sky reflections and refraction stay on. See the [water tests](docs/testing.md#water-and-swimming) for the rendering and gameplay checks.

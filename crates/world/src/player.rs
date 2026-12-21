@@ -49,9 +49,19 @@ const MAX: Vec3 = Vec3::new(0.3, 1.8, 0.3);
 
 const EPS: f32 = 1e-5;
 
-/// Water can stop below the upper grid plane. Stacked cells are full.
+// The free surface is level, but the bed may rise through it within a cell.
+// Use the same local column for the camera, feet and buoyancy.
+fn water_interval(world: &World, cell: I64Vec3, offset: Vec3) -> std::ops::Range<f32> {
+    let surface = world.water_height(cell);
+    if surface == 0. {
+        return 0.0..0.0;
+    }
+    let bed = world.get(cell).surface_height(offset.x, offset.z);
+    bed..surface
+}
+
 pub fn in_water(world: &World, p: Position) -> bool {
-    p.offset.y < world.water_height(p.block)
+    water_interval(world, p.block, p.offset).contains(&p.offset.y)
 }
 
 /// Columns touched by the body, excluding mere contact along a grid line.
@@ -128,9 +138,10 @@ impl Player {
         let head = feet + MAX.y;
         let mut depth = 0.;
         for layer in 0..head.ceil() as i64 {
-            let height = world.water_height(self.feet.block + I64Vec3::Y * layer);
-            let bottom = layer as f32;
-            depth += ((bottom + height).min(head) - bottom.max(feet)).max(0.);
+            let cell = self.feet.block + I64Vec3::Y * layer;
+            let wet = water_interval(world, cell, self.feet.offset);
+            let base = layer as f32;
+            depth += ((base + wet.end).min(head) - (base + wet.start).max(feet)).max(0.);
         }
         depth
     }
@@ -485,6 +496,48 @@ mod tests {
         let bed = raycast(&world, at(2.5), Vec3::NEG_Y, 7.).unwrap();
         assert_eq!(bed.block, origin - I64Vec3::Y);
         assert_eq!(world.edit_target(bed, Block::BRICK), Some(origin));
+    }
+
+    #[test]
+    fn a_sandy_shore_is_wet_only_between_the_bed_and_the_waterline() {
+        let mut world = World::default();
+        let bank = I64Vec3::new(1 << 60, 3, -(1 << 60) - 1);
+        let at = |y, z| Position::new(bank, vec3(0.5, y, z));
+        world.set(bank, Block::SAND.with_shape(Shape::Ramp).unwrap());
+        world.set(bank + I64Vec3::Z, Block::WATER);
+        // The ramp rises northwards, crossing the waterline at Z = 1/8.
+        assert!(!in_water(&world, at(0.25 - EPS, 0.75)));
+        assert!(in_water(&world, at(0.25, 0.75)));
+        assert!(!in_water(&world, at(0.875, 0.75)));
+        assert!(!in_water(&world, at(0.8, 0.0625)));
+        assert_eq!(Player::new(at(0.5, 0.75)).immersion(&world), 0.375);
+        assert_eq!(Player::new(at(0.875, 0.125)).immersion(&world), 0.);
+
+        // A skim over the sand has no independently scoopable block.
+        let eye = at(1.5, 0.75);
+        assert!(raycast_water(&world, eye, Vec3::NEG_Y, 2.).is_none());
+        assert_eq!(raycast(&world, eye, Vec3::NEG_Y, 2.).unwrap().block, bank);
+        let source = raycast_water(&world, at(0.5, 0.75), Vec3::Z, 1.).unwrap();
+        assert_eq!(source.block, bank + I64Vec3::Z);
+    }
+
+    #[test]
+    fn immersion_over_submerged_corners_starts_at_the_folded_surface() {
+        let mut world = World::default();
+        world.set(I64Vec3::Y, Block::WATER);
+        for (shape, bed) in [
+            (Shape::Inner, 0.625),
+            (Shape::Outer, 0.25),
+            (Shape::LowInner, 0.3125),
+            (Shape::HighOuter, 0.625),
+        ] {
+            world.set(I64Vec3::ZERO, Block::SAND.with_shape(shape).unwrap());
+            let at = |y| vec3(0.625, y, 0.75);
+            assert!(!in_water(&world, at(bed - EPS).into()));
+            assert!(in_water(&world, at(bed).into()));
+            assert!(in_water(&world, at(1.0 - EPS).into()));
+            assert_eq!(Player::new(at(0.)).immersion(&world), 1.8 - bed);
+        }
     }
 
     #[test]

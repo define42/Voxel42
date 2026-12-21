@@ -115,11 +115,15 @@ struct CornerLight {
 /// solid chunk now does 27 hash lookups instead of at least 24,576.
 struct Neighbors<'a> {
     cells: [Option<&'a [Block]>; 27],
+    sea_y: Option<i64>,
 }
 
 impl<'a> Neighbors<'a> {
     fn new(world: &'a World, key: I64Vec3) -> Self {
         Self {
+            sea_y: world
+                .seed()
+                .map(|_| voxel42_world::WATER_LEVEL - key.y * SIDE),
             cells: std::array::from_fn(|i| {
                 let i = i as i64;
                 world.chunk_blocks(key + i64vec3(i % 3, i / 9, i / 3 % 3) - I64Vec3::ONE)
@@ -193,9 +197,11 @@ pub fn build_chunk(
     let neighbors = Neighbors::new(world, key);
     for (p, block) in world.blocks(key) {
         let local = (p - key * SIDE).as_ivec3();
-        if block.is_water() {
+        if block.is_water() || block.shape() != Shape::Cube {
             neighbors.liquid(&mut water, lights, local, block);
-            continue;
+            if block.is_water() {
+                continue;
+            }
         }
         if block.is_plant() {
             plants.push(foliage::Plant::new(

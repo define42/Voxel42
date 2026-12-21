@@ -68,7 +68,8 @@ fn water_vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location
     let mask = u32(grain.x);
     let banks = vec4f(vec4u(mask,mask >> 1u,mask >> 2u,mask >> 3u) & vec4u(1u));
     let visibility = vec2f((material.xy >> vec2u(4u)) & vec2i(15));
-    let selected = all(origin + cell + 0.5 == camera.selected.xyz);
+    // A wet slope still belongs to the terrain selection pass.
+    let selected = grain.y == 0 && all(origin + cell + 0.5 == camera.selected.xyz);
     let ray = (pos + origin) - camera.eye_time.xyz;
     return WaterVertex(camera.view_proj * vec4f(ray,1.), ray, pos-cell, n, banks,
                        vec4f(light.xyz * 1.275,visibility.x/15.), visibility.y, f32(selected));

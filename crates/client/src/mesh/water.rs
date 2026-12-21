@@ -1,17 +1,15 @@
-//! Emit just the boundary between air and water. Shared faces between
-//! different levels need only the exposed vertical strip.
+//! Mesh the free surface and exposed sides of a water volume. A ramp and
+//! the water over it occupy different parts of the same cell.
 use super::{NORMALS, Neighbors, Vertex};
-use crate::lighting::LightMap;
-use glam::{IVec3, Vec3};
+use crate::lighting::{Light, LightMap};
+use glam::{IVec3, Vec2, Vec3, vec2, vec3};
 use voxel42_world::{Block, Shape};
 
 impl Neighbors<'_> {
     fn level(&self, cell: IVec3, b: Block) -> f32 {
-        if self.get(cell + IVec3::Y).is_water() {
-            1.
-        } else {
-            b.water_height()
-        }
+        b.water_fill(self.sea_y == Some(i64::from(cell.y)), |d| {
+            self.get(cell + d)
+        })
     }
 
     pub(super) fn liquid(
@@ -22,53 +20,182 @@ impl Neighbors<'_> {
         b: Block,
     ) {
         let height = self.level(cell, b);
-        let light = lights.get(cell);
-        let center = cell.as_vec3() + 0.5;
-        let mut banks = 0;
-        for (i, d) in [IVec3::NEG_X, IVec3::X, IVec3::NEG_Z, IVec3::Z]
-            .into_iter()
-            .enumerate()
-        {
-            if self.get(cell + d).is_solid() {
-                banks |= 1 << i;
-            }
+        if height == 0. {
+            return;
         }
-        for (i, normal) in NORMALS.into_iter().enumerate() {
-            let neighbor = self.get(cell + normal);
-            if neighbor.is_solid()
-                && neighbor.shape() == Shape::Cube
-                && (normal.y != 1 || height == 1.)
-            {
-                continue;
-            }
-            let mut bottom = 0.;
-            if neighbor.is_water() {
-                if normal.y != 0 {
-                    continue;
-                }
-                bottom = self.level(cell + normal, neighbor);
-                if bottom >= height {
+        // A solid cell has no propagated skylight. Use the open space
+        // above the bed for the water lying on its sloping face.
+        let mut water = Water {
+            vertices,
+            cell: cell.as_vec3(),
+            block: b,
+            height,
+            light: lights.get(if b.is_water() { cell } else { cell + IVec3::Y }),
+            banks: 0,
+        };
+        for (bit, face) in [1, 0, 5, 4].into_iter().enumerate() {
+            let d = NORMALS[face];
+            let neighbor = self.get(cell + d);
+            if neighbor.is_solid() && neighbor.edge_bounds(-d)[1].into_iter().all(|h| h >= height) {
+                water.banks |= 1 << bit;
+                if !neighbor.inverted() {
                     continue;
                 }
             }
-            let n = normal.as_vec3();
-            let v = if normal.y != 0 { Vec3::NEG_Z } else { Vec3::Y };
-            let u = v.cross(n);
-            for (s, t) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
-                let corner = (n + u * (2 * s - 1) as f32 + v * (2 * t - 1) as f32) * 0.5;
-                let mut p = center + corner;
-                p.y = cell.y as f32 + if corner.y < 0. { bottom } else { height };
-                let mut vertex = Vertex::new(p, [s, t, i as i8, -4], light.rgb());
-                vertex.set_visibility([light.sky(), b.state()]);
-                vertex.grain = [banks, 0];
-                // Store the integer corner flags independently of the surface
-                // height. The water tool highlights one complete source cell.
-                vertex.light[3] = u8::from(corner.x > 0.)
-                    | (u8::from(p.y == cell.y as f32 + 1.) << 1)
-                    | (u8::from(corner.z > 0.) << 2);
-                vertices.push(vertex);
+            let bottom = self.level(cell + d, neighbor);
+            if bottom < height {
+                water.side(face, bottom, neighbor);
             }
         }
+        let above = self.get(cell + IVec3::Y);
+        if !above.is_water() && !(height == 1. && above.is_solid() && !above.inverted()) {
+            water.surface();
+        }
+        // Water above an upright slope continues down to the actual bed.
+        // Never draw the flat underside of the upper cell inside that water.
+        let below = self.get(cell - IVec3::Y);
+        if b.is_water() && !below.is_water() && !below.is_solid() {
+            water.quad(3, [Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Z, Vec3::Z]);
+        }
+    }
+}
+
+struct Water<'a> {
+    vertices: &'a mut Vec<Vertex>,
+    cell: Vec3,
+    block: Block,
+    height: f32,
+    light: Light,
+    banks: i16,
+}
+
+impl Water<'_> {
+    fn quad(&mut self, face: usize, corners: [Vec3; 4]) {
+        let liquid = self.block.is_water();
+        let state = if liquid { self.block.state() } else { 0 };
+        for offset in corners {
+            let mut v = Vertex::new(self.cell + offset, [0, 0, face as i8, -4], self.light.rgb());
+            v.set_visibility([self.light.sky(), state]);
+            v.grain = [self.banks, i16::from(!liquid)];
+            // Only a vertex exactly on the next grid plane belongs to
+            // the high corner. Clipped positions may be fractional.
+            v.light[3] = u8::from(offset.x == 1.)
+                | (u8::from(offset.y == 1.) << 1)
+                | (u8::from(offset.z == 1.) << 2);
+            self.vertices.push(v);
+        }
+    }
+
+    fn surface(&mut self) {
+        let h = self.height;
+        let b = self.block;
+        let mut rect = |x0, z0, x1, z1| {
+            let corners =
+                [(x0, z1), (x1, z1), (x1, z0), (x0, z0)].map(|(x, z)| match b.orientation() / 4 {
+                    0 => vec3(x, h, z),
+                    1 => vec3(1. - z, h, x),
+                    2 => vec3(1. - x, h, 1. - z),
+                    _ => vec3(z, h, 1. - x),
+                });
+            self.quad(2, corners);
+        };
+        if b.is_water() {
+            rect(0., 0., 1., 1.);
+            return;
+        }
+        // In the unrotated cell the ramp rises northward and the other
+        // fold rises eastward. Inner corners use max, outer corners min.
+        // Intersect those two planes with the horizontal waterline.
+        let bed = b.bounds_at_corners()[1];
+        let lo = bed.into_iter().fold(1., f32::min);
+        let hi = bed.into_iter().fold(0., f32::max);
+        if h >= hi {
+            rect(0., 0., 1., 1.);
+        } else if h > lo {
+            let t = (h - lo) / (hi - lo);
+            match b.shape().profile() {
+                Shape::Ramp => rect(0., 1. - t, 1., 1.),
+                Shape::Inner => rect(0., 1. - t, t, 1.),
+                Shape::Outer => {
+                    rect(0., 0., t, 1.);
+                    rect(t, 1. - t, 1., 1.);
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    fn side(&mut self, face: usize, bottom: f32, neighbor: Block) {
+        let d = NORMALS[face];
+        let n = d.as_vec3();
+        let u = Vec3::Y.cross(n);
+        let at = |v: Vec2| (Vec3::ONE + n + u * (2. * v.x - 1.)).with_y(0.) * 0.5 + Vec3::Y * v.y;
+        let mut edge = Side::strip(bottom, self.height);
+        if !self.block.is_water() {
+            edge.clip(self.block.edge_bounds(d)[1], false);
+        }
+        if neighbor.is_solid() {
+            let ceiling = neighbor.inverted();
+            let mut limit = neighbor.edge_bounds(-d)[usize::from(!ceiling)];
+            limit.reverse();
+            edge.clip(limit, ceiling);
+        }
+        // Clipping a rectangle against two linear edges leaves at most
+        // six corners. Pair triangles in a fan for the shared quad buffer.
+        for i in (1..edge.len.saturating_sub(1)).step_by(2) {
+            self.quad(
+                face,
+                [0, i, i + 1, (i + 2).min(edge.len - 1)].map(|j| at(edge.points[j])),
+            );
+        }
+    }
+}
+
+struct Side {
+    points: [Vec2; 6],
+    len: usize,
+}
+
+impl Side {
+    fn strip(lo: f32, hi: f32) -> Self {
+        Self {
+            points: [
+                vec2(0., lo),
+                vec2(1., lo),
+                vec2(1., hi),
+                vec2(0., hi),
+                Vec2::ZERO,
+                Vec2::ZERO,
+            ],
+            len: 4,
+        }
+    }
+
+    // Clip an exposed side against the rising bed or an inverted overhang.
+    fn clip(&mut self, [a, b]: [f32; 2], ceiling: bool) {
+        if self.len == 0 {
+            return;
+        }
+        let distance = |p: Vec2| {
+            let dy = p.y - (a + (b - a) * p.x);
+            if ceiling { -dy } else { dy }
+        };
+        let old = self.points;
+        let mut prev = old[self.len - 1];
+        let mut n = 0;
+        for &p in &old[..self.len] {
+            let (u, v) = (distance(prev), distance(p));
+            if u * v < 0. {
+                self.points[n] = prev.lerp(p, u / (u - v));
+                n += 1;
+            }
+            if v >= 0. {
+                self.points[n] = p;
+                n += 1;
+            }
+            prev = p;
+        }
+        self.len = n;
     }
 }
 
@@ -111,5 +238,106 @@ mod tests {
         let neighbor = build_chunk(&w, I64Vec3::X, &lights).2;
         assert_eq!(neighbor.len(), 20);
         assert!(neighbor.iter().all(|v| v.material[2] != 1));
+    }
+
+    #[test]
+    fn wet_surface_covers_exactly_the_low_part_of_each_slope() {
+        let lights = LightMap::uniform(Light::SKY);
+        for shape in Shape::ALL.into_iter().skip(1) {
+            for turn in [0, 4, 8, 12] {
+                let id = Block::SAND.with_shape(shape).unwrap().id();
+                let bed = Block::new(id, 0, turn).unwrap();
+                for state in [0, 2, 5, 8] {
+                    let source = Block::new(Block::WATER.id(), state, 0).unwrap();
+                    let h = source.water_height();
+                    let mut w = World::default();
+                    w.set(I64Vec3::ZERO, bed);
+                    w.set(bed.rotate(IVec3::Z).as_i64vec3(), source);
+                    let neighbors = Neighbors::new(&w, I64Vec3::ZERO);
+                    let mut vertices = Vec::new();
+                    neighbors.liquid(&mut vertices, &lights, IVec3::ZERO, bed);
+                    let mut area = 0.;
+                    for quad in vertices.as_chunks::<4>().0 {
+                        let [a, b, _, d] = quad.map(|v| Vec3::from_array(v.position));
+                        let normal = quad[0].material[2];
+                        if normal == 2 {
+                            let size = (b - a).cross(d - a).y;
+                            assert!(size > 0.);
+                            area += size;
+                        }
+                        for v in quad {
+                            let [x, y, z] = v.position;
+                            assert!(y >= bed.surface_height(x, z) - 1e-6 && y <= h + 1e-6);
+                            assert_eq!(v.grain[1], 1, "the sand owns the selection");
+                            if normal == 2 {
+                                assert_eq!(y, h);
+                            }
+                        }
+                    }
+                    // Every possible flow height is an exact multiple of 1/64.
+                    // Midpoint samples count the area without repeating the
+                    // mesher's shape or orientation calculations.
+                    let mut wet = 0;
+                    for z in 0..64 {
+                        for x in 0..64 {
+                            let at = |i| (i as f32 + 0.5) / 64.;
+                            wet += u32::from(bed.surface_height(at(x), at(z)) < h);
+                        }
+                    }
+                    assert_eq!(
+                        area * 4096.,
+                        wet as f32,
+                        "{shape:?} turn {turn} state {state}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn seed_42_beach_has_no_water_wall_or_foam_at_the_grid_line() {
+        let mut world = World::seeded(42);
+        let p = i64vec3(2, 3, -447);
+        let key = voxel42_world::chunk_of(p);
+        world.load_column(glam::i64vec2(key.x, key.z));
+        let local = (p - key * SIDE).as_ivec3();
+        let bed = world.get(p + I64Vec3::Z);
+        assert_eq!(world.get(p), Block::WATER);
+        assert_eq!(bed.material(), Block::SAND);
+        assert_eq!(bed.shape(), Shape::Ramp);
+        let lights = LightMap::build(&world, key);
+        let neighbors = Neighbors::new(&world, key);
+        let mut faces = Vec::new();
+        neighbors.liquid(&mut faces, &lights, local, Block::WATER);
+        assert!(faces.iter().all(|v| v.material[2] != 4));
+        let top = faces.iter().find(|v| v.material[2] == 2).unwrap();
+        assert_eq!(top.grain[0] & 8, 0);
+        faces.clear();
+        neighbors.liquid(&mut faces, &lights, local + IVec3::Z, bed);
+        assert!(faces.iter().all(|v| v.material[2] != 5));
+        let surface: Vec<_> = faces.iter().filter(|v| v.material[2] == 2).collect();
+        assert_eq!(surface.len(), 4);
+        for v in surface {
+            let point = Vec3::from_array(v.position) - local.as_vec3();
+            assert_eq!(point.y, 0.875);
+            assert!(point.z == 1. || point.z == 1.875);
+            assert_eq!(v.visibility()[0], 15);
+        }
+    }
+
+    #[test]
+    fn water_on_a_slope_below_a_chunk_seam_has_no_internal_floor() {
+        let mut world = World::default();
+        let lights = LightMap::uniform(Light::SKY);
+        let bed = Block::SAND.with_shape(Shape::Ramp).unwrap();
+        world.set(I64Vec3::NEG_Y, bed);
+        world.set(I64Vec3::ZERO, Block::WATER);
+        let (_, _, above) = build_chunk(&world, I64Vec3::ZERO, &lights);
+        assert!(above.iter().all(|v| v.material[2] != 3));
+        let (_, _, below) = build_chunk(&world, I64Vec3::NEG_Y, &lights);
+        assert!(!below.is_empty());
+        assert!(below.iter().all(|v| !matches!(v.material[2], 2 | 3)));
+        world.set(I64Vec3::ZERO, Block::AIR);
+        assert!(build_chunk(&world, I64Vec3::NEG_Y, &lights).2.is_empty());
     }
 }

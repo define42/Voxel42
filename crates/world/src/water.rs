@@ -1,8 +1,8 @@
 //! Generated water is still. A placed spring feeds at most seven steps of
 //! flow. Each ordinary edit computes a final batch, so clients never need
 //! to run a second simulation when loading a snapshot or replaying a save.
-use crate::{Block, World, in_bounds};
-use glam::I64Vec3;
+use crate::{Block, Shape, WATER_LEVEL, World, in_bounds};
+use glam::{I64Vec3, IVec3};
 use std::collections::{HashMap, VecDeque};
 
 pub(super) const LAST_STATE: u8 = 8;
@@ -27,6 +27,50 @@ impl Block {
         }
     }
 
+    /// Upper extent of water in this cell, measured from its base. An
+    /// upright slope can hold water over its low end without replacing
+    /// the solid block. Both the mesh cache and physics use this rule.
+    pub fn water_fill(self, at_sea_level: bool, get: impl Fn(IVec3) -> Block) -> f32 {
+        if self.is_water() {
+            return if get(IVec3::Y).is_water() {
+                1.
+            } else {
+                self.water_height()
+            };
+        }
+        if self.shape() == Shape::Cube || self.inverted() {
+            return 0.;
+        }
+        if get(IVec3::Y).is_water() {
+            return 1.;
+        }
+        // Terrain stores a slope in its highest corner's cell. At sea
+        // level even a continuous row of these cells can cross the water
+        // plane without touching a full water cell (e.g. a shallow bay).
+        if at_sea_level && matches!(self.material(), Self::SAND | Self::MUD) {
+            return Self::WATER.water_height();
+        }
+        // Placed ramps and streams also share an open edge. Only actual
+        // liquid cells supply a level, so a wet slope never feeds a flow.
+        let mut fill = 0.0_f32;
+        for side in SIDES {
+            let d = side.as_ivec3();
+            let b = get(d);
+            if b.is_water() {
+                let h = if get(d + IVec3::Y).is_water() {
+                    1.
+                } else {
+                    b.water_height()
+                };
+                let [a, b] = self.edge_bounds(d)[1];
+                if h > a.min(b) {
+                    fill = fill.max(h);
+                }
+            }
+        }
+        fill
+    }
+
     fn feeds_water(self) -> bool {
         self.is_water() && self.state() > 0 && self.state() < LAST_STATE
     }
@@ -37,14 +81,13 @@ impl Block {
 }
 
 impl World {
-    /// A stack of water has one free surface, with no gaps between cells.
+    /// For a partially submerged slope the wet interval starts at
+    /// Block::surface_height(x, z) and ends at this level.
     pub fn water_height(&self, p: I64Vec3) -> f32 {
-        let b = self.get(p);
-        if b.is_water() && self.get(p + I64Vec3::Y).is_water() {
-            1.
-        } else {
-            b.water_height()
-        }
+        self.get(p)
+            .water_fill(self.seed.is_some() && p.y == WATER_LEVEL, |d| {
+                self.get(p + d.as_i64vec3())
+            })
     }
 
     pub(super) fn plan_water(&self, edits: &mut Vec<(I64Vec3, Block, u32)>) {

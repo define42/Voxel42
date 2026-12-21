@@ -4,19 +4,6 @@ use super::{UV_SCALE, Vertex, occlusion::emit_planar};
 use glam::{IVec3, Vec3};
 use voxel42_world::{Block, Shape};
 
-/// Endpoints as seen from outside a vertical face, ordered left to right.
-fn edge(block: Block, normal: IVec3) -> [[f32; 2]; 2] {
-    block
-        .bounds_at_corners()
-        .map(|[nw, ne, se, sw]| match normal {
-            IVec3::NEG_Z => [ne, nw],
-            IVec3::X => [se, ne],
-            IVec3::Z => [sw, se],
-            IVec3::NEG_X => [nw, sw],
-            _ => unreachable!(),
-        })
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct Span {
     x: f32,
@@ -34,8 +21,8 @@ pub(super) enum Side {
 
 impl Side {
     pub(super) fn between(block: Block, other: Block, normal: IVec3) -> Self {
-        let [bottom, top] = edge(block, normal);
-        let [other_bottom, other_top] = edge(other, -normal);
+        let [bottom, top] = block.edge_bounds(normal);
+        let [other_bottom, other_top] = other.edge_bounds(-normal);
         // An upright neighbor obscures the lower interval and an inverted
         // neighbor obscures the upper one. Its left is our right.
         let mut limit = if other.inverted() {
