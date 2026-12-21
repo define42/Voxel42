@@ -10,6 +10,18 @@ let canvas = el("world");
 const sound = new Sound();
 const panel = el("panel");
 
+// Keep two-finger movement and attacks in the game. WebKit also sends
+// gesture events for pinches, independently of the pointer events below.
+const stopZoom = event => {
+  if (event.cancelable) event.preventDefault();
+};
+for (const type of ["gesturestart", "gesturechange"]) {
+  document.addEventListener(type, stopZoom, { passive: false });
+}
+document.addEventListener("touchmove", event => {
+  if (event.touches.length > 1) stopZoom(event);
+}, { passive: false });
+
 function report(error, network = false) {
   console.error(error);
   el("hud").hidden = true;
@@ -320,7 +332,12 @@ async function boot() {
   });
   window.addEventListener("keyup", event => keys.delete(event.code));
   window.addEventListener("wheel", event => {
-    if (panel.open || event.ctrlKey) return;
+    if (event.ctrlKey) {
+      // Trackpad pinches can arrive as Ctrl + wheel on a tablet.
+      if (navigator.maxTouchPoints) stopZoom(event);
+      return;
+    }
+    if (panel.open) return;
     event.preventDefault();
     bar.select(bar.active + Math.sign(event.deltaY));
   }, {passive: false});
@@ -329,13 +346,29 @@ async function boot() {
     const scale = el("sensitivity").valueAsNumber * 0.003;
     game.look(x * scale, y * scale);
   };
+  const tapSlop = 10;
+  // Measure the hit area in CSS pixels, independent of the canvas resolution.
+  function centerTouch(event) {
+    if (event.pointerType !== "touch") return false;
+    const box = canvas.getBoundingClientRect();
+    return Math.hypot(event.clientX - box.left - box.width / 2,
+      event.clientY - box.top - box.height / 2) <= 56;
+  }
   canvas.oncontextmenu = event => event.preventDefault();
+  // The canvas uses pointer events exclusively. Suppress the browser's
+  // double-tap action here without cancelling taps on buttons or fields.
+  canvas.addEventListener("touchend", stopZoom, { passive: false });
   canvas.onpointerdown = event => {
-    if (locked() || event.button === 2) {
+    if (panel.open || disconnected) return;
+    if (event.pointerType !== "touch" && (locked() || event.button === 2)) {
       if (event.button === 0 || event.button === 2) edit(event.button === 2);
-    } else {
+    } else if (!drag) {
       canvas.setPointerCapture(event.pointerId);
-      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
+      drag = {
+        id: event.pointerId, x: event.clientX, y: event.clientY, moved: false,
+        holdAt: centerTouch(event) ? performance.now() + 300 : null,
+        held: false,
+      };
     }
   };
   document.addEventListener("mousemove", e => {
@@ -344,7 +377,9 @@ async function boot() {
   canvas.onpointermove = event => {
     if (drag?.id !== event.pointerId || locked()) return;
     const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
-    if (!drag.moved && Math.hypot(dx,dy) < 3) return;
+    // Let a resting finger drift a little. Once a swipe starts, releasing
+    // it must never strike, even if it ends right back on the crosshair.
+    if (!drag.moved && Math.hypot(dx,dy) < (drag.holdAt === null ? 3 : tapSlop)) return;
     drag.moved = true;
     look(dx, dy);
     drag.x = event.clientX;
@@ -352,14 +387,21 @@ async function boot() {
   };
   canvas.onpointerup = event => {
     if (event.pointerId !== drag?.id) return;
-    const capture = !drag.moved && event.pointerType === "mouse";
+    const press = drag;
     drag = null;
-    if (capture) {
+    if (press.moved || panel.open || disconnected) return;
+    if (press.holdAt !== null && !press.held &&
+        Math.hypot(event.clientX - press.x, event.clientY - press.y) < tapSlop) {
+      // Use the dedicated strike path so a miss can never mine a block.
+      combat.attack(room, distance.valueAsNumber);
+    } else if (event.pointerType === "mouse") {
       if (!dragOnly) canvas.requestPointerLock()?.catch(fallback);
       else edit(false);
     }
   };
-  canvas.onpointercancel = () => drag = null;
+  canvas.onpointercancel = canvas.onlostpointercapture = event => {
+    if (event.pointerId === drag?.id) drag = null;
+  };
   el("jump").onpointerdown = event => {
     event.currentTarget.setPointerCapture(event.pointerId);
     touchRise = jump = true;
@@ -417,7 +459,9 @@ async function boot() {
       game.swim(touchRise || keys.has("Space"), touchDive || keys.has("KeyC"));
       grounded = game.frame(elapsed, forward, strafe, jump, sprint);
       jump = false;
-      if (keys.has("KeyX")) combat.attack(room, distance.valueAsNumber);
+      const holding = drag && !drag.moved && drag.holdAt !== null && now >= drag.holdAt;
+      if (holding) drag.held = true;
+      if (keys.has("KeyX") || holding) combat.attack(room, distance.valueAsNumber);
       const level = game.water_level();
       if (wet !== level) {
         if (!wet || !level) sound.play("splash");

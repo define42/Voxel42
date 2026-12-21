@@ -81,7 +81,7 @@ export function combatHud(game, sound, notify, saveRespawn) {
           }
           for (let i = 0; i < maximum; i++) life.children[i].classList.toggle("lit", i < lifeLeft);
           enemy.querySelector("small").textContent = near
-            ? (touch.matches ? "Tap Attack" : "Q  Strike   ·   Hold X")
+            ? (touch.matches ? "Tap or hold the crosshair" : "Q  Strike   ·   Hold X")
             : "Move closer";
         }
         previous = species;

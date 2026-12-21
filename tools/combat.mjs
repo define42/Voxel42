@@ -8,7 +8,8 @@ import { decodeFrame, MONSTER_STRIDE } from "../web/wire.js";
 const origin = process.argv[2] || "http://localhost:8080";
 const webgpu = process.argv.includes("--webgpu");
 const online = process.argv.includes("--multiplayer");
-const touch = process.argv.includes("--touch");
+const tablet = process.argv.includes("--tablet");
+const touch = tablet || process.argv.includes("--touch");
 const args = ["--enable-unsafe-swiftshader"];
 if (webgpu) args.push("--enable-unsafe-webgpu", "--use-angle=vulkan",
   "--enable-features=Vulkan", "--use-vulkan=swiftshader", "--disable-vulkan-surface");
@@ -20,7 +21,8 @@ const home = [2.35, 6, 7.85];
 
 async function enter(mobile) {
   const page = await browser.newPage({
-    viewport: mobile ? { width: 390, height: 844 } : { width: 640, height: 400 },
+    viewport: !mobile ? { width: 640, height: 400 }
+      : tablet ? { width: 1024, height: 768 } : { width: 390, height: 844 },
     hasTouch: mobile, isMobile: mobile, offline: url.protocol === "file:",
   });
   const updates = [];
@@ -90,8 +92,29 @@ try {
   const { page, tick, updates } = player;
   const frog = online && await roamingMireling(updates, witness);
   const shot = label => page.screenshot({
-    path: "dist/combat/" + label + (online ? "-room" : "") + (touch ? "-touch" : "") + (webgpu ? "-webgpu" : "") + ".png"
+    timeout: 90000,
+    path: "dist/combat/" + label + (online ? "-room" : "") + (tablet ? "-tablet" : touch ? "-touch" : "") + (webgpu ? "-webgpu" : "") + ".png"
   });
+  const { width, height } = page.viewportSize();
+  const cx = width / 2, cy = height / 2;
+  // Playwright's touchscreen only taps. Use Chromium touch events to keep
+  // a finger down across frames and exercise real pointer capture on swipes.
+  const session = tablet && await page.context().newCDPSession(page);
+  const contacts = (type, touchPoints = []) => session.send("Input.dispatchTouchEvent", { type, touchPoints });
+  const finger = (type, x = cx, y = cy) => contacts(type, type === "touchEnd" ? [] : [{ x, y }]);
+  async function swipe(x, y) {
+    await finger("touchStart");
+    await finger("touchMove", cx + x, cy + y);
+    await finger("touchEnd");
+  }
+  if (tablet && !online) {
+    // Keep the first finger still to preserve aim while spreading the pair.
+    const pinch = x => [{ id: 1, x: cx - 80, y: cy }, { id: 2, x: cx + x, y: cy }];
+    await contacts("touchStart", pinch(80));
+    for (const x of [150, 245, 345]) await contacts("touchMove", pinch(x));
+    await contacts("touchEnd");
+    assert.equal(await page.evaluate(() => visualViewport.scale), 1, "Pinch zoomed the game");
+  }
   // Solo time is paused next to the home. In a room the monster can keep
   // moving while we capture a screenshot.
   let dx = 0, dy = 0;
@@ -102,11 +125,15 @@ try {
     const yaw = Math.atan2(x - 0.5, 10.5 - z);
     const down = Math.atan2(7.62 - y - 0.5, Math.hypot(x - 0.5, 10.5 - z));
     const nextX = Math.round(yaw / 0.003), nextY = Math.round((down - 0.18) / 0.003);
-    if (Math.hypot(nextX - dx, nextY - dy) < 3) return;
-    await page.mouse.move(100, 165);
-    await page.mouse.down();
-    await page.mouse.move(100 + nextX - dx, 165 + nextY - dy);
-    await page.mouse.up();
+    if (Math.hypot(nextX - dx, nextY - dy) < (tablet ? 10 : 3)) return;
+    if (tablet) {
+      await swipe(nextX - dx, nextY - dy);
+    } else {
+      await page.mouse.move(100, 165);
+      await page.mouse.down();
+      await page.mouse.move(100 + nextX - dx, 165 + nextY - dy);
+      await page.mouse.up();
+    }
     dx = nextX;
     dy = nextY;
   }
@@ -120,7 +147,21 @@ try {
   assert.equal(await page.locator("#crosshair.hostile").count(), 1);
   await shot("aim");
   if (online) await aim();
-  if (touch) {
+  if (tablet) {
+    if (!online) {
+      // Neither a tap away from the crosshair nor a swipe starting on it
+      // should damage the target. Look down at the ground, then back up.
+      await page.touchscreen.tap(cx + 180, cy);
+      await swipe(0, 200);
+      await tick();
+      assert.ok(await page.locator("#enemy").isHidden());
+      await swipe(0, -200);
+      await tick();
+      assert.ok(await page.locator("#crosshair.hostile").count());
+      assert.equal(await page.textContent("#enemy span"), "3 / 3");
+    }
+    await page.touchscreen.tap(cx, cy);
+  } else if (touch) {
     assert.equal(await page.textContent("#mine"), "Attack");
     const rect = await page.locator("#mine").boundingBox();
     await page.touchscreen.tap(rect.x + 10, rect.y + 10);
@@ -141,16 +182,29 @@ try {
   }
   await tick();
   assert.equal(await page.textContent("#enemy span"), "2 / 3");
-  await page.keyboard.down("x");
+  if (tablet && !online) {
+    // Extra taps during the cooldown must neither zoom nor deal extra damage.
+    await page.touchscreen.tap(cx, cy);
+    await page.touchscreen.tap(cx, cy);
+    await tick(50);
+    assert.equal(await page.evaluate(() => visualViewport.scale), 1, "Double tap zoomed the game");
+    assert.equal(await page.textContent("#enemy span"), "2 / 3");
+  }
+  // Hold in solo. In multiplayer, lift the finger between strikes so
+  // we can keep tracking the moving target with a fresh swipe.
+  if (!tablet) await page.keyboard.down("x");
+  else if (!online) await finger("touchStart");
   for (let i = 0; i < 20; i++) {
     if (online) {
       await sleep(160);
       await aim();
+      if (tablet) await page.touchscreen.tap(cx, cy);
     }
     await tick(200);
     if (await page.textContent("#kills") === "1") break;
   }
-  await page.keyboard.up("x");
+  if (!tablet) await page.keyboard.up("x");
+  else if (!online) await finger("touchEnd");
   assert.equal(await page.textContent("#kills"), "1");
   const defeatedAt = await page.evaluate(() => Date.now());
   assert.equal(await page.locator("#enemy").isVisible(), false);
@@ -170,6 +224,13 @@ try {
     }
     assert.equal(witness.updates.at(-1).kills, 0);
   } else if (url.protocol !== "file:") {
+    if (tablet) {
+      // A missed swing at the ground must leave the saved edit list empty.
+      await swipe(0, 200);
+      await tick();
+      assert.equal(await page.textContent("#mine"), "Break");
+      await page.touchscreen.tap(cx, cy);
+    }
     const sizes = await page.evaluate(async () => {
       const save = await (await import("./save.js")).openSave(42);
       return [save.edits.length, save.respawns.length];

@@ -10,11 +10,14 @@
   background: #211e33;
   user-select: none;
   touch-action: none;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  overscroll-behavior: none;
 }
 * { box-sizing: border-box }
 [hidden] { display: none !important }
 body { margin: 0; overflow: hidden }
-#world { width: 100vw; height: 100dvh; display: block; cursor: crosshair }
+#world { width: 100vw; height: 100dvh; display: block; cursor: crosshair; touch-action: none; -webkit-touch-callout: none }
 #status, #hud { position: fixed; inset: 0; pointer-events: none }
 #status { display: grid; place-content: center; justify-items: center; gap: 16px; background: #211e33; padding: 2rem; text-align: center }
 #status img { width: 54px }
@@ -166,6 +169,11 @@ dialog input[type=checkbox] { width: 17px; height: 17px; margin-right: 0 }
 #lighting label { margin-top: 8px; min-height: 28px }
 #lighting select { width: 52%; min-width: 0 }
 #seed { border: var(--line); padding: 8px; color: inherit; border-radius: 6px; background: var(--glass); width: 54%; user-select: text }
+/* Keep the viewport steady when the on-screen keyboard opens. */
+@media (any-pointer: coarse) {
+  #seed, dialog select { font-size: 16px }
+  dialog select { min-width: 133px }
+}
 #explore { border-bottom: var(--line); padding-bottom: 16px; margin-bottom: 6px }
 #explore h2 { font-size: 15px; color: var(--gold); margin: 0 0 5px }
 #biome-sites { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px }

@@ -62,7 +62,7 @@ Start a new multiplayer demo using the [deployment template](.do/deploy.template
 
 ### Fighting monsters
 
-For your first fight in single-player, look down and to the right for the green **Mireling** on the near bank. If it wanders out of reach, follow it or wait for it to turn back. Aim at its body to see its health. When the crosshair turns gold, you're within striking distance. Left-click or press **Q** to strike once. Hold **X** to keep swinging without digging if your target moves away. On a touch screen, tap **Attack**.
+For your first fight in single-player, look down and to the right for the green **Mireling** on the near bank. If it wanders out of reach, follow it or wait for it to turn back. Aim at its body to see its health. When the crosshair turns gold, you're within striking distance. Left-click or press **Q** to strike once. Hold **X** to keep swinging without digging if your target moves away. On iPad and other touch screens, **tap the crosshair** to strike once or **hold it** to keep swinging. You can also tap **Attack**.
 
 ![A fanged green Mireling, an armored Cinderhorn with glowing fissures and a skull-faced Riftwing with purple wings at dusk](docs/monsters.jpg)
 
@@ -361,7 +361,7 @@ For offline play, run `python3 tools/standalone.py` after building. Open the res
 | Controls, game menu, fullscreen | H, M, F |
 | Show biome, climate, weather, time, graphics settings, block details and frame timings | F3 |
 
-On touch screens, use the left stick to walk and swipe the world to look around. Tap the shape above the toolbar to select a ramp or corner. Tap **45°** to cycle through lower and upper pieces, the direction to turn, or **Flip** to shape an underside. The game menu has the same options. Aim the crosshair at a nearby block, then tap **Break** or **Place**. When you aim at a monster, **Break** changes to **Attack**.
+On touch screens, use the left stick to walk and swipe the world to look around. The game keeps the view at 1× during pinches and rapid taps so you can move and attack together. Tap the shape above the toolbar to select a ramp or corner. Tap **45°** to cycle through lower and upper pieces, the direction to turn, or **Flip** to shape an underside. The game menu has the same options. Aim the crosshair at a nearby block, then tap **Break** or **Place**. When you aim at a monster, **Break** changes to **Attack**. You can also tap or hold the center of the screen to attack. A missed center tap leaves blocks intact.
 
 For single-player, a local file and a hosted copy can have separate saves. If browser storage is unavailable, the game runs in session-only mode. In multiplayer, nearby players see changes after the server saves them to SQLite. Players arriving later receive the latest edits for the area.
 

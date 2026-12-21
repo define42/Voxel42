@@ -67,12 +67,15 @@ VOXEL42_DB="$(mktemp -d)/combat.sqlite3" make multiplayer
 ```sh
 node tools/combat.mjs http://localhost:8080 --multiplayer
 node tools/combat.mjs http://localhost:8080 --webgpu
+node tools/combat.mjs http://localhost:8080 --tablet
 node tools/voices.mjs
 make standalone
 node tools/combat.mjs "file://$PWD/dist/Voxel42.html" --touch
 ```
 
 The [test](../tools/combat.mjs) aims at the Mireling, checks the first hit and holds X to finish the fight. It then walks toward the Riftwing, takes damage and waits for automatic player respawn. It checks the spawn coordinates, all ten hearts and the retained kill. Solo tests reload the save and advance the browser clock to verify the Mireling returns at full health after five minutes. Compare the `fallen`, `fallen-reloaded` and `cleared` screenshots in `dist/combat/` to see the body persist until its two-minute deadline. The two-browser run checks that both players see the Mireling moving before either one attacks. It also checks visibility beyond 32 blocks, a shared body with the same ID and appearance, and credit for the attacker alone. The offline run disables networking and tests the touch Attack button.
+
+The tablet run uses a 1024×768 touch viewport. A pinch and rapid center taps must leave the page at 1× zoom. Swiping from the crosshair should turn the camera, and an off-center tap should leave the monster unharmed. A center tap must land one hit, a hold must finish the fight, and a missed tap aimed at the ground must leave the saved block list empty. Add `--tablet` to the multiplayer command to test repeated center taps against a moving monster in a fresh room.
 
 The Rust tests simulate 90 seconds of patrol on open ground for all three species at the crossing and in the wild. They check all six patrol radii, walls, banks, cliffs, low ceilings and edits in unloaded terrain. Players on opposite banks must receive identical positions for roaming monsters.
 
