@@ -1,10 +1,13 @@
 use crate::{
-    mesh::{self, Vertex},
+    mesh::{
+        self, Vertex,
+        view::{Bounds, View},
+    },
     texture,
 };
-use glam::{IVec3, Mat4, Vec3};
-use std::collections::HashMap;
-use voxel42_world::{Block, SIDE, World};
+use glam::{IVec2, IVec3, Mat4, Vec3, ivec3};
+use std::{cell::Cell, collections::HashMap};
+use voxel42_world::{Block, SIDE, World, chunk_of};
 use web_sys::HtmlCanvasElement;
 use wgpu::{
     util::{BufferInitDescriptor, DeviceExt},
@@ -24,25 +27,35 @@ const DEPTH: TextureFormat = TextureFormat::Depth24Plus;
 
 struct Batch {
     buffer: Buffer,
-    count: u32,
+    indices: u32,
+    bounds: Bounds,
 }
 
 impl Batch {
     fn upload(device: &Device, vertices: &[Vertex]) -> Self {
         Self {
+            bounds: Bounds::from_vertices(vertices),
             buffer: device.create_buffer_init(&BufferInitDescriptor {
                 label: Some("voxel mesh"),
                 contents: bytemuck::cast_slice(vertices),
-                usage: BufferUsages::VERTEX,
+                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
             }),
-            count: vertices.len() as u32,
+            indices: (vertices.len() / 4 * 6) as u32,
         }
     }
 
     fn draw(&self, pass: &mut RenderPass<'_>) {
         pass.set_vertex_buffer(0, self.buffer.slice(..));
-        pass.draw(0..self.count, 0..1);
+        pass.draw_indexed(0..self.indices, 0, 0..1);
     }
+}
+
+struct Explorer {
+    feet: Vec3,
+    yaw: f32,
+    phase: f32,
+    moving: bool,
+    batch: Batch,
 }
 
 pub struct Renderer {
@@ -54,8 +67,12 @@ pub struct Renderer {
     camera: Buffer,
     group: BindGroup,
     depth: TextureView,
-    sky: Batch,
-    chunks: HashMap<IVec3, Batch>,
+    sky: Buffer,
+    indices: Buffer,
+    columns: HashMap<IVec2, Vec<(i32, Batch)>>,
+    players: HashMap<u32, Explorer>,
+    radius: f32,
+    stats: Cell<[u32; 3]>,
     pub backend: &'static str,
 }
 
@@ -132,27 +149,35 @@ impl Renderer {
         let scope = device.push_error_scope(ErrorFilter::Validation);
         let shader = device.create_shader_module(include_wgsl!("voxel.wgsl"));
         let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label:Some("voxel world"),
-            layout:None,
-            vertex:VertexState {
-                module:&shader,entry_point:Some("vertex"),compilation_options:Default::default(),
-                buffers:&[VertexBufferLayout {
-                    array_stride:size_of::<Vertex>() as u64,
-                    step_mode:VertexStepMode::Vertex,
-                    attributes:&vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Float32x2,3=>Float32x3],
+            label: Some("voxel world"),
+            layout: None,
+            vertex: VertexState {
+                module: &shader,
+                entry_point: Some("vertex"),
+                compilation_options: Default::default(),
+                buffers: &[VertexBufferLayout {
+                    array_stride: size_of::<Vertex>() as u64,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &vertex_attr_array![0=>Float32x3,1=>Sint8x4,2=>Unorm8x4],
                 }],
             },
             primitive: PrimitiveState::default(),
-            depth_stencil:Some(DepthStencilState {
-                format:DEPTH, depth_write_enabled:Some(true), depth_compare:Some(CompareFunction::LessEqual),
-                stencil:Default::default(),bias:Default::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
             }),
-            multisample:MultisampleState::default(),
-            fragment:Some(FragmentState {
-                module:&shader,entry_point:Some("fragment"),compilation_options:Default::default(),
-                targets:&[Some(config.format.into())],
+            multisample: MultisampleState::default(),
+            fragment: Some(FragmentState {
+                module: &shader,
+                entry_point: Some("fragment"),
+                compilation_options: Default::default(),
+                targets: &[Some(config.format.into())],
             }),
-            multiview_mask:None,cache:None,
+            multiview_mask: None,
+            cache: None,
         });
         if let Some(e) = scope.pop().await {
             return Err(e.to_string());
@@ -194,7 +219,16 @@ impl Renderer {
             ],
         });
         let depth = depth_view(&device, &config);
-        let sky = Batch::upload(&device, &mesh::sky());
+        let sky = device.create_buffer_init(&BufferInitDescriptor {
+            label: Some("sky"),
+            contents: bytemuck::cast_slice(&mesh::sky()),
+            usage: BufferUsages::VERTEX,
+        });
+        let indices = device.create_buffer_init(&BufferInitDescriptor {
+            label: Some("shared quad indices"),
+            contents: bytemuck::cast_slice(&mesh::quad_indices()),
+            usage: BufferUsages::INDEX,
+        });
         Ok(Self {
             surface,
             device,
@@ -205,7 +239,11 @@ impl Renderer {
             group,
             depth,
             sky,
-            chunks: HashMap::new(),
+            indices,
+            columns: HashMap::new(),
+            players: HashMap::new(),
+            radius: (SIDE * 5) as f32,
+            stats: Cell::new([0; 3]),
             backend,
         })
     }
@@ -217,23 +255,92 @@ impl Renderer {
         self.depth = depth_view(&self.device, &self.config);
     }
 
+    pub fn set_distance(&mut self, radius: i32) {
+        self.radius = (radius.clamp(2, 8) * SIDE) as f32;
+    }
+
+    /// [resident nonempty meshes, visible terrain meshes, submitted world triangles]
+    pub fn stats(&self) -> [u32; 3] {
+        self.stats.get()
+    }
+
+    pub fn remove_column(&mut self, column: IVec2) {
+        self.columns.remove(&column);
+    }
+
+    pub fn update_column(&mut self, world: &World, column: IVec2) {
+        let meshes = self.columns.entry(column).or_default();
+        meshes.clear();
+        for key in world.column_keys(column) {
+            let vertices = mesh::build(world, key);
+            if !vertices.is_empty() {
+                meshes.push((key.y, Batch::upload(&self.device, &vertices)));
+            }
+        }
+    }
+
     pub fn rebuild(&mut self, world: &World, edit: Option<IVec3>) {
-        for key in world.chunks() {
-            if let Some(p) = edit {
-                // A block can affect adjacent occlusion samples and cast a shadow
-                // up to eight cells south. Rebuild only chunks within that region.
-                let lo = key * SIDE - 1;
-                let hi = key * SIDE + SIDE;
-                if p.cmpgt(hi + IVec3::Y * 5).any() || p.cmplt(lo - IVec3::Z * 8).any() {
+        let Some(p) = edit else {
+            self.columns.clear();
+            for column in world.loaded_columns() {
+                self.update_column(world, column);
+            }
+            return;
+        };
+        // Include adjacent AO samples and shadows cast up to eight cells south.
+        let lo = chunk_of(p - ivec3(1, 5, 1));
+        let hi = chunk_of(p + ivec3(1, 1, 8));
+        for z in lo.z..=hi.z {
+            for x in lo.x..=hi.x {
+                let Some(meshes) = self.columns.get_mut(&IVec2::new(x, z)) else {
                     continue;
+                };
+                meshes.retain(|(y, _)| *y < lo.y || *y > hi.y);
+                for y in lo.y..=hi.y {
+                    let vertices = mesh::build(world, ivec3(x, y, z));
+                    if !vertices.is_empty() {
+                        meshes.push((y, Batch::upload(&self.device, &vertices)));
+                    }
                 }
             }
-            let vertices = mesh::build(world, key);
-            if vertices.is_empty() {
-                self.chunks.remove(&key);
+        }
+    }
+
+    pub fn set_players(&mut self, players: &[(u32, Vec3, f32)]) {
+        self.players
+            .retain(|id, _| players.iter().any(|(n, _, _)| n == id));
+        for &(id, feet, yaw) in players {
+            if let Some(player) = self.players.get_mut(&id) {
+                if player.feet == feet && player.yaw == yaw && !player.moving {
+                    continue;
+                }
+                let distance = (feet - player.feet).with_y(0.).length();
+                player.phase = (player.phase + distance * 3.) % std::f32::consts::TAU;
+                player.moving = distance > 0.001;
+                player.yaw = yaw;
+                player.feet = feet;
+                let stride = if player.moving {
+                    player.phase.sin()
+                } else {
+                    0.
+                };
+                // The model's topology is fixed. Keep its GPU allocation between updates.
+                let vertices = mesh::explorer::build(id, feet, yaw, stride);
+                player.batch.bounds = Bounds::from_vertices(&vertices);
+                self.queue
+                    .write_buffer(&player.batch.buffer, 0, bytemuck::cast_slice(&vertices));
             } else {
-                self.chunks
-                    .insert(key, Batch::upload(&self.device, &vertices));
+                let vertices = mesh::explorer::build(id, feet, yaw, 0.);
+                self.players.insert(
+                    id,
+                    Explorer {
+                        feet,
+                        yaw,
+                        phase: 0.,
+                        moving: false,
+                        batch: Batch::upload(&self.device, &vertices),
+                    },
+                );
             }
         }
     }
@@ -248,8 +355,9 @@ impl Renderer {
         let aspect = self.config.width as f32 / self.config.height as f32;
         let fov = 68_f32.to_radians();
         let scale = (fov * 0.5).tan();
-        let proj = Mat4::perspective_rh(fov, aspect, 0.04, 160.);
-        let vp = proj * Mat4::look_to_rh(eye, front, Vec3::Y);
+        let proj = Mat4::perspective_rh(fov, aspect, 0.04, 320.);
+        let vp = proj * Mat4::look_to_rh(Vec3::ZERO, front, Vec3::Y);
+        let frustum = View::new(eye, vp, self.radius);
         let right = front.cross(Vec3::Y).normalize();
         let up = right.cross(front);
         let target = selected.map_or(Vec3::splat(1.0e6), |p| p.as_vec3() + 0.5);
@@ -262,7 +370,7 @@ impl Renderer {
             front.extend(self.config.format.is_srgb() as u8 as f32),
             (right * scale * aspect).extend(0.),
             (up * scale).extend(0.),
-            target.extend(0.),
+            target.extend(self.radius),
         ];
         self.queue.write_buffer(
             &self.camera,
@@ -307,13 +415,32 @@ impl Renderer {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.group, &[]);
-            for (key, batch) in &self.chunks {
-                let center = (*key * SIDE).as_vec3() + SIDE as f32 * 0.5;
-                if (center - eye).dot(front) > -14. {
-                    batch.draw(&mut pass);
+            pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
+            let mut visible = Vec::new();
+            let mut total = 0;
+            for meshes in self.columns.values() {
+                total += meshes.len() as u32;
+                for (_, batch) in meshes {
+                    if let Some(distance) = frustum.visible(batch.bounds) {
+                        visible.push((distance, batch));
+                    }
                 }
             }
-            self.sky.draw(&mut pass);
+            let count = visible.len() as u32;
+            for explorer in self.players.values() {
+                if let Some(distance) = frustum.visible(explorer.batch.bounds) {
+                    visible.push((distance, &explorer.batch));
+                }
+            }
+            visible.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            let mut triangles = 0;
+            for (_, batch) in visible {
+                batch.draw(&mut pass);
+                triangles += batch.indices / 3;
+            }
+            self.stats.set([total, count, triangles]);
+            pass.set_vertex_buffer(0, self.sky.slice(..));
+            pass.draw(0..3, 0..1);
         }
         self.queue.submit([encoder.finish()]);
         frame.present();

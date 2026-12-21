@@ -2,17 +2,15 @@
 
 *Infinite worlds. Infinite possibilities.*
 
-Voxel42 is an open-source multiplayer 3D voxel sandbox game designed to run directly in modern web browsers using Rust, WebAssembly, and WebGPU. Playing will require no installation, browser extensions, or dedicated launcher.
+Voxel42 is an open-source 3D voxel sandbox for modern browsers, built with Rust, WebAssembly, and WebGPU. Explore and build solo or join friends on a self-hosted server. The game runs directly in the browser without extensions or a launcher.
 
-Players will be able to explore procedurally generated worlds, craft tools, build shelters, and survive on their own or with friends. Each world will be fully destructible and persistent, saving players’ changes between sessions.
+## Play Sunfall Rift
 
-Voxel42 will have its own visual identity, with original textures, creatures, environments, and gameplay mechanics.
+Two players start on opposite sides of a ravine. Choose a material, walk to the edge, and build a crossing together. Beyond the ravine, the game generates hills, forests, and rocky outcrops as you explore. The same seed recreates the same terrain.
 
-## Play the Ember Isles prototype
+![A second player stands on the opposite bank of a cedar bridge built in a multiplayer world](docs/sunfall-rift.jpg)
 
-Explore a small group of floating islands in single-player. Cross the timber bridge, climb the stone arch, or build a path to another island. The prototype includes six building materials, collision detection, and local saves. The map is finite. Multiplayer and terrain streaming are still on the roadmap.
-
-![Ember Isles at sunset, with a timber bridge, glowing crystals, and autumn trees](docs/ember-isles.jpg)
+The prototype supports first-person movement, six building materials, block removal, and persistent worlds. Survival and crafting are planned. The textures, environments, and explorer models are original to Voxel42.
 
 ### Quick start on Ubuntu
 
@@ -23,24 +21,36 @@ sudo apt update
 sudo apt install build-essential python3
 ```
 
-From the repository root, start the game with one command.
+From the repository root, run one of the following commands. Both serve the game on this computer by default.
 
 ```sh
-make run
+make run           # Single-player, with local saves
+make multiplayer   # Shared world, with a Rust server and SQLite
 ```
 
 Open [localhost:8080](http://localhost:8080/) and click the world to look around. Press **Ctrl+C** in the terminal to stop the server. If the port is busy, run `make run PORT=9000` and open [localhost:9000](http://localhost:9000/).
+
+For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
 
 The first build downloads the Rust WebAssembly target and dependencies. If the matching `wasm-bindgen` CLI is missing, Make installs it under `target/wasm-tools` in this checkout. Later runs reuse the build tools and compiled dependencies.
 
 | Command | Result |
 | --- | --- |
 | `make` or `make build` | Build the browser client without starting a server. |
+| `make server` | Build just the Rust multiplayer server. |
+| `make image` | Build a Linux container using Docker. Use `make image ENGINE=podman` for Podman. |
 | `make setup` | Prepare the WebAssembly target and CLI. |
 | `make test` | Run the Rust tests. |
 | `make standalone` | Build a single file for offline play at `dist/Voxel42.html`. |
 | `make clean` | Remove build output and project-local tools. Browser saves are unaffected. |
 | `make help` | List the available commands. |
+
+### Worlds and view distance
+
+- Choose **M → Worlds** to open a single-player seed from 0 to 4,294,967,295. The default is [seed 42](http://localhost:8080/?seed=42). Each seed has its own IndexedDB save for the current browser and origin.
+- Select **Ember Isles** to reopen the [original floating islands](docs/ember-isles.jpg) with your existing local edits.
+- Use **M → View distance** to choose 2–8 chunks. Press **F3** to see frame time, visible and resident chunk meshes, queued columns, triangle count, and position. Lower the distance on slower devices.
+- The first generator streams terrain around the player. The prototype returns players to spawn near ±1,000,000 blocks on either horizontal axis to limit floating-point error. Edits are allowed from Y = −128 to Y = 128.
 
 ### Build without Make
 
@@ -71,21 +81,22 @@ For offline play, run `python3 tools/standalone.py` after building. Open the res
 
 On touch screens, use the left stick to walk and swipe the world to look around. Aim the crosshair at a nearby block, then tap **Break** or **Place**.
 
-Block edits are saved in IndexedDB for the current browser and origin. A local file and a hosted copy can have separate saves. If storage is unavailable, the game runs in session-only mode.
+For single-player, a local file and a hosted copy can have separate saves. If browser storage is unavailable, the game runs in session-only mode. In multiplayer, everyone sees edits after the server saves them to SQLite.
 
 ### Development
 
 - `crates/world` contains the browser-independent world, 16×16×16 chunks, player physics, and block targeting.
 - `crates/client` contains the Rust WebAssembly client, chunk meshing, pixel art, wgpu renderer, and WGSL shaders.
+- `crates/server` serves the client, checks proposed edits against the current world, and broadcasts accepted changes over WebSockets.
 - `web` contains the browser controls, interface, audio, and local storage. The build generates `web/pkg`.
 
-Run `make test` for the native simulation, meshing, texture, and shader tests. After Rust or shader changes, run `make build` and refresh the browser.
+Run `make test` for the simulation, meshing, texture, shader, and server tests. See [browser tests and frame timings](docs/testing.md) for the automated bridge test and benchmark. After Rust or shader changes, run `make build` and refresh the browser.
 
 ## First playable milestone
 
 **Two players follow the same link, build a bridge together, and return the next day to cross it.**
 
-The goal for the end of Phase 6 is to pass this test in two separate browsers.
+The Phase 6 browser test covers the following sequence. It restarts the server immediately to check persistence across sessions.
 
 1. Both players open the same URL and join the same procedurally generated world.
 2. They build from opposite sides of a ravine. Each player sees the other place and remove blocks as they work.
@@ -131,6 +142,8 @@ The goal for the end of Phase 6 is to pass this test in two separate browsers.
 | Source control | GitHub |
 
 ## Development roadmap
+
+The prototype implements the goals for Phases 1–6. See [the hosting guide](docs/hosting.md) for multiplayer limits and [the tests](docs/testing.md) for what has been verified. Phases 7–10 remain in development or planned.
 
 | Phase | Focus | Completion goal |
 | --- | --- | --- |

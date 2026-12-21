@@ -20,13 +20,14 @@ struct VertexOut {
 }
 
 @vertex
-fn vertex(@location(0) pos: vec3f, @location(1) uv: vec2f,
-          @location(2) tile: vec2f, @location(3) light: vec3f) -> VertexOut {
+fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) light: vec4f) -> VertexOut {
+    let uv = vec2f(material.xy);
+    let tile = vec2f(material.zw);
     var p = pos;
     var out: VertexOut;
     out.uv = uv;
     out.tile = tile;
-    out.light = light;
+    out.light = light.xyz * 1.275;
     if tile.y == -1.0 {
         out.clip = vec4f(pos, 1.);
         out.ray = camera.front.xyz + pos.x*camera.right.xyz + pos.y*camera.up.xyz;
@@ -34,8 +35,8 @@ fn vertex(@location(0) pos: vec3f, @location(1) uv: vec2f,
         if tile.y == -2.0 {
             p.x += sin(camera.eye_time.w*1.6 + pos.x + pos.z*0.4) * 0.045 * (1.-uv.y);
         }
-        out.clip = camera.view_proj * vec4f(p, 1.);
         out.ray = p - camera.eye_time.xyz;
+        out.clip = camera.view_proj * vec4f(out.ray, 1.);
     }
     return out;
 }
@@ -102,7 +103,12 @@ fn fragment(in: VertexOut) -> @location(0) vec4f {
     if in.tile.y == -1. {
         color = sky(ray);
     } else {
-        if in.tile.y == -2. {
+        if in.tile.y == -3. {
+            // Use the stone grain for subtle shading on explorers' dyed fabric.
+            let texel = vec2f(0.,32.) + clamp(in.uv*16.,vec2f(0.01),vec2f(15.99));
+            let grain = textureSampleLevel(atlas,pixels,texel/vec2f(textureDimensions(atlas)),0.).r;
+            color = in.light * (0.73 + grain*0.50);
+        } else if in.tile.y == -2. {
             color = plant(in.uv,in.tile.x) * in.light;
         } else {
             let at = (in.tile + clamp(in.uv,vec2f(0.002),vec2f(0.998))) * 16.;
@@ -119,6 +125,9 @@ fn fragment(in: VertexOut) -> @location(0) vec4f {
         let glow = pow(max(dot(ray,sun),0.),14.);
         let fog = 1.-exp(-pow(max(dist-4.,0.)*0.022,1.45));
         color = mix(color,haze, fog*0.94) + vec3f(0.22,0.096,0.016)*glow*min(dist*0.055,1.);
+        // Blend the horizon before the outermost resident columns are culled.
+        let edge = smoothstep(0.70,0.98,length(in.ray.xz) / camera.selected.w);
+        if edge > 0. { color = mix(color,sky(ray),edge); }
     }
     // Shading is authored in display space. Only convert on an sRGB attachment.
     if camera.front.w > 0.5 {

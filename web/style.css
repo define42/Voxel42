@@ -104,3 +104,18 @@ input { accent-color: var(--gold); width: 40% }
 @media (max-width: 380px) {
   :root { --slot: 13vw; --pad: 10px }
 }
+#online, #stats { position: absolute; top: calc(var(--pad) + 52px); padding: 6px 11px; background: var(--glass); border: var(--line); border-radius: 9px }
+#online { right: var(--pad); display: flex; align-items: center; gap: 7px; font-size: 13px }
+#online span { width: 8px; height: 8px; border-radius: 50%; background: #64f3c7; box-shadow: 0 0 7px #64f3c778 }
+#stats { left: var(--pad); font: 12px/1.5 monospace; white-space: pre; user-select: text }
+#radius { color: var(--gold); margin-right: auto; margin-left: .55em }
+#metrics { width: 17px; height: 17px; margin-right: 0 }
+#seed { border: var(--line); padding: 8px; color: inherit; border-radius: 6px; background: var(--glass); width: 54%; user-select: text }
+#open-world { display: grid; gap: 16px }
+#open-world button { background: var(--gold); color: #231d34 }
+#host-guide { margin: 8px 0 }
+#status button { background: var(--gold); color: #201d35; padding: 0 18px }
+#status { white-space: pre-line }
+@media (max-width: 470px) {
+  #stats { top: calc(var(--pad) + 96px); font-size: 11px }
+}

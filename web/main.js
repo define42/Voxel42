@@ -1,6 +1,7 @@
 import init, { start, atlas } from "./pkg/voxel42.js";
 import { Sound } from "./sound.js";
-import { inventory, heading } from "./hud.js";
+import { joinRoom } from "./room.js";
+import { inventory, heading, monitor } from "./hud.js";
 import { openSave } from "./save.js";
 
 const el = id => document.getElementById(id);
@@ -8,11 +9,23 @@ let canvas = el("world");
 const sound = new Sound();
 const panel = el("panel");
 
-function report(error) {
+function report(error, network = false) {
   console.error(error);
   el("hud").hidden = true;
   el("status").hidden = false;
-  el("status").textContent = "Could not render Ember Isles. Enable WebGPU or WebGL 2 and reload. " + error;
+  panel.close();
+  el("status").textContent = network ? String(error) :
+    "Could not render the world. Enable WebGPU or WebGL 2 and reload. " + error;
+  const retry = document.createElement("button");
+  retry.textContent = network ? "Rejoin world" : "Reload";
+  retry.onclick = () => location.reload();
+  el("status").append(retry);
+  if (network) {
+    const local = document.createElement("button");
+    local.textContent = "Play single-player";
+    local.onclick = () => location.search = "?seed=42";
+    el("status").append(local);
+  }
   document.exitPointerLock?.();
 }
 
@@ -23,21 +36,39 @@ function size() {
 }
 
 async function boot() {
-  let save = await openSave().catch(() => null);
+  const query = new URLSearchParams(location.search);
+  const multiplayer = query.has("multiplayer");
+  let session;
+  if (multiplayer) {
+    el("status").lastChild.textContent = "Joining the shared world…";
+    try { session = await joinRoom(); }
+    catch (error) { return report(error.message, true); }
+  }
+  const input = Number(query.get("seed") ?? 42);
+  const localSeed = Number.isInteger(input) && input >= 0 && input <= 4294967295 ? input : 42;
+  const seed = session ? session.seed : query.get("world") === "isles" ? undefined : localSeed;
+  const title = seed === undefined ? "Ember Isles" : "Sunfall Rift";
+  document.title = "Voxel42 · " + title;
+  el("status").lastChild.textContent = "Loading " + title + "…";
+  let save = multiplayer ? null : await openSave(seed).catch(() => null);
   await init();
   size();
-  const forceGL = new URLSearchParams(location.search).get("backend") === "webgl";
-  const edits = save?.edits || new Int32Array();
+  const forceGL = query.get("backend") === "webgl";
+  const edits = session?.edits || save?.edits || new Int32Array();
+  const distance = el("distance");
+  distance.value = query.get("distance") || (matchMedia("(pointer: coarse)").matches ? 3 : 4);
+  el("radius").value = distance.value;
+  const create = webgl => start(canvas, webgl, edits, seed, session?.side ?? false, distance.valueAsNumber);
   let game;
   try {
-    game = await start(canvas, forceGL, edits);
+    game = await create(forceGL);
   } catch (error) {
     if (forceGL) throw error;
     // A canvas previously bound to WebGPU cannot also acquire a GL context.
     const replacement = canvas.cloneNode();
     canvas.replaceWith(replacement);
     canvas = replacement;
-    game = await start(canvas, true, edits);
+    game = await create(true);
   }
   document.body.dataset.backend = game.backend();
   const bar = inventory(atlas(), sound);
@@ -61,15 +92,60 @@ async function boot() {
     save = null;
     notify("Local saves unavailable · Session only");
   }
-  if (!save) noSave();
-
-  function edit(place) {
-    const cell = game.edit(place ? bar.active : -1);
-    if (!cell) return notify("Aim at a nearby block");
-    sound.play(place ? "place" : "break");
+  if (!save && !multiplayer) noSave();
+  let disconnected = false;
+  function edited(slot) {
+    sound.play(slot === -1 ? "break" : "place");
     el("message").textContent = "";
+  }
+  const room = session?.attach(game, {
+    notify, edited,
+    count(n) {
+      el("population").textContent = n + " online";
+      el("online").hidden = false;
+    },
+    disconnected() {
+      disconnected = true;
+      sound.setEnabled(false);
+      report("Connection lost. Rejoin to load the latest saved world.", true);
+    },
+  });
+  if (disconnected) return;
+  function edit(place) {
+    if (disconnected) return;
+    const cell = game.propose(place ? bar.active : -1);
+    if (!cell) return notify("Aim at a nearby block");
+    if (room) return room.edit(cell);
+    game.apply(...cell);
+    edited(cell[3]);
     save?.put(cell).catch(noSave);
   }
+
+  const performancePanel = monitor(game, distance);
+  distance.oninput = () => {
+    el("radius").value = distance.value;
+    game.set_distance(distance.valueAsNumber);
+    performancePanel.reset();
+  };
+  if (query.has("stats")) el("metrics").click();
+  el("seed").value = seed ?? 42;
+  function switchWorld(params) {
+    if (forceGL) params.backend = "webgl";
+    location.search = new URLSearchParams(params);
+  }
+  el("open-world").onsubmit = event => {
+    event.preventDefault();
+    switchWorld({ seed: el("seed").valueAsNumber });
+  };
+  el("classic").onclick = () => switchWorld({ world: "isles" });
+  el("invite").hidden = !room;
+  el("invite").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      el("invite").textContent = "Link copied";
+    } catch { window.prompt("Copy this world link", location.href); }
+  };
+  el("host-guide").hidden = multiplayer;
 
   const keys = new Set();
   let drag, stick, horizontal = 0, vertical = 0, jump = false;
@@ -81,17 +157,22 @@ async function boot() {
     horizontal = vertical = 0;
     el("stick").firstElementChild.style.transform = "";
   }
-  function openMenu(guide) {
+  function openMenu(guide, worlds = false) {
+    if (disconnected) return;
+    performancePanel.reset();
     resetInput();
     if (locked()) document.exitPointerLock();
-    el("heading").textContent = guide ? "Controls" : "Ember Isles";
-    el("options").hidden = guide;
+    el("heading").textContent = guide ? "Controls" : worlds ? "Worlds" : title;
+    el("options").hidden = guide || worlds;
+    el("choose").hidden = !worlds;
     el("guide").hidden = !guide;
-    el("details").textContent = game.backend() + (save ? " · Saves on this device" : " · Session only");
+    const storage = room ? "Shared world" : save ? "Local save" : "Session only";
+    el("details").textContent = [game.backend(), storage, seed === undefined ? "" : "Seed " + seed].filter(Boolean).join(" · ");
     if (!panel.open) panel.showModal();
   }
   const respawn = () => { game.respawn(); notify("Back at spawn"); };
-  el("menu").onclick = () => openMenu(false);
+  el("worlds").onclick = () => openMenu(false, true);
+  el("menu").onclick = el("back").onclick = () => openMenu(false);
   el("help").onclick = el("controls").onclick = () => openMenu(true);
   el("close").onclick = el("resume").onclick = el("done").onclick = () => panel.close();
   el("return").onclick = () => { panel.close(); respawn(); };
@@ -119,7 +200,12 @@ async function boot() {
   window.addEventListener("blur", resetInput);
   window.addEventListener("keydown", event => {
     const key = event.code;
-    if (panel.open || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (disconnected || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (key === "F3") {
+      event.preventDefault();
+      if (!event.repeat) el("metrics").click();
+    }
+    if (panel.open) return;
     if (key === "Space" && event.target instanceof HTMLButtonElement && event.target.matches(":focus-visible")) return;
     if (key === "Space" || key.startsWith("Arrow")) event.preventDefault();
     if (event.repeat) return;
@@ -200,6 +286,7 @@ async function boot() {
   let last = performance.now(), lastStep = 0, grounded = false;
   const axis = (plus, minus) => Number(keys.has(plus)) - Number(keys.has(minus));
   function frame(now) {
+    if (disconnected) return;
     const dt = Math.min((now - last) / 1000, 0.1);
     last = now;
     if (!panel.open) {
@@ -208,12 +295,14 @@ async function boot() {
       const sprint = keys.has("ShiftLeft") || keys.has("ShiftRight");
       game.look(axis("ArrowRight","ArrowLeft") * dt * 2.2, axis("ArrowDown","ArrowUp") * dt * 1.8);
       if (jump && grounded) sound.play("jump");
+      room?.move(now);
       grounded = game.frame(dt, forward, strafe, jump, sprint);
       jump = false;
       if (grounded && (forward || strafe) && now - lastStep > (sprint ? 230 : 350)) {
         sound.play("step");
         lastStep = now;
       }
+      performancePanel.update(now);
       heading(game.heading());
     }
     requestAnimationFrame(tick);

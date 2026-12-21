@@ -1,9 +1,11 @@
 //! Browser-independent voxel storage, generation, and player simulation.
 mod islands;
 pub mod player;
+mod terrain;
 
-use glam::IVec3;
+use glam::{IVec2, IVec3};
 use std::collections::HashMap;
+pub use terrain::spawn;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[repr(u8)]
@@ -41,6 +43,10 @@ type Chunk = [Block; VOLUME];
 #[derive(Default)]
 pub struct World {
     chunks: HashMap<IVec3, Box<Chunk>>,
+    // Index occupied heights so eviction and remeshing only touch this column.
+    columns: HashMap<IVec2, Vec<IVec3>>,
+    seed: Option<u32>,
+    edits: HashMap<IVec2, HashMap<IVec3, Block>>,
 }
 
 // Euclidean division keeps cells just west of zero in chunk -1.
@@ -65,11 +71,55 @@ impl World {
     }
 
     pub fn set(&mut self, p: IVec3, block: Block) {
-        let c = self
-            .chunks
-            .entry(chunk_of(p))
-            .or_insert_with(|| Box::new([Block::Air; VOLUME]));
-        c[index(p)] = block;
+        self.chunk_mut(chunk_of(p))[index(p)] = block;
+    }
+
+    fn chunk_mut(&mut self, key: IVec3) -> &mut Chunk {
+        self.chunks.entry(key).or_insert_with(|| {
+            self.columns
+                .entry(IVec2::new(key.x, key.z))
+                .or_default()
+                .push(key);
+            Box::new([Block::Air; VOLUME])
+        })
+    }
+
+    /// Blocks in x-major order: x + SIDE * (z + SIDE * y).
+    pub fn chunk_blocks(&self, key: IVec3) -> Option<&[Block]> {
+        self.chunks.get(&key).map(|c| c.as_slice())
+    }
+
+    pub fn loaded_columns(&self) -> impl Iterator<Item = IVec2> + '_ {
+        self.columns.keys().copied()
+    }
+
+    pub fn is_loaded(&self, column: IVec2) -> bool {
+        self.columns.contains_key(&column)
+    }
+
+    pub fn column_keys(&self, column: IVec2) -> impl Iterator<Item = IVec3> + '_ {
+        self.columns.get(&column).into_iter().flatten().copied()
+    }
+
+    /// Unlike set(), remember player changes even when the terrain is evicted.
+    pub fn set_edit(&mut self, p: IVec3, block: Block) {
+        let key = chunk_of(p);
+        let column = IVec2::new(key.x, key.z);
+        if self.seed.is_some() {
+            self.edits.entry(column).or_default().insert(p, block);
+            if !self.is_loaded(column) {
+                return;
+            }
+        }
+        self.set(p, block);
+    }
+
+    pub fn unload_column(&mut self, column: IVec2) {
+        if let Some(keys) = self.columns.remove(&column) {
+            for key in keys {
+                self.chunks.remove(&key);
+            }
+        }
     }
 
     pub fn chunks(&self) -> impl Iterator<Item = IVec3> + '_ {

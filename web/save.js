@@ -1,16 +1,18 @@
-// One entry per changed coordinate, scoped to this version of the demo map.
-// Repeated edits to a cell overwrite the previous value.
-const STORE = "ember-isles-v1";
-
-export async function openSave() {
+// Keep the original islands database readable, and version seeded worlds
+// independently. Only the most recent change for each coordinate is needed.
+export async function openSave(seed) {
+  const legacy = seed === undefined;
+  const name = legacy ? "voxel42" : "voxel42-terrain-v1";
+  const store = legacy ? "ember-isles-v1" : "edits";
   const db = await new Promise((resolve, reject) => {
-    const req = indexedDB.open("voxel42", 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+    const req = indexedDB.open(name, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(store);
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
   const edits = await new Promise((resolve, reject) => {
-    const req = db.transaction(STORE).objectStore(STORE).getAll();
+    const range = legacy ? undefined : IDBKeyRange.bound([seed], [seed, []]);
+    const req = db.transaction(store).objectStore(store).getAll(range);
     req.onsuccess = () => resolve(Int32Array.from(req.result.flat()));
     req.onerror = () => reject(req.error);
   });
@@ -18,8 +20,9 @@ export async function openSave() {
     edits,
     put(cell) {
       return new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE, "readwrite");
-        tx.objectStore(STORE).put(Array.from(cell), Array.from(cell.slice(0, 3)));
+        const tx = db.transaction(store, "readwrite");
+        const point = Array.from(cell.slice(0, 3));
+        tx.objectStore(store).put(Array.from(cell), legacy ? point : [seed, ...point]);
         tx.oncomplete = resolve;
         tx.onabort = () => reject(tx.error);
       });

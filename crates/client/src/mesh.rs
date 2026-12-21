@@ -1,53 +1,96 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{IVec3, Vec3, ivec3, vec3};
-use voxel42_world::{Block, World, noise};
+use voxel42_world::{Block, SIDE, World, noise};
+
+pub mod explorer;
+pub mod view;
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct Vertex {
     position: [f32; 3],
-    uv: [f32; 2],
-    // Atlas column and row. Negative rows are sky (-1) and plants (-2).
-    tile: [f32; 2],
-    light: [f32; 3],
+    // 0/1 UV corners and atlas column/row. Negative rows are sky (-1),
+    // plants (-2), and explorer fabric (-3).
+    material: [i8; 4],
+    light: [u8; 4],
+}
+
+impl Vertex {
+    fn new(position: Vec3, material: [i8; 4], light: Vec3) -> Self {
+        let [r, g, b] = (light * 200.).round().to_array();
+        Self {
+            position: position.to_array(),
+            material,
+            // The shader rescales this to support values up to 1.275.
+            light: [r as u8, g as u8, b as u8, 0],
+        }
+    }
 }
 
 pub fn sky() -> [Vertex; 3] {
-    [[-1., -1., 1.], [3., -1., 1.], [-1., 3., 1.]].map(|position| Vertex {
-        position,
-        uv: [0.; 2],
-        tile: [0., -1.],
-        light: [1.; 3],
-    })
+    [[-1., -1., 1.], [3., -1., 1.], [-1., 3., 1.]]
+        .map(|p| Vertex::new(Vec3::from_array(p), [0, 0, 0, -1], Vec3::ONE))
 }
 
 const CORNERS: [(i32, i32); 4] = [(-1, -1), (1, -1), (1, 1), (-1, 1)];
-const TRIANGLES: [usize; 6] = [0, 1, 2, 0, 2, 3];
+const NORMALS: [IVec3; 6] = [
+    IVec3::X,
+    IVec3::NEG_X,
+    IVec3::Y,
+    IVec3::NEG_Y,
+    IVec3::Z,
+    IVec3::NEG_Z,
+];
+
+/// One index buffer for every batch. Each voxel contributes at most six
+/// faces plus two crossed plant quads.
+pub fn quad_indices() -> Vec<u32> {
+    (0..8 * (SIDE as u32).pow(3))
+        .flat_map(|i| [0, 1, 2, 0, 2, 3].map(|j| i * 4 + j))
+        .collect()
+}
+
+/// Cache the chunks needed by face, occlusion and shadow samples. Meshing a
+/// solid chunk now does 27 hash lookups instead of at least 24,576.
+struct Neighbors<'a> {
+    cells: [Option<&'a [Block]>; 27],
+}
+
+impl<'a> Neighbors<'a> {
+    fn new(world: &'a World, key: IVec3) -> Self {
+        Self {
+            cells: std::array::from_fn(|i| {
+                let i = i as i32;
+                world.chunk_blocks(key + ivec3(i % 3, i / 9, i / 3 % 3) - IVec3::ONE)
+            }),
+        }
+    }
+
+    #[inline]
+    fn solid(&self, local: IVec3) -> bool {
+        let key = local.div_euclid(IVec3::splat(SIDE));
+        let p = local.rem_euclid(IVec3::splat(SIDE));
+        let slot = 13 + key.x + 3 * key.z + 9 * key.y;
+        let index = p.x + SIDE * (p.z + SIDE * p.y);
+        self.cells[slot as usize].is_some_and(|c| c[index as usize] != Block::Air)
+    }
+}
 
 /// Bake directional shading and three-neighbor ambient occlusion into visible faces.
 pub fn build(world: &World, key: IVec3) -> Vec<Vertex> {
     let mut vertices = Vec::new();
+    let neighbors = Neighbors::new(world, key);
     for (p, block) in world.blocks(key) {
         let n = noise(p);
         let tint = 0.96 + (n % 11) as f32 * 0.008;
-        for normal in [
-            IVec3::X,
-            IVec3::NEG_X,
-            IVec3::Y,
-            IVec3::NEG_Y,
-            IVec3::Z,
-            IVec3::NEG_Z,
-        ] {
-            let outer = p + normal;
-            if world.solid(outer) {
+        let local = p - key * SIDE;
+        for normal in NORMALS {
+            let outer = local + normal;
+            if neighbors.solid(outer) {
                 continue;
             }
             let top = normal.y == 1;
-            let col = match normal.y {
-                1 => 0.,
-                -1 => 2.,
-                _ => 1.,
-            };
+            let col = (1 - normal.y) as i8;
             let v = if normal.y == 0 {
                 IVec3::Y
             } else {
@@ -55,7 +98,7 @@ pub fn build(world: &World, key: IVec3) -> Vec<Vertex> {
             };
             let u = v.cross(normal);
             let center = p.as_vec3() + 0.5 + normal.as_vec3() * 0.5;
-            let shadow = top && (1..=8).any(|s| world.solid(p + ivec3(0, 1 + s / 2, -s)));
+            let shadow = top && (1..=8).any(|s| neighbors.solid(local + ivec3(0, 1 + s / 2, -s)));
             let light = match (block, normal) {
                 (Block::Crystal, _) => Vec3::splat(1.12),
                 (_, IVec3::Y) if !shadow => vec3(1.14, 1.06, 0.96),
@@ -69,19 +112,18 @@ pub fn build(world: &World, key: IVec3) -> Vec<Vertex> {
 
             let quad = CORNERS.map(|(i, j)| {
                 let (du, dv) = (u * i, v * j);
-                let a = world.solid(outer + du) as u8;
-                let b = world.solid(outer + dv) as u8;
-                let c = world.solid(outer + du + dv) as u8;
+                let a = neighbors.solid(outer + du) as u8;
+                let b = neighbors.solid(outer + dv) as u8;
+                let c = neighbors.solid(outer + du + dv) as u8;
                 let occlusion = if a + b == 2 { 3 } else { a + b + c };
                 let ao = 1.0 - 0.135 * occlusion as f32;
-                Vertex {
-                    position: (center + (du + dv).as_vec3() * 0.5).to_array(),
-                    uv: [(i + 1) as f32 * 0.5, (1 - j) as f32 * 0.5],
-                    tile: [col, block as u8 as f32],
-                    light: (light * ao).to_array(),
-                }
+                Vertex::new(
+                    center + (du + dv).as_vec3() * 0.5,
+                    [(i > 0) as i8, (j < 0) as i8, col, block as i8],
+                    light * ao,
+                )
             });
-            vertices.extend(TRIANGLES.map(|i| quad[i]));
+            vertices.extend(quad);
             if top && block == Block::Grass && n % 5 < 3 {
                 plants(&mut vertices, center, n, light);
             }
@@ -95,16 +137,14 @@ fn plants(vertices: &mut Vec<Vertex>, base: Vec3, n: u32, light: Vec3) {
     let offset = vec3((n % 13) as f32 - 6., 0., (n % 17) as f32 - 8.) * 0.03;
     for z in [1., -1.] {
         let quad = CORNERS.map(|(i, j)| {
-            let uv = [(i + 1) as f32 * 0.5, (1 - j) as f32 * 0.5];
-            let tip = Vec3::Y * h * (1. - uv[1]);
-            Vertex {
-                position: (base + offset + vec3(1., 0., z) * i as f32 * 0.33 + tip).to_array(),
-                uv,
-                tile: [(n % 8) as f32, -2.],
-                light: light.to_array(),
-            }
+            let tip = Vec3::Y * if j > 0 { h } else { 0. };
+            Vertex::new(
+                base + offset + vec3(1., 0., z) * i as f32 * 0.33 + tip,
+                [(i > 0) as i8, (j < 0) as i8, (n % 8) as i8, -2],
+                light,
+            )
         });
-        vertices.extend(TRIANGLES.map(|i| quad[i]));
+        vertices.extend(quad);
     }
 }
 
@@ -115,10 +155,38 @@ mod tests {
     fn hides_faces_across_chunk_boundary() {
         let mut world = World::default();
         world.set(IVec3::ZERO, Block::Stone);
-        assert_eq!(build(&world, IVec3::ZERO).len(), 36);
+        assert_eq!(build(&world, IVec3::ZERO).len(), 24);
         world.set(IVec3::NEG_X, Block::Stone);
         for key in [IVec3::ZERO, IVec3::NEG_X] {
-            assert_eq!(build(&world, key).len(), 30);
+            assert_eq!(build(&world, key).len(), 20);
+        }
+    }
+
+    #[test]
+    fn one_quad_has_four_packed_vertices_and_two_triangles() {
+        assert_eq!(size_of::<Vertex>(), 20);
+        let indices = quad_indices();
+        assert_eq!(indices[..12], [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+        assert_eq!(indices.len(), 8 * SIDE.pow(3) as usize * 6);
+    }
+
+    #[test]
+    fn samples_match_world_at_all_chunk_corners() {
+        let mut world = World::default();
+        let key = ivec3(-8, -1, 7);
+        let origin = key * SIDE;
+        for x in [-1, 0, SIDE - 1, SIDE] {
+            for y in [-1, 0, SIDE - 1, SIDE + 4] {
+                for z in [-8, 0, SIDE - 1, SIDE] {
+                    let p = origin + ivec3(x, y, z);
+                    world.set(p, Block::Stone);
+                    let neighbors = Neighbors::new(&world, key);
+                    for offset in NORMALS.into_iter().chain([IVec3::ZERO]) {
+                        let q = p + offset;
+                        assert_eq!(neighbors.solid(q - origin), world.solid(q));
+                    }
+                }
+            }
         }
     }
 }

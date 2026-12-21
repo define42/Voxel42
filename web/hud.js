@@ -70,3 +70,35 @@ export function heading(degrees) {
     }
   }
 }
+
+// Use actual requestAnimationFrame intervals, including slow frames. Do not
+// include the menu or time spent in a background tab in measurements.
+export function monitor(game, radius) {
+  const panel = document.querySelector("#stats");
+  const toggle = document.querySelector("#metrics");
+  let previous, intervals = [];
+  const reset = () => { previous = undefined; intervals = []; };
+  toggle.onchange = () => { panel.hidden = !toggle.checked; reset(); };
+  document.addEventListener("visibilitychange", reset);
+  return {
+    reset,
+    update(now) {
+      if (!toggle.checked || document.hidden) return;
+      if (previous !== undefined) intervals.push(now - previous);
+      previous = now;
+      const elapsed = intervals.reduce((sum, value) => sum + value, 0);
+      if (elapsed < 500 && panel.textContent) return;
+      const [chunks, visible, triangles, pending] = game.stats();
+      const [x,y,z] = game.pose();
+      const mean = elapsed / Math.max(1, intervals.length);
+      const timing = mean ? Math.round(1000/mean) + " fps · " + mean.toFixed(1) + " ms" : "Measuring…";
+      panel.textContent = [
+        game.backend() + " · " + timing,
+        "View " + radius.value + " · " + visible + "/" + chunks + " chunks · " + pending + " queued",
+        triangles.toLocaleString() + " triangles",
+        "XYZ  " + [x,y,z].map(n => n.toFixed(1)).join("  "),
+      ].join("\n");
+      intervals = [];
+    },
+  };
+}

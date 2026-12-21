@@ -23,7 +23,7 @@ css = (web / "style.css").read_text(encoding="utf-8")
 page = replace_once(page, '<link rel="stylesheet" href="./style.css">', f"<style>{css}</style>")
 
 script = (web / "main.js").read_text(encoding="utf-8")
-for module in ("pkg/voxel42.js", "hud.js", "save.js", "sound.js"):
+for module in ("pkg/voxel42.js", "hud.js", "save.js", "sound.js", "room.js"):
     script = replace_once(script, f'"./{module}"', '"' + url(module, "text/javascript") + '"')
 wasm = url("pkg/voxel42_bg.wasm", "application/wasm")
 script = replace_once(script, "await init();", f'await init({{ module_or_path: "{wasm}" }});')
