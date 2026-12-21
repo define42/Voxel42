@@ -74,10 +74,14 @@
         <span id="material"></span>
         <span id="water-tip" hidden>Pour <kbd>E</kbd> · Scoop <kbd>Q</kbd></span>
         <span id="plant-tip" hidden>Plant on flat grass, dry grass, mud or soil <kbd>E</kbd></span>
-        <button id="cycle-shape" title="Change block shape (B)"><span>Cube</span><kbd>B</kbd></button>
-        <button id="cycle-rise" title="Cycle through 45°, lower and upper 26.6° pieces (V)" hidden><span></span><kbd>V</kbd></button>
-        <button id="turn-slope" title="Rotate slope (G)" hidden><span></span><kbd>G</kbd></button>
-        <button id="flip-slope" title="Flip shallow slope vertically (T)" aria-pressed="false" hidden><span>Flip</span><kbd>T</kbd></button>
+        <button id="open-shapes" aria-label="Choose a block shape" aria-haspopup="dialog" title="Choose a block shape (P)">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 2h6v6H2zM12 8l6-6v6zM2 12h6v6H2zM12 18a6 6 0 0 1 6-6v6z"/></svg>
+          <span>Shapes</span><kbd>P</kbd>
+        </button>
+        <button id="cycle-shape" title="Cycle cube, ramp and corners (B)"><span>Cube</span><kbd>B</kbd></button>
+        <button id="cycle-rise" title="Change slope or slab height (V)" hidden><span></span><kbd>V</kbd></button>
+        <button id="turn-slope" title="Rotate piece (G)" hidden><span></span><kbd>G</kbd></button>
+        <button id="flip-slope" title="Flip piece vertically (T)" aria-pressed="false" hidden><span>Flip</span><kbd>T</kbd></button>
       </div>
       <div id="slots" role="group" aria-label="Blocks, plants and water"></div>
     </div>
@@ -101,16 +105,9 @@
       <button id="return">Return to spawn</button>
       <button id="worlds">Worlds</button>
       <button id="invite" hidden>Copy invite link</button>
-      <label>Block shape (B)
-        <select id="shape">
-          <option>Cube</option><option>Ramp</option><option>Inner corner</option><option>Outer corner</option>
-        </select>
-      </label>
-      <label hidden>Slope (V)
-        <select id="rise">
-          <option>45°</option><option>26.6° lower</option><option>26.6° upper</option>
-        </select>
-      </label>
+      <button id="all-shapes">Block shapes</button>
+      <label>Profile (B)<select id="shape"></select></label>
+      <label hidden><span id="rise-label">Slope (V)</span><select id="rise"></select></label>
       <label hidden>Flip vertically (T)<input id="inverted" type="checkbox"></label>
       <label><span id="facing-label">Block facing (G)</span>
         <select id="facing">
@@ -155,6 +152,7 @@
       <label>Look sensitivity <input type="range" min="0.5" max="2" step="0.1" value="1" id="sensitivity"></label>
       <label>Performance and climate (F3)<input id="metrics" type="checkbox"></label>
     </section>
+    <section id="shape-picker" hidden></section>
     <section id="choose" hidden>
       <div id="explore" hidden>
         <h2>Explore this seed</h2>
@@ -187,17 +185,18 @@
         <dt>Water spring</dt><dd>= (equals)</dd>
         <dt>Pour / Scoop</dt><dd>E / Q</dd>
         <dt>Cycle toolbar</dt><dd>Scroll</dd>
-        <dt>Change shape</dt><dd>B</dd>
-        <dt>45° / Lower / Upper</dt><dd>V</dd>
+        <dt>Browse shapes</dt><dd>P</dd>
+        <dt>Cycle cube, ramp and corners</dt><dd>B</dd>
+        <dt>Change slope or slab height</dt><dd>V</dd>
         <dt>Change facing</dt><dd>G</dd>
-        <dt>Roll cube / Flip shallow slope</dt><dd>T</dd>
+        <dt>Roll cube / Flip piece</dt><dd>T</dd>
         <dt>Return to spawn</dt><dd>R</dd>
         <dt>Release mouse</dt><dd>Esc</dd>
         <dt>Game menu</dt><dd>M</dd>
         <dt>Stats and climate</dt><dd>F3</dd>
       </dl>
       <p>Click the world or drag to look around. Aim at a nearby block to edit it. For a gentle slope, place a lower piece followed by an upper piece facing the same way.</p>
-      <p id="touch-guide">Use the left stick to move and swipe to look. Tap the crosshair to strike or hold it to keep swinging. You can also tap Attack when aiming at a monster. In water, hold ↑ to rise and ↓ to dive. Tap a material and choose a shape above the toolbar. Tap 45° to cycle through lower and upper pieces, then tap Flip to build an underside. Aim and tap Place or Break.</p>
+      <p id="touch-guide">Use the left stick to move and swipe to look. Tap the crosshair to strike or hold it to keep swinging. You can also tap Attack when aiming at a monster. In water, hold ↑ to rise and ↓ to dive. Tap a material and open the shape grid above the toolbar. Tap the angle to cycle through slope pieces, the direction to turn, or Flip to build an underside. Aim and tap Place or Break.</p>
       <p>You start with 10 hearts. Monsters stay at least 24 blocks from both spawn points. Head beyond the crossing to find one. Move close and aim at its body. A gold crosshair means you can hit it. Defeat a Mireling, Cinderhorn or Riftwing to add to your tally. Lose your last heart and you return to spawn with full health.</p>
       <p>Choose the water spring to pour onto a surface or scoop a source. Removing the spring drains its flow. With other tools you can build and mine through the water.</p>
       <p>Plant wildflowers, mushrooms, berry bushes, wheat or long grass on flat grass, dry grass, mud or soil. Seeds are unlimited. Plants grow one stage every 15 seconds and mature in 45 seconds. Aim at a mature plant and choose Harvest. Each clump of long grass can be cut separately, leaving the ground intact. The toolbar counts your harvests this session.</p>

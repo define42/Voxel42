@@ -320,33 +320,73 @@ fn irradiance(face: vec3f, n: vec3f, sky: f32, direct: f32) -> vec3f {
            + direct * diffuse * sun_color;
 }
 
-// Along a ray the slope height is piecewise linear. Split the interval at
-// the same diagonal used by mesh/slope.rs so even thin tips can occlude it.
-fn unpack_heights(code: u32) -> vec4f {
-    return vec4f(vec4u(code,code >> 2u,code >> 4u,code >> 6u) & vec4u(3u)) * 0.5;
+// Each oriented shape occupies an 8x8 page below the material rows.
+// The four channels store NW/NE/SE/SW heights and the NW high bit
+// selects the diagonal shared by the two surface triangles.
+struct Patch {
+    h: vec4f,
+    nw_se: bool,
 }
 
-fn surface_height(q: vec2f, h: vec4f) -> f32 {
-    let fold = select(max(q.x + q.y - 1., 0.), min(q.x, q.y), h.x != h.z);
+fn profile_patch(code: u32, cell: vec2f) -> Patch {
+    let origin = vec2i(i32(code % 6u)*8, material_rows*16 + i32(code / 6u)*8);
+    let uv = (vec2f(origin) + cell + 0.5) / vec2f(textureDimensions(atlas));
+    let texel = vec4u(round(textureSampleLevel(atlas,pixels,uv,0.)*255.));
+    return Patch(vec4f(texel & vec4u(127u)) / 120., texel.x >= 128u);
+}
+
+fn surface_height(q: vec2f, tile_shape: Patch) -> f32 {
+    let h = tile_shape.h;
+    let fold = select(max(q.x + q.y - 1., 0.), min(q.x, q.y), tile_shape.nw_se);
     return h.x + (h.y-h.x)*q.x + (h.w-h.x)*q.y + (h.x-h.y+h.z-h.w)*fold;
 }
 
-fn slope_hit(code: u32, inverted: bool, start: vec3f, dir: vec3f, span: f32) -> f32 {
-    let h = unpack_heights(code);
-    let nw_se = h.x != h.z;
-    let side = select(1.,-1.,inverted);
-    let a = (start.y - surface_height(start.xz, h)) * side;
+// Split at the fold, then intersect each linear span exactly. Y is the
+// depth from the attachment face, including on an inverted shape.
+fn patch_hit(tile_shape: Patch, start: vec3f, dir: vec3f, span: f32) -> f32 {
+    if all(tile_shape.h == vec4f(0.)) { return -1.; }
+    let a = start.y - surface_height(start.xz, tile_shape);
     if a <= 0. { return 0.; }
-    let along = select(dir.x+dir.z,dir.x-dir.z,nw_se);
-    let gap = select(1.-start.x-start.z,start.z-start.x,nw_se);
+    let along = select(dir.x+dir.z,dir.x-dir.z,tile_shape.nw_se);
+    let gap = select(1.-start.x-start.z,start.z-start.x,tile_shape.nw_se);
     var split = 0.;
     if abs(along) > 0.000001 { split = clamp(gap / along,0.,span); }
     let corner = start + dir*split;
-    let b = (corner.y - surface_height(corner.xz, h)) * side;
+    let b = corner.y - surface_height(corner.xz, tile_shape);
     if b <= 0. { return split * a / (a-b); }
     let end = start + dir*span;
-    let c = (end.y - surface_height(end.xz, h)) * side;
+    let c = end.y - surface_height(end.xz, tile_shape);
     if c <= 0. { return split + (span-split) * b / (b-c); }
+    return -1.;
+}
+
+fn slope_hit(voxel: vec4f, p: vec3f, d: vec3f, span: f32) -> f32 {
+    let code = u32(round(voxel.g*255.));
+    let n = round(voxel.b*255.);
+    let ceiling = voxel.r > 0.5;
+    let start = vec3f(p.x*n,select(p.y,1.-p.y,ceiling),p.z*n);
+    let dir = vec3f(d.x*n,select(d.y,-d.y,ceiling),d.z*n);
+    if n == 1. {
+        return patch_hit(profile_patch(code,vec2f(0.)),start,dir,span);
+    }
+    // Visit only the subcells crossed by this ray, at most eight per axis.
+    let stride = select(vec2f(-1.),vec2f(1.),dir.xz >= vec2f(0.));
+    var cell = clamp(floor(start.xz),vec2f(0.),vec2f(n-1.));
+    let inv = 1. / max(abs(dir.xz),vec2f(0.000001));
+    var next = (0.5 + (cell + 0.5 - start.xz) * stride) * inv;
+    var enter = 0.;
+    for (var i = 0; i < 16; i++) {
+        let exit = min(span,min(next.x,next.y));
+        let local = start + dir*enter - vec3f(cell.x,0.,cell.y);
+        let hit = patch_hit(profile_patch(code,cell),local,dir,exit-enter);
+        if hit >= 0. { return enter + hit; }
+        if exit >= span { break; }
+        let crossed = next <= vec2f(exit);
+        cell += select(vec2f(0.),stride,crossed);
+        if any(cell < vec2f(0.)) || any(cell >= vec2f(n)) { break; }
+        next += select(vec2f(0.),inv,crossed);
+        enter = exit;
+    }
     return -1.;
 }
 
@@ -371,7 +411,7 @@ fn trace_blocks(origin: vec3f, dir: vec3f, sky: f32) -> vec4f {
         } else {
             var hit = 0.;
             if voxel.g > 0. {
-                hit = slope_hit(u32(round(voxel.g*255.)),voxel.r > 0.5,
+                hit = slope_hit(voxel,
                                 origin + dir*travel - cell, dir, exit-travel);
             }
             if hit >= 0. {

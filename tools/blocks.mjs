@@ -9,6 +9,18 @@ export const water = 24;
 export const shape = {
   cube: 0, ramp: 1, inner: 2, outer: 3, lowRamp: 4, lowInner: 5, lowOuter: 6,
   highRamp: 7, highInner: 8, highOuter: 9,
+  quarterRamp1: 10, quarterInner1: 11, quarterOuter1: 12,
+  quarterRamp2: 13, quarterInner2: 14, quarterOuter2: 15,
+  quarterRamp3: 16, quarterInner3: 17, quarterOuter3: 18,
+  quarterRamp4: 19, quarterInner4: 20, quarterOuter4: 21,
+  steepLowRamp: 22, steepLowInner: 23, steepLowOuter: 24,
+  steepHighRamp: 25, steepHighInner: 26, steepHighOuter: 27,
+  quarterSlab: 28, halfSlab: 29, threeQuarterSlab: 30,
+  roundRamp: 31, roundInner: 32, roundOuter: 33,
+  coveRamp: 34, coveInner: 35, coveOuter: 36,
+  barrel: 37, dome: 38, roundCorner: 39,
+  sCurveRamp: 40, sCurveInner: 41, sCurveOuter: 42,
+  channel: 43, bowl: 44, wave: 45, saddle: 46, vault: 47,
 };
 
 export function packed(id, { shape = 0, orientation = 0, state = 0 } = {}) {

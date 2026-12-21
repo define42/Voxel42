@@ -56,7 +56,7 @@ Player health and scores reset on reconnect. Monster homes come from the map. A 
 
 ## Upgrading a shared world
 
-**Seeded worlds require generator 9 and protocol 18.** The [terrain generator](../crates/world/src/terrain/relief.rs) now places shallow ramps and corners across all ten biomes. Old edits could end up above or below the new ground, so the server refuses incompatible saves and clients. Deploy the server and browser files together and reload open tabs. See the [pre-production compatibility policy](../README.md#pre-production-compatibility-policy).
+**Generator 9 saves work with multiplayer protocol 19.** Keep your existing version 9 database and volume. The new pieces use previously reserved shape codes in the same 32-bit block format. Deploy the server and browser files together and reload open tabs. The server refuses older clients because they cannot read those shapes. See the [pre-production compatibility policy](../README.md#pre-production-compatibility-policy).
 
 - The native server opens `voxel42-v9.sqlite3`. Containers use `/data/world-v9.sqlite3`. If you already use a persistent volume, keep it mounted. Earlier files stay separate.
 - For a custom `VOXEL42_DB`, choose a new path when changing formats. Renaming a previous database does not convert it. Keep the same path for subsequent restarts of this build.

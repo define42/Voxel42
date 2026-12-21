@@ -10,20 +10,71 @@ use voxel42_world::{Block, SIDE, Shape, World, chunk_of};
 pub const EDGE: u32 = 32;
 const SIZE: i64 = EDGE as i64;
 
+/// A byte addresses an oriented surface. Inversion is independent of
+/// thickness, so upright and hanging pieces can share the same samples.
+pub fn profile(block: Block) -> u8 {
+    if block.shape() == Shape::Cube {
+        0
+    } else {
+        ((block.shape() as u8) << 2) | (block.orientation() / 4)
+    }
+}
+
+/// Bake the same triangles used for collisions into the unused end of the
+/// GPU tile atlas. One RGBA texel per grid square gives both ray traversal
+/// and grass roots all four heights with a single texture load. Icon images
+/// returned to the browser still contain just the original material tiles.
+pub fn profile_atlas() -> Vec<u8> {
+    const WIDTH: usize = 3 * texture::SIZE;
+    const GRID: usize = 8;
+    const PER_ROW: usize = WIDTH / GRID;
+    let mut atlas = texture::atlas();
+    let start = atlas.len();
+    let rows = (Shape::ALL.len() * 4).div_ceil(PER_ROW) * GRID;
+    atlas.resize(start + rows * WIDTH * 4, 0);
+    for shape in Shape::ALL {
+        let n = shape.subdivisions();
+        assert!(n <= GRID);
+        for facing in 0..4 {
+            let b = Block::shaped(Block::STONE.id(), 0, facing * 4, shape).unwrap();
+            let index = usize::from(profile(b));
+            let x = index % PER_ROW * GRID;
+            let z = index / PER_ROW * GRID;
+            b.for_each_triangle(n, |tri| {
+                let [a, b, c] = tri;
+                let origin = a.min(b).min(c);
+                let u = (origin.x * n as f32) as usize;
+                let v = (origin.z * n as f32) as usize;
+                let pixel = start + ((v + z) * WIDTH + u + x) * 4;
+                // NW, NE, SE, SW order, with the diagonal in the high
+                // bit of NW. The 120 scale represents eighths exactly.
+                for p in tri {
+                    let i = match (p.x > origin.x, p.z > origin.z) {
+                        (false, false) => 0,
+                        (true, false) => 1,
+                        (true, true) => 2,
+                        (false, true) => 3,
+                    };
+                    atlas[pixel + i] |= (120. * p.y).round() as u8;
+                }
+                if (a.x - c.x) * (a.z - c.z) > 0. {
+                    atlas[pixel] |= 128;
+                }
+            });
+        }
+    }
+    atlas
+}
+
 fn pack(block: Block, light: Light) -> [u8; 4] {
     if !block.is_solid() {
         let [sky, r, g, b] = light.levels();
         return [0, 0, sky | (r << 4), g | (b << 4)];
     }
-    let row = texture::atlas_row(block) as u8;
-    if block.shape() == Shape::Cube {
-        return [row, 0, 0, 0];
-    }
-    let boundary = block.bounds_at_corners()[usize::from(!block.inverted())];
     [
-        row | (u8::from(block.inverted()) << 7),
-        crate::mesh::packed_heights(boundary),
-        0,
+        texture::atlas_row(block) as u8 | (u8::from(block.inverted()) << 7),
+        profile(block),
+        block.shape().subdivisions() as u8,
         0,
     ]
 }
@@ -142,14 +193,46 @@ mod tests {
                     let Some(block) = Block::shaped(material.id(), 0, pose, shape) else {
                         continue;
                     };
-                    let [row, heights, ..] = pack(block, Light::DARK);
+                    let [row, code, steps, _] = pack(block, Light::DARK);
                     assert_eq!(row & 127, texture::atlas_row(material) as u8);
                     assert_eq!(row >= 128, block.inverted());
-                    assert_ne!(heights, 0);
-                    assert_eq!(
-                        [0, 2, 4, 6].map(|s| f32::from((heights >> s) & 3u8) * 0.5),
-                        block.bounds_at_corners()[usize::from(!block.inverted())]
-                    );
+                    assert_eq!(code >> 2, shape as u8);
+                    assert_eq!(code & 3, pose / 4);
+                    assert_eq!(steps as usize, shape.subdivisions());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_surface_table_tracks_the_actual_mesh_in_every_orientation() {
+        let atlas = profile_atlas();
+        let base = texture::atlas().len();
+        for shape in Shape::ALL {
+            for direction in 0..4 {
+                let block = Block::shaped(1, 0, direction * 4, shape).unwrap();
+                let n = shape.subdivisions();
+                let code = usize::from(profile(block));
+                for z in 0..n {
+                    for x in 0..n {
+                        let i = base + 4 * (48 * (code / 6 * 8 + z) + (code % 6 * 8 + x));
+                        let [a, b, c, d] = atlas[i..i + 4]
+                            .try_into()
+                            .map(|t: [u8; 4]| t.map(|h| f32::from(h & 127) / 120.))
+                            .unwrap();
+                        let nw_se = atlas[i] >= 128;
+                        for (u, v) in [(0., 0.), (1., 0.), (0., 1.), (1., 1.), (0.5, 0.5)] {
+                            let fold = if nw_se {
+                                f32::min(u, v)
+                            } else {
+                                f32::max(u + v - 1., 0.)
+                            };
+                            let h = a + (b - a) * u + (d - a) * v + (a - b + c - d) * fold;
+                            let actual = block
+                                .thickness((x as f32 + u) / n as f32, (z as f32 + v) / n as f32);
+                            assert!((actual - h).abs() <= 0.0042, "{shape:?} {actual} vs {h}");
+                        }
+                    }
                 }
             }
         }

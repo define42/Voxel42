@@ -1,8 +1,6 @@
-// The two fractional origin coordinates each carry two terrain heights
-// (see turf.rs). Decode them before rebasing the patch or sampling wind.
+// The fractional origin carries the oriented profile and grid resolution.
 fn grass_offset(origin: vec3f, pos: vec3f, grain: vec2i, short: f32) -> vec3f {
-    let code = vec2u(fract(origin.xz) * 16.);
-    let heights = unpack_heights(code.x | (code.y << 4u));
+    let code = vec3u(fract(origin) * 16.);
     let cell = floor(origin);
     let anchor = fract((cell + camera.phase.xyz) / 256.) * 256.;
     // Shift the root distribution within each square. Each blade shares
@@ -10,7 +8,10 @@ fn grass_offset(origin: vec3f, pos: vec3f, grain: vec2i, short: f32) -> vec3f {
     let key = anchor.xz + anchor.y * vec2f(3., 7.);
     let shift = vec2f(hash(key), hash(key.yx + 5.2));
     let root = fract(vec2f(grain) / 4096. + shift);
-    let foot = vec3f(root.x, surface_height(root, heights), root.y);
+    let q = root * f32(code.y);
+    let tile_shape = profile_patch(code.x | (code.z << 4u), floor(q));
+    let h = surface_height(fract(q), tile_shape);
+    let foot = vec3f(root.x, h, root.y);
     let seed = hash(key + root * vec2f(5.1, 7.3));
     let angle = seed * 6.2831853;
     let c = cos(angle);
@@ -27,7 +28,7 @@ fn grass_offset(origin: vec3f, pos: vec3f, grain: vec2i, short: f32) -> vec3f {
     let wind = leaf_wind(anchor + foot).xz;
     let bend = max(pos.y, 0.);
     let xz = offset + wind * (21. * bend * bend);
-    let blade = vec3f(xz.x, pos.y, xz.y) * (scale * fade);
+    let blade = vec3f(xz.x, pos.y, xz.y) * (scale * fade * step(0.015, h));
     return foot - fract(origin) + blade;
 }
 

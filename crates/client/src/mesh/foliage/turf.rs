@@ -11,12 +11,13 @@ const THIN_OUT: f32 = 8.;
 
 impl Plant {
     pub(in crate::mesh) fn turf(local: IVec3, b: Block) -> Self {
-        // Use the two spare nibbles in the horizontal position, preserving
-        // both the integer cell and the usual 16-byte instance upload.
-        let code = crate::mesh::packed_heights(b.bounds_at_corners()[1]);
+        // The three fractional nibbles carry the oriented surface and its
+        // grid size without increasing the 16-byte instance upload.
+        let code = crate::reflections::profile(b);
         let mut cell = local.to_array().map(|n| (n * 16) as u8);
         cell[0] |= code & 15;
         cell[2] |= code >> 4;
+        cell[1] |= b.shape().subdivisions() as u8;
         Self {
             local: cell,
             variant: TURF as u8 + u8::from(b.material() == Block::DRY_GRASS),
@@ -154,8 +155,8 @@ mod tests {
                     // Decode the exact fractional coordinates sent to the GPU.
                     let parts = ((origin - origin.floor()) * 16.).as_uvec3();
                     let code = parts.x | (parts.z << 4);
-                    let corners = [0, 2, 4, 6].map(|s| ((code >> s) & 3u32) as f32 * 0.5);
-                    assert_eq!(corners, block.bounds_at_corners()[1]);
+                    assert_eq!(code as u8, crate::reflections::profile(block));
+                    assert_eq!(parts.y as usize, shape.subdivisions());
                 }
             }
         }

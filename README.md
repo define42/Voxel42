@@ -12,7 +12,7 @@ You start with **10 hearts** on the bank of a river. In a two-player world, your
 
 ![A cedar bridge across the safe crossing with another explorer on the far bank and ten full hearts in the upper left](docs/sunfall-rift.jpg)
 
-Beyond the crossing, explore [ten biomes](#exploring-biomes) from desert dunes to snowy ridges. Choose from six building materials and shape them into cubes, ramps and matching corners. Grow [five kinds of plants](#growing-and-harvesting-plants) or use [water springs](#water-and-swimming) to feed a garden pool. Your builds persist between visits. Voxel42 has its own original textures, environments, explorers and monsters.
+Beyond the crossing, explore [ten biomes](#exploring-biomes) from desert dunes to snowy ridges. Choose a building material and press **P** to browse [48 shapes](#building-and-walking-on-slopes), from gentle ramps to vaulted ceilings. Grow [five kinds of plants](#growing-and-harvesting-plants) or use [water springs](#water-and-swimming) to feed a garden pool. Your builds persist between visits. Voxel42 has its own original textures, environments, explorers and monsters.
 
 ### Quick start on Ubuntu
 
@@ -178,7 +178,7 @@ Rain at the crossing can turn to snow as you travel into colder country. Clouds 
 
 Voxel42 supports only the current save format, terrain generator and multiplayer protocol during development. Breaking changes can require a fresh world. We keep version checks and skip automatic migrations.
 
-**Seeded worlds now use generator 9 and multiplayer protocol 18.** The new slopes change ground heights. The default paths start fresh seeded worlds and leave older saves separate. If you set `VOXEL42_DB`, choose a new file. Deploy the [server and browser together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. Ember Isles keeps its existing single-player save.
+**World generator 9 and multiplayer protocol 19.** Adding shapes preserves existing generator 9 saves and Ember Isles. [Deploy the server and browser together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. Earlier seeded worlds stay separate.
 
 ### Lighting a shelter
 
@@ -317,30 +317,31 @@ Extending a trunk keeps its original centre. When a new piece joins two separate
 
 ### Building and walking on slopes
 
-Open the [hill near the crossing](http://localhost:8080/?seed=42&x=5&z=-1&stats) and hold **W** to walk up three levels without jumping. Seeded hills use shared corner heights to join slopes across chunk boundaries. Steep cliffs and saddle points with opposite high corners keep their cube edges. The original Ember Isles map keeps its authored terrain.
+Select a solid material with **1–6**. Press **P** or tap **Shapes** to see all 48 pieces in that material. Choose one, press **G** to turn it, then use **E** or **Place**. Press **T** to flip a slab, curve, shallow ramp or steep ramp for an underside. **B** cycles through the cube, ramp and two corner types. **V** changes the slope segment or slab thickness.
 
-Trees in seeded worlds and Ember Isles have dense crowns of leaves. Shallow ramps and corners taper the tops, and flipped pieces shape the undersides. Each ramp rises half a block per cell. A lower and an upper ramp together rise exactly one block over two cells, giving a slope of about **26.6°**.
+![A brick ramp rises between sandstone steps to three arches, with domes and a barrel roof](docs/shapes.jpg)
 
-To build a matching slope on flat ground, start with a cube selected.
+The [gallery scene](tools/shapes.mjs) shows several ways to join pieces.
 
-1. Choose **4** for amber leaves or any other material with **1–6**. Press **V** to switch from a cube to a lower ramp.
-2. Press **G** to point the thick end in the direction you want to climb. Press **E** to place the ramp.
-3. Press **V** again to select the upper ramp. Place it one cell farther in the same direction, with both pieces resting on the same level.
+- **14° approach** — Lay segments **1/4** through **4/4** in order on the same level. Point the thick ends uphill. The four pieces rise one block in total.
+- **Slab steps** — Place **¼**, **½** and **¾** slabs beside each other, then a cube. Each cell holds one piece.
+- **63.4° buttress** — Put the upper piece directly **above** the lower piece, facing the same way. The pair rises two blocks in one block of horizontal distance.
+- **Arches and roofs** — Flip a **Channel** over a doorway or a **Vault** over a crossing. Use **Barrel** pieces along the roof and cap pillars with **Domes**.
 
-Use **B** to cycle through cube, ramp, inner corner and outer corner. A northeast inner corner is thinnest at the southwest corner. A northeast outer corner is thickest at the northeast corner. Press **T** to flip a shallow piece vertically for an overhang. Its thick end stays in the same direction.
+For a **26.6°** hillside, place a lower and an upper ramp in consecutive cells on the same level. Inner corners turn around a hollow and outer corners wrap a ridge. Aim at a slope to build above it, at an underside to build below it, or at an exposed vertical face to build beside it. You can aim through the empty part of a piece.
 
-Aim at a sloping top to build above it, at a sloping underside to build below it, or at an exposed vertical face to build beside it. You can aim through the empty part of a slope. Each cell holds one piece. Mining and placing blocks leaves neighboring shapes as you built them.
+Try the [hill near the crossing](http://localhost:8080/?seed=42&x=5&z=-1&stats) and hold **W** to walk up three levels without jumping. Seeded hills still use 26.6° and 45° pieces. Tree crowns use shallow pieces on top and flipped pieces underneath. The additional shapes are available for player builds in both seeded worlds and Ember Isles.
 
 ### Block format
 
-Each voxel is one unsigned 32-bit integer. The [world registry](crates/world/src/block.rs) assigns each material one ID, regardless of its shape. All **18 solid materials** support the same **10 shapes**, giving 180 combinations before rotation. Air, plants and water have separate rules.
+Each voxel is one unsigned 32-bit integer. The [world registry](crates/world/src/block.rs) assigns each material one ID, regardless of its shape. All **18 solid materials** support the same **48 shapes**, giving **864 combinations** before rotation. Air, plants and water have separate rules.
 
 | Bits | Field | Meaning |
 |---|---|---|
 | 0–15 | Block ID | 65,536 possible IDs, with 25 currently assigned |
 | 16–20 | State | 32 values per ID, with narrower ranges for plants and water |
-| 21–25 | Orientation | 24 cube rotations, four upright slope directions and four additional flipped poses for shallow pieces |
-| 26–31 | Shape | 64 codes, with 0–9 implemented and 10–63 reserved |
+| 21–25 | Orientation | 24 cube rotations, four directions for other pieces and four additional flipped poses for shapes 4–47 |
+| 26–31 | Shape | 64 codes, with 0–47 implemented and 48–63 reserved |
 
 Bit 0 is the least significant bit. For valid fields, the packed value is `id | (state << 16) | (orientation << 21) | (shape << 26)`. Rust checks the fields before packing. JavaScript uses unsigned 32-bit reads and writes for blocks on the wire.
 
@@ -355,17 +356,24 @@ Bit 0 is the least significant bit. For valid fields, the packed value is `id | 
 
 Air always has value 0. Plants and water use shape and orientation 0. Plant states 0–3 track growth. Water state 0 is still water, 1 is a spring and 2–8 encode increasing distance from a spring. The toolbar offers six solid materials, five plants and a spring.
 
-Shape 0 is a cube. The sloped pieces use the following codes.
+The [shape registry](crates/world/src/block/shape.rs) lists slope pieces in groups of three, always in ramp, inner corner, outer corner order. Segments run from lowest to highest.
 
-| Profile | 45° | Lower 26.6° | Upper 26.6° |
-|---|---:|---:|---:|
-| Ramp | 1 | 4 | 7 |
-| Inner corner | 2 | 5 | 8 |
-| Outer corner | 3 | 6 | 9 |
+| Codes | Pieces |
+|---|---|
+| 0 | Cube |
+| 1–3 | 45° slopes |
+| 4–9 | 26.6° slopes, lower and upper |
+| 10–21 | 14° slopes, four consecutive segments |
+| 22–27 | 63.4° slopes, lower and upper |
+| 28–30 | Quarter, half and three-quarter slabs |
+| 31–36 | Rounded slopes followed by concave cove slopes |
+| 37–39 | Barrel, dome, round corner |
+| 40–42 | S-curve slopes |
+| 43–47 | Channel, bowl, wave, saddle, vault |
 
 For example, amber leaves always use ID 4. An east-facing upper outer corner uses shape 9 and orientation 4. Flip it to hang from the ceiling and only the orientation changes, from 4 to 6. Press **F3** and aim at a block to see the ID, state, orientation and shape.
 
-Cube orientation is `4 × facing + roll`. Facing runs from 0 to 5 in the order north (−Z), east (+X), south (+Z), west (−X), up (+Y), down (−Y). Roll counts clockwise quarter turns as seen from outside the front face. Upright slopes allow orientations 0, 4, 8 and 12. Flipped shallow slopes allow 2, 6, 10 and 14. Values 24–31 are reserved.
+Cube orientation is `4 × facing + roll`. Facing runs from 0 to 5 in the order north (−Z), east (+X), south (+Z), west (−X), up (+Y), down (−Y). Roll counts clockwise quarter turns as seen from outside the front face. Upright pieces use 0, 4, 8 and 12. Flipped pieces use 2, 6, 10 and 14. Values 24–31 are reserved.
 
 A 16×16×16 chunk uses 16 KiB for block values. Saves store the latest edit at each changed coordinate, so unmodified terrain takes no space in the edits table. Connected cedar keeps two signed 16-bit offsets from the trunk axis as separate [material data](crates/world/src/material.rs). A cross-section can extend from −32,768 to +32,767 cells on each local axis. Beyond that a new centre starts.
 
@@ -394,10 +402,11 @@ For offline play, run `python3 tools/standalone.py` after building. Open the res
 | Pour or scoop with the spring selected | Right click or E to pour, left click or Q to scoop |
 | Look around | Mouse, drag, or arrow keys |
 | Choose a building material or plant | 1–6 for materials, 7, 8, 9, 0 or − for plants, scroll, or click a slot |
+| Browse all 48 block shapes | P |
 | Cycle through cube, ramp and corners | B |
-| Cycle through 45°, lower and upper slopes | V |
-| Turn a cube or slope | G |
-| Roll a cube 90° or flip a shallow slope | T |
+| Change slope grade, segment or slab thickness | V |
+| Turn the selected piece | G |
+| Roll a cube 90° or flip a supported piece | T |
 | Strike a monster under the crosshair | Left click or Q, hold X for repeated attacks |
 | Break, remove or harvest | Left click or Q |
 | Place a block or plant | Right click or E |
@@ -407,7 +416,7 @@ For offline play, run `python3 tools/standalone.py` after building. Open the res
 | Controls, game menu, fullscreen | H, M, F |
 | Show biome, climate, weather, time, graphics settings, block details and frame timings | F3 |
 
-On touch screens, use the left stick to walk and swipe the world to look around. The game keeps the view at 1× during pinches and rapid taps. Holding a control or swiping across the display keeps game labels unselected. You can still select and paste the world seed in **Menu → Worlds**. Tap the shape above the toolbar to select a ramp or corner. Tap **45°** to cycle through lower and upper pieces, the direction to turn, or **Flip** to shape an underside. The game menu has the same options. Aim the crosshair at a nearby block, then tap **Break** or **Place**. When you aim at a monster, **Break** changes to **Attack**. You can also tap or hold the center of the screen to attack. A missed center tap leaves blocks intact.
+On touch screens, use the left stick to walk and swipe the world to look around. The game keeps the view at 1× during pinches and rapid taps. Holding a control or swiping across the display keeps game labels unselected. You can still select and paste the world seed in **Menu → Worlds**. Tap **Shapes** to browse all pieces. Tap the grade to change segments or slab thickness, the direction to turn, or **Flip** to shape an underside. Aim the crosshair at a nearby block, then tap **Break** or **Place**. When you aim at a monster, **Break** changes to **Attack**. You can also tap or hold the center of the screen to attack. A missed center tap leaves blocks intact.
 
 For single-player, a local file and a hosted copy can have separate saves. If browser storage is unavailable, the game runs in session-only mode. In multiplayer, nearby players see changes after the server saves them to SQLite. Players arriving later receive the latest edits for the area.
 

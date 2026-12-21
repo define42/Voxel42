@@ -53,7 +53,7 @@ async function join(browser, url, side, startupDelay = 0) {
   assert.ok(await page.locator("#weather").isDisabled(), "Weather must follow the shared clock");
   assert.ok(sent.every(Buffer.isBuffer));
   const radius = Number(new URL(url).searchParams.get("distance") || 4);
-  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 18, radius]);
+  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 19, radius]);
   const records = type => frames.flatMap(frame => frame.records.filter(r => r.type === type));
   const lastMove = () => sent.findLast(b => b[0] === 2);
   let dy = 0;
@@ -194,7 +194,7 @@ export async function testBridge(url, restart, extraArgs = []) {
     }
     console.log("Both clients received all placements and the removal in order.");
     // Test ordinary slopes, then shallow leaves in the same cell.
-    // Leave an inverted upper corner in place during the restart.
+    // Leave a flipped rounded corner (high bit set) during the restart.
     const near = new URL(url);
     near.searchParams.set("x", "2");
     near.searchParams.set("z", "12");
@@ -209,10 +209,15 @@ export async function testBridge(url, restart, extraArgs = []) {
       ["b4v", solids.amber, shape.lowRamp, 4],
       ["v", solids.amber, shape.highRamp, 4],
       ["bbt", solids.amber, shape.highOuter, 6],
+      ["p", solids.amber, shape.roundInner, 6],
     ]) {
       for (const key of keys) await builder.page.keyboard.press(key);
+      if (keys === "p") {
+        await builder.page.locator(`#shape-picker [data-shape="${form}"]`).click();
+        await builder.tick();
+      }
       const placed = packed(id, { shape: form, orientation });
-      for (const value of form === shape.highOuter ? [placed] : [placed, 0]) {
+      for (const value of form === shape.roundInner ? [placed] : [placed, 0]) {
         if (value) await builder.page.keyboard.press("e");
         else await builder.mine();
         pieces.push([2n, 6n, 10n, value]);

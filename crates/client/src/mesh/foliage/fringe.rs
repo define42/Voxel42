@@ -60,8 +60,11 @@ pub(in crate::mesh) fn decorate(
     let a = 4 + ((seed >> 8) % 9) as i32;
     let c = 4 + ((seed >> 16) % 9) as i32;
     if open(BOTTOM) {
-        let y = (b.bottom_height(a as f32 / 16., c as f32 / 16.) * 16.).floor() as i32 + 1;
-        add(MOSS, IVec3::new(a, y, c));
+        let (u, v) = (a as f32 / 16., c as f32 / 16.);
+        let y = (b.bottom_height(u, v) * 16.).floor() as i32 + 1;
+        if (y as f32) < b.surface_height(u, v) * 16. {
+            add(MOSS, IVec3::new(a, y, c));
+        }
     }
     for (i, face) in SIDES.into_iter().enumerate() {
         if !open(face) || seed & (1 << i) == 0 {

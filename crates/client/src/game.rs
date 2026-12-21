@@ -48,6 +48,21 @@ pub fn palette() -> Vec<u16> {
     Block::PALETTE.map(Block::id).to_vec()
 }
 
+/// North-facing samples for the browser's isometric shape previews.
+#[wasm_bindgen]
+pub fn shape_preview(code: u32) -> Vec<f32> {
+    let Some(block) = u8::try_from(code)
+        .ok()
+        .and_then(Shape::from_code)
+        .and_then(|shape| Block::STONE.with_shape(shape))
+    else {
+        return Vec::new();
+    };
+    (0..81)
+        .map(|i| block.thickness((i % 9) as f32 / 8., (i / 9) as f32 / 8.))
+        .collect()
+}
+
 // A save/replication tuple uses the spare high word of its i64 lane for
 // grain. The actual voxel (and every placement request) remains a u32.
 fn decode_edit(p: I64Vec3, value: i64) -> Option<(Block, u32)> {

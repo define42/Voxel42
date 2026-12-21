@@ -17,10 +17,10 @@ mod water;
 
 // Side intersections can fall at half, quarter or third tile coordinates.
 const UV_SCALE: i8 = 12;
-// A folded cap, a flat base, and at most two quads on each side when
-// inverted pieces cross. Cubes need at most six faces.
-// Each plant model is drawn separately with this same index buffer.
+// One draw covers a whole chunk of folded ramps. Dense builds with many
+// curved pieces can reuse these indices over successive vertex slices.
 const MAX_QUADS: u32 = 2 + 1 + 4 * 2;
+pub const INDICES_PER_DRAW: u32 = MAX_QUADS * (SIDE as u32).pow(3) * 6;
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -100,15 +100,9 @@ const NORMALS: [IVec3; 6] = [
     IVec3::NEG_Z,
 ];
 
-/// Half-block heights in NW, NE, SE, SW order, shared by grass and reflections.
-pub(crate) fn packed_heights(boundary: [f32; 4]) -> u8 {
-    let [a, b, c, d] = boundary.map(|height| (height * 2.) as u8);
-    a | b << 2 | c << 4 | d << 6
-}
-
-/// One index buffer sized for the largest possible chunk batch.
+/// One shared index buffer for opaque, translucent and shadow passes.
 pub fn quad_indices() -> Vec<u32> {
-    (0..MAX_QUADS * (SIDE as u32).pow(3))
+    (0..INDICES_PER_DRAW / 6)
         .flat_map(|i| [0, 1, 2, 0, 2, 3].map(|j| i * 4 + j))
         .collect()
 }
@@ -261,13 +255,17 @@ pub fn build_chunk(
             {
                 plants.push(foliage::Plant::turf(local, block));
             }
-            // Only a flat cap against a flat base seals a vertical seam.
-            // Inversion moves the bent surface to the underside.
+            // Steep and rounded pieces can occupy only part of the footprint.
+            // In that case clip the horizontal interface triangle by triangle.
             let bent = normal.y != 0 && slope && top != block.inverted();
+            let detailed = normal.y != 0
+                && (block.shape().is_steep()
+                    || (bent && block.shape().is_curved())
+                    || (!bent && neighbor.shape().is_steep()));
             if !neighbor.is_air()
                 && !bent
                 && (neighbor.shape() == Shape::Cube
-                    || (normal.y != 0 && top != neighbor.inverted()))
+                    || (normal.y != 0 && !detailed && top != neighbor.inverted()))
             {
                 continue;
             }
@@ -346,6 +344,10 @@ pub fn build_chunk(
                     | (u8::from(normal == IVec3::NEG_Y) << 3);
                 vertex
             });
+            if detailed {
+                slope::detailed_cap(&mut vertices, block, neighbor, local, top, quad);
+                continue;
+            }
             if let Some(heights) = cap {
                 slope::cap(&mut vertices, block, quad, heights);
                 continue;

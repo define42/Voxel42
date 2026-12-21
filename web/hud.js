@@ -15,42 +15,75 @@ function plantIcon(tile, species) {
   return canvas;
 }
 
-// The four corners of each preview are ordered back, right, front, left.
-// Show the low edge toward the camera so the inclination is always visible.
-function icon(tile, block, profile, rise = 0, flipped = false) {
-  const size = 16;
+// The indices match the shared shape codes. Every slope grade comes with
+// a ramp and the two corner pieces. Keep names identical in menus and F3.
+const slope = grade => ["Ramp", "Inner corner", "Outer corner"].map(name => [name, grade]);
+const forms = [
+  ["Cube"], ...slope("45°"), ...slope("26.6° lower"), ...slope("26.6° upper"),
+  ...slope("14° 1/4"), ...slope("14° 2/4"), ...slope("14° 3/4"), ...slope("14° 4/4"),
+  ...slope("63.4° lower"), ...slope("63.4° upper"),
+  ["Slab", "¼"], ["Slab", "½"], ["Slab", "¾"],
+  ...slope("Rounded"), ...slope("Cove"), ["Barrel"], ["Dome"], ["Round corner"],
+  ...slope("S-curve"), ["Channel"], ["Bowl"], ["Wave"], ["Saddle"], ["Vault"],
+];
+const profiles = [...new Set(forms.map(([name]) => name))];
+const shapeName = code => code <= 3 ? forms[code][0] : forms[code].join(" · ");
+
+// Trace each pixel of an isometric preview against the 9×9 height grid
+// exported by Rust. View flipped pieces from below to show the underside.
+function icon(atlas, row, grid, flipped = false) {
   const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = size * 4;
+  canvas.width = canvas.height = 64;
   const ctx = canvas.getContext("2d");
-  ctx.imageSmoothingEnabled = false;
-  function face(column, shade, path, ...matrix) {
-    ctx.save();
-    ctx.beginPath();
-    for (const [x, y] of path) ctx.lineTo(x, y);
-    ctx.clip();
-    ctx.setTransform(...matrix);
-    ctx.drawImage(tile, column*size, block*size, size, size, 0, 0, size, size);
-    ctx.fillStyle = 'rgba(22, 14, 43, ' + shade + ')';
-    ctx.fillRect(0, 0, size, size);
-    ctx.restore();
+  const image = ctx.createImageData(64, 64);
+  const texel = n => Math.min(15, Math.floor(n * 16));
+  for (let px = 0; px < 64; px++) {
+    // Along a diagonal ray, x increases as z and y decrease.
+    const sum = (px + 0.5) / 32;
+    for (let py = 0; py < 64; py++) {
+      const intercept = (3 + sum) / 2 - (py + 0.5) / 32;
+      const start = Math.max(0, sum - 1, intercept - 1);
+      const end = Math.min(1, sum, intercept);
+      for (let x = start; x <= end; x += 1 / 64) {
+        const z = sum - x, y = intercept - x;
+        const i = Math.min(7, Math.floor(x * 8)), j = Math.min(7, Math.floor(z * 8));
+        const cell = j * 9 + i;
+        const s = x * 8 - i, t = z * 8 - j;
+        const a = grid[cell], b = grid[cell + 1], c = grid[cell + 9], d = grid[cell + 10];
+        const h = (a * (1-s) + b * s) * (1-t) + (c * (1-s) + d * s) * t;
+        if (h <= 0 || y > h) continue;
+        const side = x === start && y < 1;
+        const u = side ? 16 + texel(x === 0 ? z : x) : texel(x);
+        const v = texel(side ? 1 - y : z);
+        const src = ((16 * row + v) * 48 + u) * 4;
+        const dst = ((flipped ? 63 - py : py) * 64 + px) * 4;
+        const dx = 8 * ((b-a) * (1-t) + (d-c) * t);
+        const dz = 8 * ((c-a) * (1-s) + (d-b) * s);
+        const light = side ? (x === 0 ? 0.84 : 0.58)
+          : Math.max(0.55, 0.6 + (0.46 + 0.28 * dx - 0.08 * dz) / Math.sqrt(1 + dx*dx + dz*dz));
+        for (let k = 0; k < 3; k++) image.data[dst + k] = atlas[src + k] * light;
+        image.data[dst + 3] = 255;
+        break;
+      }
+    }
   }
-  const mask = [[1,1,1,1], [1,1,0,0], [1,1,0,1], [1,0,0,0]][profile];
-  const thickness = mask.map(h => rise ? (h + rise - 1) / 2 : h);
-  const corners = [[32,0], [64,16], [32,32], [0,16]];
-  const upper = corners.map(([x,y], i) => [x, y + (flipped ? 0 : 32 * (1-thickness[i]))]);
-  const lower = upper.map(([x,y], i) => [x, y + 32 * thickness[i]]);
-  const [back, right, front, left] = upper;
-  face(1, .12, [left, front, lower[2], lower[3]], 2, 1, 0, 2, 0, 16);
-  face(1, .36, [front, right, lower[1], lower[2]], 2, -1, 0, 2, 32, 32);
-  // Two independently lit planes share a diagonal on corner pieces.
-  face(0, profile > 1 && !flipped ? .24 : 0, [back, right, front],
-    2, (right[1]-back[1])/size, -2, (front[1]-right[1])/size, 32, back[1]);
-  face(0, 0, [back, front, left],
-    2, (front[1]-left[1])/size, -2, (left[1]-back[1])/size, 32, back[1]);
+  ctx.putImageData(image, 0, 0);
   return canvas;
 }
 
-export function inventory(atlas, palette, sound, game) {
+// Keep related sections in placement order. Tablet users can reach any
+// individual piece directly, without cycling through the entire catalog.
+const groups = [
+  ["Cube and slabs", [0, 28, 29, 30]],
+  ["45° slopes", [1, 2, 3]],
+  ["26.6° slopes", [4, 5, 6, 7, 8, 9], "Place the lower piece first, then the upper piece one cell ahead."],
+  ["14° slopes", [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21], "Build from 1/4 to 4/4 on the same level, all facing the same way."],
+  ["63.4° slopes", [22, 23, 24, 25, 26, 27], "Stack the upper piece directly on the lower piece."],
+  ["Rounded", [31, 32, 33, 34, 35, 36, 37, 38, 39]],
+  ["Curved", [40, 41, 42, 43, 44, 45, 46, 47], "Flip a channel or vault to make an arch or ceiling."],
+];
+
+export function inventory(atlas, palette, shapePreview, sound, game) {
   const plantIds = palette.slice(blocks.length, waterSlot);
   const plantName = id => plants[plantIds.indexOf(id)];
   const bar = document.querySelector("#slots");
@@ -73,6 +106,7 @@ export function inventory(atlas, palette, sound, game) {
   tile.width = 3 * 16;
   tile.height = atlas.length / (4 * tile.width);
   tile.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(atlas), tile.width), 0, 0);
+  const cube = shapePreview(0);
   const buttons = names.map((name, i) => {
     const slot = document.createElement("button");
     slot.title = name;
@@ -81,9 +115,9 @@ export function inventory(atlas, palette, sound, game) {
     key.textContent = slotKeys[i] === "-" ? "−" : slotKeys[i];
     slot.setAttribute("aria-keyshortcuts", slotKeys[i]);
     if (i < blocks.length) {
-      slot.append(icon(tile, palette[i], 0), key);
+      slot.append(icon(atlas, palette[i], cube), key);
     } else if (i === waterSlot) {
-      slot.append(icon(tile, tile.height / 16 - 1, 0), key);
+      slot.append(icon(atlas, tile.height / 16 - 1, cube), key);
     } else {
       slot.className = "plant";
       const count = document.createElement("b");
@@ -93,79 +127,137 @@ export function inventory(atlas, palette, sound, game) {
     slot.onclick = () => select(i);
     return slot;
   });
-  let active, lastIcon = 0;
+  let active, lastIcon = 0, code = 0;
   const special = () => active >= blocks.length;
   const water = () => active === waterSlot;
-  const isSlope = () => shape.selectedIndex !== 0;
-  const isShallow = () => isSlope() && rise.selectedIndex !== 0;
-  const flipped = () => isShallow() && inverted.checked;
-  // Each rise has the same three profiles in the world's Shape enum.
-  const shapeId = () => isSlope() ? shape.selectedIndex + 3 * rise.selectedIndex : 0;
-  const orientation = () => 4 * facing.selectedIndex + (isSlope() ? Number(flipped()) * 2 : roll.selectedIndex);
+  const flippable = () => code >= 4;
+  const flipped = () => flippable() && inverted.checked;
+  const orientation = () => 4 * facing.selectedIndex + (code ? Number(flipped()) * 2 : roll.selectedIndex);
   function updateLabel() {
-    material.textContent = names[active] + (!special() && !isSlope() && orientation() ? " · " + facing.value + " " + roll.value : "");
+    material.textContent = names[active] + (!special() && !code && orientation() ? " · " + facing.value + " " + roll.value : "");
     plantTip.hidden = !special() || water();
     document.getElementById("water-tip").hidden = !water();
     if (water()) mine.textContent = "Scoop";
     else if (mine.textContent === "Scoop") mine.textContent = "Break";
     build.textContent = water() ? "Pour" : special() ? "Plant" : "Place";
-    cycleShape.hidden = special();
-    cycleShape.firstElementChild.textContent = shape.value;
-    cycleRise.hidden = special() || !isSlope();
-    cycleRise.firstElementChild.textContent = ["45°", "Lower", "Upper"][rise.selectedIndex];
-    flipSlope.hidden = special() || !isShallow();
+    const [name, grade] = forms[code];
+    cycleShape.firstElementChild.textContent = name;
+    cycleRise.firstElementChild.textContent = grade;
     flipSlope.setAttribute("aria-pressed", flipped());
     flipSlope.firstElementChild.textContent = flipped() ? "Flipped" : "Flip";
-    turnSlope.hidden = special() || !isSlope();
     turnSlope.firstElementChild.textContent = facing.value;
   }
   function updateShape() {
-    const preview = shapeId() * 2 + Number(flipped());
+    const preview = code * 2 + Number(flipped());
     if (lastIcon !== preview) {
       lastIcon = preview;
+      const grid = shapePreview(code);
       buttons.slice(0, blocks.length).forEach((b, i) => b.firstElementChild.replaceWith(
-        icon(tile, palette[i], shape.selectedIndex, isSlope() ? rise.selectedIndex : 0, flipped())
+        icon(atlas, palette[i], grid, flipped())
       ));
     }
-    shape.closest("label").hidden = facing.closest("label").hidden = special();
-    rise.closest("label").hidden = special() || !isSlope();
-    inverted.closest("label").hidden = special() || !isShallow();
-    const corner = shape.selectedIndex > 1;
-    document.querySelector("#facing-label").textContent = isSlope() ? "Thick end (G)" : "Block facing (G)";
-    roll.closest("label").hidden = special() || isSlope();
-    if (isSlope() && facing.selectedIndex >= 4) facing.selectedIndex = 0;
+    const [name, grade] = forms[code];
+    shape.value = name;
+    const variants = forms.flatMap(([n, g], id) => n === name && g ? [new Option(g, id)] : []);
+    rise.replaceChildren(...variants);
+    rise.value = String(code);
+    document.querySelector("#rise-label").textContent = name === "Slab" ? "Height (V)" : "Slope (V)";
+    for (const id of ["#open-shapes", "#all-shapes"]) document.querySelector(id).hidden = special();
+    shape.closest("label").hidden = facing.closest("label").hidden = cycleShape.hidden = special();
+    rise.closest("label").hidden = cycleRise.hidden = special() || !grade;
+    inverted.closest("label").hidden = flipSlope.hidden = special() || !flippable();
+    roll.closest("label").hidden = special() || code !== 0;
+    turnSlope.hidden = special() || !code;
+    const corner = name.endsWith("corner");
+    document.querySelector("#facing-label").textContent = profiles.slice(1, 4).includes(name) ? "Thick end (G)" : "Block facing (G)";
+    if (code && facing.selectedIndex >= 4) facing.selectedIndex = 0;
     for (let i = 0; i < 4; i++) {
       facing.options[i].textContent = corner ? directions[2*i+1] : ["North", "East", "South", "West"][i];
     }
-    for (const i of [4, 5]) facing.options[i].hidden = facing.options[i].disabled = isSlope();
+    for (const i of [4, 5]) facing.options[i].hidden = facing.options[i].disabled = code !== 0;
     updateLabel();
   }
-  shape.onchange = rise.onchange = inverted.onchange = updateShape;
+  function choose(next) {
+    code = next;
+    updateShape();
+    sound.play("select");
+  }
+  function profile(name) {
+    const sameGrade = forms.findIndex(([n, g]) => n === name && g === forms[code][1]);
+    choose(sameGrade < 0 ? forms.findIndex(([n]) => n === name) : sameGrade);
+  }
+  shape.replaceChildren(...profiles.map(name => new Option(name)));
+  shape.onchange = () => profile(shape.value);
+  rise.onchange = () => choose(Number(rise.value));
+  inverted.onchange = updateShape;
   facing.onchange = roll.onchange = updateLabel;
   function cycle(control) {
     if (special()) return;
-    const count = control === facing && isSlope() ? 4 : control.length;
+    const count = control === facing && code ? 4 : control.length;
     control.selectedIndex = (control.selectedIndex + 1) % count;
-    if (control === shape || control === rise) updateShape();
-    else updateLabel();
+    control.onchange();
     sound.play("select");
   }
-  cycleShape.onclick = () => cycle(shape);
+  cycleShape.onclick = () => {
+    if (special()) return;
+    // Keep the four-key cube, ramp, inner, outer building sequence.
+    profile(profiles[shape.selectedIndex < 3 ? shape.selectedIndex + 1 : 0]);
+  };
   cycleRise.onclick = () => {
     if (special()) return;
-    if (!isSlope()) {
-      shape.selectedIndex = 1;
-      rise.selectedIndex = 0;
-    }
-    cycle(rise);
+    if (!rise.length) choose(4);
+    else choose(Number(rise.options[(rise.selectedIndex + 1) % rise.length].value));
   };
   turnSlope.onclick = () => cycle(facing);
   flipSlope.onclick = () => {
-    if (special()) return;
+    if (special() || !flippable()) return;
     inverted.checked = !inverted.checked;
     updateShape();
     sound.play("select");
   };
+  const picker = document.querySelector("#shape-picker");
+  let pickerSlot;
+  function showShapes() {
+    if (active !== pickerSlot) {
+      pickerSlot = active;
+      picker.replaceChildren();
+      for (const [title, codes, hint] of groups) {
+        const section = document.createElement("section");
+        const heading = document.createElement("h2");
+        heading.textContent = title;
+        section.append(heading);
+        if (hint) {
+          const note = document.createElement("p");
+          note.textContent = hint;
+          section.append(note);
+        }
+        const grid = document.createElement("div");
+        for (const id of codes) {
+          const [name, grade] = forms[id];
+          const button = document.createElement("button");
+          button.dataset.shape = id;
+          button.setAttribute("aria-label", forms[id].join(" · "));
+          button.append(icon(atlas, palette[active], shapePreview(id)), name);
+          if (grade && id >= 4) {
+            const detail = document.createElement("small");
+            detail.textContent = grade.replace(/^(26.6°|14°|63.4°) /, "");
+            button.append(detail);
+          }
+          button.onclick = () => {
+            choose(id);
+            document.querySelector("#panel").close();
+          };
+          grid.append(button);
+        }
+        section.append(grid);
+        picker.append(section);
+      }
+    }
+    for (const b of picker.querySelectorAll("button")) b.setAttribute("aria-pressed", Number(b.dataset.shape) === code);
+    const selected = picker.querySelector('[aria-pressed="true"]');
+    selected.focus({preventScroll: true});
+    selected.scrollIntoView({block:"center"});
+  }
   function select(index) {
     const next = (index + names.length) % names.length;
     if (active === next) return;
@@ -178,6 +270,7 @@ export function inventory(atlas, palette, sound, game) {
   select(0);
   return {
     select,
+    showShapes,
     selectKey(event) {
       // Some layouts put a minus sign on a digit key. Keep the number row intact.
       const index = slotCodes.indexOf(event.code);
@@ -190,7 +283,7 @@ export function inventory(atlas, palette, sound, game) {
     get active() { return active; },
     get water() { return water(); },
     get orientation() { return special() ? 0 : orientation(); },
-    get shape() { return special() ? 0 : shapeId(); },
+    get shape() { return special() ? 0 : code; },
     target(id, stage, enemy) {
       const name = water() ? null : plantName(id);
       const ready = name && stage === 3;
@@ -216,8 +309,8 @@ export function inventory(atlas, palette, sound, game) {
     changeShape: cycleShape.onclick,
     face: turnSlope.onclick,
     roll() {
-      if (!isSlope()) cycle(roll);
-      else if (isShallow()) flipSlope.onclick();
+      if (!code) cycle(roll);
+      else flipSlope.onclick();
     },
   };
 }
@@ -284,8 +377,6 @@ function climateInfo(game) {
 
 export function monitor(game, radius, bar) {
   const panel = document.querySelector("#stats");
-  const shapes = document.querySelector("#shape").options;
-  const rises = document.querySelector("#rise").options;
   const toggle = document.querySelector("#metrics");
   let previous, intervals = [];
   const reset = () => { previous = undefined; intervals = []; };
@@ -310,13 +401,9 @@ export function monitor(game, radius, bar) {
           inspection.push(state === 0 ? "Still water" : "Water spring");
         } else if (plant) {
           inspection.push(plant + " · " + stages[state] + " · " + (state + 1) + "/4");
-        } else if (shape) {
-          const profile = (shape-1) % 3 + 1;
-          const rise = Math.floor((shape-1) / 3);
-          const suffix = rise ? " · " + rises[rise].textContent + (orientation % 4 === 2 ? " · flipped" : "") : "";
-          inspection.push(shapes[profile].textContent + suffix + " · Shape " + shape);
         } else {
-          inspection.push("Cube · Shape 0");
+          const flip = shape >= 4 && orientation % 4 === 2 ? " · flipped" : "";
+          inspection.push(shapeName(shape) + flip + " · Shape " + shape);
         }
         inspection.push("Base roughness " + roughness + "% · Metallic " + metallic + "%");
       }

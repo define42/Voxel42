@@ -1,5 +1,5 @@
 //! Mesh the actual exposed intervals of a cell's four sides. Both the cap
-//! and the collision code use the same corner heights from the world crate.
+//! and the collision code use the same surface triangles from the world crate.
 use super::{UV_SCALE, Vertex, occlusion::emit_planar};
 use glam::{IVec3, Vec3};
 use voxel42_world::{Block, Shape};
@@ -17,22 +17,35 @@ pub(super) enum Side {
     Hidden,
     Full,
     Clipped(Span, Span, Option<Span>),
+    Segments(Block, Block, IVec3, usize),
 }
 
 impl Side {
     pub(super) fn between(block: Block, other: Block, normal: IVec3) -> Self {
-        let [bottom, top] = block.edge_bounds(normal);
-        let [other_bottom, other_top] = other.edge_bounds(-normal);
+        let steps = block
+            .shape()
+            .subdivisions()
+            .max(other.shape().subdivisions());
+        if steps > 1 {
+            Self::Segments(block, other, normal, steps)
+        } else {
+            Self::segment(block, other, normal, 0., 1.)
+        }
+    }
+
+    fn segment(block: Block, other: Block, normal: IVec3, start: f32, end: f32) -> Self {
+        let [[lo, hi], [lo2, hi2]] = [start, end].map(|x| block.edge_at(normal, x));
+        let bottom = [lo, lo2];
+        let top = [hi, hi2];
         // An upright neighbor obscures the lower interval and an inverted
         // neighbor obscures the upper one. Its left is our right.
-        let mut limit = if other.inverted() {
-            other_bottom
-        } else {
-            other_top
-        };
-        limit.reverse();
-        let span = |x: f32| {
-            let at = |[a, b]: [f32; 2]| a + x * (b - a);
+        let limit = [start, end].map(|x| {
+            let [lo, hi] = other.edge_at(-normal, 1. - x);
+            if other.inverted() { lo } else { hi }
+        });
+        let span = |t: f32| {
+            let x = start + t * (end - start);
+            let at = |[a, b]: [f32; 2]| a + t * (b - a);
             let low = at(bottom);
             let high = at(top);
             let cut = at(limit);
@@ -71,7 +84,13 @@ impl Side {
             && mid.is_none_or(|m| m.bottom >= m.top)
         {
             Self::Hidden
-        } else if left.bottom == 0. && right.bottom == 0. && left.top == 1. && right.top == 1. {
+        } else if start == 0.
+            && end == 1.
+            && left.bottom == 0.
+            && right.bottom == 0.
+            && left.top == 1.
+            && right.top == 1.
+        {
             Self::Full
         } else {
             Self::Clipped(left, right, mid)
@@ -79,16 +98,23 @@ impl Side {
     }
 
     pub(super) fn emit(self, vertices: &mut Vec<Vertex>, quad: [Vertex; 4], grass: bool) {
-        let Self::Clipped(left, right, mid) = self else {
-            if matches!(self, Self::Full) {
-                emit_planar(vertices, quad);
+        let (left, right, mid) = match self {
+            Self::Hidden => return,
+            Self::Full => return emit_planar(vertices, quad),
+            Self::Segments(block, other, normal, steps) => {
+                let width = 1. / steps as f32;
+                for i in 0..steps {
+                    let start = i as f32 * width;
+                    Self::segment(block, other, normal, start, start + width)
+                        .emit(vertices, quad, grass);
+                }
+                return;
             }
-            return;
+            Self::Clipped(l, r, m) => (l, r, m),
         };
         let [a, b, _, d] = quad;
         let origin = Vec3::from_array(a.position);
         let u = Vec3::from_array(b.position) - origin;
-        let visibility = quad.map(Vertex::visibility);
         let vertex = |s: Span, y: f32| {
             let mut v = a;
             let position = origin + u * s.x + Vec3::Y * y;
@@ -104,15 +130,7 @@ impl Side {
                 v.material[1] = ((s.turf - y).abs() * f32::from(UV_SCALE)).round() as i8;
             }
             // Repack only after interpolating visibility independently of UV.
-            let interpolate = |[a, b, c, d]: [u8; 4]| {
-                let lerp = |v, w| f32::from(v) * (1. - s.x) + f32::from(w) * s.x;
-                (lerp(a, b) * (1. - y) + lerp(d, c) * y).round() as u8
-            };
-            v.set_visibility([0, 1].map(|i| interpolate(visibility.map(|levels| levels[i]))));
-            for i in 0..3 {
-                v.light[i] = interpolate(quad.map(|corner| corner.light[i]));
-                v.night[i] = interpolate(quad.map(|corner| corner.night[i]));
-            }
+            interpolate_light(&mut v, quad, s.x, y);
             // Owner bits are the corners shared by both horizontal endpoints,
             // plus the axis at its high end for an original left/right vertex.
             let (owner, vertical) = if s.x == 0. {
@@ -148,6 +166,75 @@ impl Side {
     }
 }
 
+/// The packed visibility nibbles and UV coordinates share bytes but
+/// need independent interpolation at the new vertices.
+fn interpolate_light(v: &mut Vertex, quad: [Vertex; 4], u: f32, w: f32) {
+    let interpolate = |[a, b, c, d]: [u8; 4]| {
+        let lerp = |v, w| f32::from(v) * (1. - u) + f32::from(w) * u;
+        (lerp(a, b) * (1. - w) + lerp(d, c) * w).round() as u8
+    };
+    let visibility = quad.map(Vertex::visibility);
+    v.set_visibility([0, 1].map(|i| interpolate(visibility.map(|levels| levels[i]))));
+    for i in 0..3 {
+        v.light[i] = interpolate(quad.map(|corner| corner.light[i]));
+        v.night[i] = interpolate(quad.map(|corner| corner.night[i]));
+    }
+}
+
+/// A steep lower piece has a flat terrace at full height. The matching
+/// upper piece only occupies the cells above that terrace. Both transitions
+/// follow the half-cell grid so a triangle's interior determines coverage.
+pub(super) fn detailed_cap(
+    vertices: &mut Vec<Vertex>,
+    block: Block,
+    other: Block,
+    cell: IVec3,
+    top: bool,
+    quad: [Vertex; 4],
+) {
+    let bent = top != block.inverted();
+    let steps = block.shape().subdivisions().max(2);
+    let vertex = |p: Vec3| {
+        let u = if top { p.x } else { 1. - p.x };
+        let w = 1. - p.z;
+        let y = if bent { p.y } else { 1. };
+        let height = if top { y } else { 1. - y };
+        let [a, b, _, d] = quad;
+        let mut v = a;
+        v.position = (cell.as_vec3() + Vec3::new(p.x, height, p.z)).to_array();
+        for (i, uv) in v.material[..2].iter_mut().enumerate() {
+            let base = f32::from(a.uv()[i]);
+            let du = f32::from(b.uv()[i]) - base;
+            let dv = f32::from(d.uv()[i]) - base;
+            *uv = (base + du * u + dv * w).round() as i8;
+        }
+        interpolate_light(&mut v, quad, u, w);
+        v.light[3] = u8::from(p.x == 1.)
+            | (u8::from(height == 1.) << 1)
+            | (u8::from(p.z == 1.) << 2)
+            | (u8::from(!top) << 3);
+        v
+    };
+    block.for_each_triangle(steps, |triangle| {
+        if triangle.iter().all(|p| p.y == 0.) {
+            return;
+        }
+        if other.is_solid() && (!bent || triangle.iter().all(|p| p.y == 1.)) {
+            let center = (triangle[0] + triangle[1] + triangle[2]) / 3.;
+            let h = other.thickness(center.x, center.z);
+            if h == 1. || (top != other.inverted() && h > 0.) {
+                return;
+            }
+        }
+        let [a, b, c] = triangle.map(vertex);
+        if top {
+            vertices.extend([a, b, c, c]);
+        } else {
+            vertices.extend([c, b, a, a]);
+        }
+    });
+}
+
 pub(super) fn cap_heights(block: Block) -> [f32; 4] {
     let [bottom, top] = block.bounds_at_corners();
     // Top windings start SW, SE, NE, NW. Downward normals reverse X.
@@ -174,7 +261,7 @@ pub(super) fn cap(
         // A bent underside is visible from the side as well as below.
         v.light[3] = (v.light[3] & !10) | (u8::from(h == 1.) << 1);
     }
-    if block.shape().profile() == Shape::Ramp {
+    if matches!(block.shape().profile(), Shape::Cube | Shape::Ramp) {
         emit_planar(vertices, quad);
     } else {
         if heights[0] == heights[2] {
@@ -225,7 +312,7 @@ mod tests {
             world.set(p, block);
             let vertices = build(&world, chunk_of(p));
             assert!(vertices.iter().all(|v| v.material[3] == block.id() as i8));
-            let (mut top, mut base) = (0, 0);
+            let (mut top, mut base) = (0., 0.);
             for [a, b, c] in triangles(&vertices, p) {
                 let normal = (b - a).cross(c - a);
                 if normal == Vec3::ZERO {
@@ -234,38 +321,77 @@ mod tests {
                 let center = (a + b + c) / 3.;
                 let height = block.surface_height(center.x, center.z);
                 let bottom = block.bottom_height(center.x, center.z);
-                let grade = if block.shape().is_shallow() { 0.5 } else { 1. };
+                let grade = if block.shape().is_slab() {
+                    0.
+                } else if block.shape().is_quarter() {
+                    0.25
+                } else if block.shape().is_shallow() {
+                    0.5
+                } else {
+                    1.
+                };
                 let slope = if normal.y > 0. {
                     assert!((center.y - height).abs() < 1e-5);
-                    top += 1;
+                    top += normal.y * 0.5;
                     !block.inverted()
                 } else if normal.y < 0. {
                     assert!((center.y - bottom).abs() < 1e-5);
-                    base += 1;
+                    base -= normal.y * 0.5;
                     block.inverted()
                 } else {
                     assert!(center.y < height && center.y > bottom);
                     continue;
                 };
+                if block.shape().subdivisions() > 1 {
+                    continue;
+                }
                 assert_eq!(normal.y.abs(), 1.);
                 assert_eq!(
                     normal.length_squared(),
                     if slope { 1. + grade * grade } else { 1. }
                 );
             }
-            assert_eq!((top, base), (2, 2));
+            let area = match block.shape() {
+                Shape::SteepHighRamp => 0.5,
+                Shape::SteepHighInner => 0.75,
+                Shape::SteepHighOuter => 0.25,
+                _ => 1.,
+            };
+            assert_eq!((top, base), (area, area), "{block:?}");
         }
     }
 
     #[test]
     fn clipped_faces_cover_only_the_exposed_area_across_chunk_seams() {
-        let blocks: Vec<_> = slopes(Block::GRASS).chain([Block::STONE]).collect();
+        // Keep the exhaustive pose matrix for the original slopes and
+        // exercise all additional profiles in upright and flipped form.
+        let blocks: Vec<_> = slopes(Block::GRASS)
+            .filter(|b| (b.shape() as u8) < 10 || b.orientation() < 4)
+            .chain([Block::STONE])
+            .collect();
         let p = i64vec3(-1, 7, SIDE - 1);
         for axis in [I64Vec3::X, I64Vec3::Z] {
             let q = p + axis;
             let mut world = World::default();
             for &a in &blocks {
                 for &b in &blocks {
+                    let simple = (a.shape() as u8) < 10 && (b.shape() as u8) < 10;
+                    // Sample opposing sides with different gradients and
+                    // subdivisions without rebuilding every curved pair.
+                    if !simple
+                        && !(b.orientation() < 4
+                            && matches!(
+                                b.shape(),
+                                Shape::Cube
+                                    | Shape::Outer
+                                    | Shape::QuarterRamp3
+                                    | Shape::SteepHighInner
+                                    | Shape::CoveRamp
+                                    | Shape::Saddle
+                            ))
+                    {
+                        continue;
+                    }
                     world.set(p, a);
                     world.set(q, b);
                     for (here, there, cell, n) in [(a, b, p, axis), (b, a, q, -axis)] {
@@ -280,27 +406,60 @@ mod tests {
                                 area += projected * 0.5;
                             }
                         }
-                        // All intersections occur at halves or thirds. Integrate
-                        // the exposed height exactly on sixths, independently
-                        // of the mesh's choice of splitting positions.
-                        let expected: f32 = (0..6)
+                        // Sixth intervals are exact for the original slopes.
+                        // Integrate the newer piecewise-linear curves with a
+                        // fine midpoint rule independent of the mesh splits.
+                        let samples = if simple { 6 } else { 128 };
+                        let expected: f32 = (0..samples)
                             .map(|i| {
-                                let t = (i as f32 + 0.5) / 6. - 0.5;
+                                let t = (i as f32 + 0.5) / samples as f32 - 0.5;
                                 let s = face + Vec3::Y.cross(normal) * t;
                                 let o = s - normal;
                                 let lo = here.bottom_height(s.x, s.z);
                                 let hi = here.surface_height(s.x, s.z);
                                 let bottom = lo.max(there.bottom_height(o.x, o.z));
                                 let top = hi.min(there.surface_height(o.x, o.z));
-                                (hi - lo - (top - bottom).max(0.)) / 6.
+                                (hi - lo - (top - bottom).max(0.)) / samples as f32
                             })
                             .sum();
                         assert!(
-                            (area - expected).abs() < 2e-6,
+                            (area - expected).abs() < if simple { 2e-6 } else { 1e-4 },
                             "{here:?} against {there:?} at {n} has area {area}, expected {expected}"
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn steep_pairs_close_only_the_contact_area_across_vertical_chunk_seams() {
+        let p = i64vec3(3, SIDE - 1, 3);
+        let q = p + I64Vec3::Y;
+        let mut world = World::default();
+        for (lower, upper, coverage) in [
+            (Shape::SteepLowRamp, Shape::SteepHighRamp, 0.5),
+            (Shape::SteepLowInner, Shape::SteepHighInner, 0.75),
+            (Shape::SteepLowOuter, Shape::SteepHighOuter, 0.25),
+        ] {
+            for pose in (0..16).step_by(2) {
+                let piece = |shape| Block::shaped(1, 0, pose, shape).unwrap();
+                let (a, b) = if pose % 4 == 0 { (p, q) } else { (q, p) };
+                world.set(a, piece(lower));
+                world.set(b, piece(upper));
+                let exposed = |world: &World, cell: I64Vec3| -> f32 {
+                    let mesh = build(world, chunk_of(cell));
+                    let y = if cell == p { 1. } else { 0. };
+                    triangles(&mesh, cell)
+                        .filter(|tri| tri.iter().all(|v| v.y == y))
+                        .map(|[a, b, c]| (b - a).cross(c - a).y.abs() * 0.5)
+                        .sum()
+                };
+                assert_eq!(exposed(&world, a), 0.);
+                assert_eq!(exposed(&world, b), 0.);
+                world.set(a, Block::STONE);
+                assert_eq!(exposed(&world, a), 1. - coverage);
+                assert_eq!(exposed(&world, b), 0.);
             }
         }
     }

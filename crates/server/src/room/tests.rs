@@ -249,7 +249,7 @@ fn malformed_and_unavailable_block_values_are_rejected() {
         (1 << 26) | Block::SPRING.raw(),
         (1 << 26) | Block::FLOWER.raw(),
         1 << 26,         // shaped air
-        (10 << 26) | 1,  // unassigned shape
+        (48 << 26) | 1,  // unassigned shape
         (63 << 26) | 1,  // reserved extension
         94,              // obsolete amber corner ID
         u16::MAX as u32, // unknown ID
@@ -297,8 +297,8 @@ fn invalid_packed_blocks_in_saves_are_rejected() {
     for bad in [
         u16::MAX as u32,
         (24 << 21) | 1,
-        (10 << 26) | 1,
-        (32 << 26) | 1,
+        (48 << 26) | 1,
+        (55 << 26) | 1,
         (63 << 26) | 1,
         (1 << 26) | Block::LONG_GRASS.raw(),
         (1 << 26) | Block::WATER.raw(),
@@ -936,7 +936,7 @@ fn all_solid_shapes_replicate_and_survive_sqlite_restart() {
     for (x, material) in Block::SOLIDS.into_iter().enumerate() {
         for shape in Shape::ALL {
             let cell = i64vec3(x as i64, 128, shape as i64);
-            let pose = if shape.is_shallow() { 14 } else { 12 };
+            let pose = if shape.can_flip() { 14 } else { 12 };
             let block = Block::shaped(material.id(), 31, pose, shape).unwrap();
             let grain = if material == Block::WOOD {
                 0xffff_0001

@@ -62,13 +62,20 @@ impl Block {
                 } else {
                     b.water_height()
                 };
-                let [a, b] = self.edge_bounds(d)[1];
-                if h > a.min(b) {
+                if self.edge_min_height(d) < h {
                     fill = fill.max(h);
                 }
             }
         }
         fill
+    }
+
+    /// A channel may be open in the middle even if both endpoints are high.
+    pub fn edge_min_height(self, normal: IVec3) -> f32 {
+        let n = self.shape().subdivisions();
+        (0..=n)
+            .map(|i| self.edge_at(normal, i as f32 / n as f32)[1])
+            .fold(1., f32::min)
     }
 
     fn feeds_water(self) -> bool {

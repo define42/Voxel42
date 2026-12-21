@@ -37,7 +37,7 @@ impl Neighbors<'_> {
         for (bit, face) in [1, 0, 5, 4].into_iter().enumerate() {
             let d = NORMALS[face];
             let neighbor = self.get(cell + d);
-            if neighbor.is_solid() && neighbor.edge_bounds(-d)[1].into_iter().all(|h| h >= height) {
+            if neighbor.is_solid() && neighbor.edge_min_height(-d) >= height {
                 water.banks |= 1 << bit;
                 if !neighbor.inverted() {
                     continue;
@@ -91,6 +91,42 @@ impl Water<'_> {
     fn surface(&mut self) {
         let h = self.height;
         let b = self.block;
+        if b.shape().subdivisions() > 1 {
+            // Clip each *actual* surface triangle. A curved channel can have
+            // four high corners and still be completely open in the middle.
+            b.for_each_triangle(b.shape().subdivisions(), |triangle| {
+                // Snap round-off at the waterline before clipping to avoid slivers.
+                let triangle = triangle.map(|p| {
+                    if (p.y - h).abs() <= f32::EPSILON {
+                        p.with_y(h)
+                    } else {
+                        p
+                    }
+                });
+                if triangle.iter().all(|p| p.y >= h) {
+                    return;
+                }
+                let mut out = [Vec3::ZERO; 4];
+                let mut len = 0;
+                let mut prev = triangle[2];
+                for p in triangle {
+                    if (prev.y - h) * (p.y - h) < 0. {
+                        out[len] = prev.lerp(p, (h - prev.y) / (p.y - prev.y)).with_y(h);
+                        len += 1;
+                    }
+                    if p.y <= h {
+                        out[len] = p.with_y(h);
+                        len += 1;
+                    }
+                    prev = p;
+                }
+                if len == 3 {
+                    out[3] = out[2];
+                }
+                self.quad(2, out);
+            });
+            return;
+        }
         let mut rect = |x0, z0, x1, z1| {
             let corners =
                 [(x0, z1), (x1, z1), (x1, z0), (x0, z0)].map(|(x, z)| match b.orientation() / 4 {
@@ -111,9 +147,12 @@ impl Water<'_> {
         let bed = b.bounds_at_corners()[1];
         let lo = bed.into_iter().fold(1., f32::min);
         let hi = bed.into_iter().fold(0., f32::max);
+        if h <= lo {
+            return;
+        }
         if h >= hi {
             rect(0., 0., 1., 1.);
-        } else if h > lo {
+        } else {
             let t = (h - lo) / (hi - lo);
             match b.shape().profile() {
                 Shape::Ramp => rect(0., 1. - t, 1., 1.),
@@ -132,23 +171,34 @@ impl Water<'_> {
         let n = d.as_vec3();
         let u = Vec3::Y.cross(n);
         let at = |v: Vec2| (Vec3::ONE + n + u * (2. * v.x - 1.)).with_y(0.) * 0.5 + Vec3::Y * v.y;
-        let mut edge = Side::strip(bottom, self.height);
-        if !self.block.is_water() {
-            edge.clip(self.block.edge_bounds(d)[1], false);
-        }
-        if neighbor.is_solid() {
-            let ceiling = neighbor.inverted();
-            let mut limit = neighbor.edge_bounds(-d)[usize::from(!ceiling)];
-            limit.reverse();
-            edge.clip(limit, ceiling);
-        }
-        // Clipping a rectangle against two linear edges leaves at most
-        // six corners. Pair triangles in a fan for the shared quad buffer.
-        for i in (1..edge.len.saturating_sub(1)).step_by(2) {
-            self.quad(
-                face,
-                [0, i, i + 1, (i + 2).min(edge.len - 1)].map(|j| at(edge.points[j])),
-            );
+        let steps = self
+            .block
+            .shape()
+            .subdivisions()
+            .max(neighbor.shape().subdivisions());
+        for i in 0..steps {
+            let tx = |x: f32| (i as f32 + x) / steps as f32;
+            let mut edge = Side::strip(bottom, self.height);
+            if !self.block.is_water() {
+                edge.clip([0., 1.].map(|x| self.block.edge_at(d, tx(x))[1]), false);
+            }
+            if neighbor.is_solid() {
+                let ceiling = neighbor.inverted();
+                let limit =
+                    [0., 1.].map(|x| neighbor.edge_at(-d, 1. - tx(x))[usize::from(!ceiling)]);
+                edge.clip(limit, ceiling);
+            }
+            // Clipping a rectangle against two linear edges leaves at most
+            // six corners. Pair triangles in a fan for the shared quad buffer.
+            for k in (1..edge.len.saturating_sub(1)).step_by(2) {
+                self.quad(
+                    face,
+                    [0, k, k + 1, (k + 2).min(edge.len - 1)].map(|j| {
+                        let p = edge.points[j];
+                        at(vec2(tx(p.x), p.y))
+                    }),
+                );
+            }
         }
     }
 }
@@ -250,20 +300,27 @@ mod tests {
                 let bed = Block::shaped(Block::SAND.id(), 0, turn, shape).unwrap();
                 for state in [0, 2, 5, 8] {
                     let source = Block::new(Block::WATER.id(), state, 0).unwrap();
-                    let h = source.water_height();
                     let mut w = World::default();
                     w.set(I64Vec3::ZERO, bed);
-                    w.set(bed.rotate(IVec3::Z).as_i64vec3(), source);
+                    // Supply every open side, including a channel that
+                    // is dry at both ends of a horizontal edge.
+                    for d in [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z] {
+                        w.set(d.as_i64vec3(), source);
+                    }
+                    let h = w.water_height(I64Vec3::ZERO);
                     let neighbors = Neighbors::new(&w, I64Vec3::ZERO);
                     let mut vertices = Vec::new();
                     neighbors.liquid(&mut vertices, &lights, IVec3::ZERO, bed);
                     let mut area = 0.;
                     for quad in vertices.as_chunks::<4>().0 {
-                        let [a, b, _, d] = quad.map(|v| Vec3::from_array(v.position));
+                        let [a, b, c, d] = quad.map(|v| Vec3::from_array(v.position));
                         let normal = quad[0].material[2];
                         if normal == 2 {
-                            let size = (b - a).cross(d - a).y;
-                            assert!(size > 0.);
+                            let size = (b - a).cross(c - a).y * 0.5 + (c - a).cross(d - a).y * 0.5;
+                            assert!(
+                                size > 0.,
+                                "{shape:?} turn {turn} state {state} {a:?} {b:?} {c:?} {d:?}"
+                            );
                             area += size;
                         }
                         for v in quad {
@@ -285,10 +342,13 @@ mod tests {
                             wet += u32::from(bed.surface_height(at(x), at(z)) < h);
                         }
                     }
-                    assert_eq!(
-                        area * 4096.,
-                        wet as f32,
-                        "{shape:?} turn {turn} state {state}"
+                    let error = (area - wet as f32 / 4096.).abs();
+                    // The older straight grades meet the sampling grid
+                    // exactly. Curved and double rises can intersect a bin.
+                    let tolerance = if shape.subdivisions() == 1 { 0. } else { 0.018 };
+                    assert!(
+                        error <= tolerance,
+                        "{shape:?} turn {turn} state {state} area={area} wet={wet}"
                     );
                 }
             }

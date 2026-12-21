@@ -8,9 +8,9 @@ use voxel42_world::{
     player::Position,
 };
 
-// Version 18 requires the same biome slopes on both sides. The server
-// sends only the seed and edits, so a client generates its own ground.
-const VERSION: u8 = 18;
+// Version 19 uses all 48 shape codes. An older client would silently drop
+// unknown pieces and disagree with the server on collisions and picking.
+const VERSION: u8 = 19;
 const MIN_RADIUS: u8 = 2;
 pub const MAX_RADIUS: u8 = 8;
 
@@ -419,7 +419,7 @@ mod tests {
         let mut start = welcome(42, u32::MAX, true, 256, 0x010203);
         assert_eq!(
             start,
-            [17, 18, 42, 0, 0, 0, 255, 255, 255, 255, 1, 0, 1, 3, 2, 1, 0]
+            [17, 19, 42, 0, 0, 0, 255, 255, 255, 255, 1, 0, 1, 3, 2, 1, 0]
         );
         snapshot(&mut start, &change);
         assert_eq!(start.len(), 46);

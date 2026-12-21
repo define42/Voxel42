@@ -42,6 +42,9 @@ impl Plant {
             // as collision. Thin side faces may have no room for a sprig.
             let low = (b.bottom_height(u, v) * 16.).floor() as i32 + 1;
             let high = (b.surface_height(u, v) * 16.).ceil() as i32 - 1;
+            if low > high {
+                continue; // No solid thickness at this attachment point.
+            }
             let y = match n.y {
                 1 => high,
                 -1 => low,
@@ -185,7 +188,11 @@ mod tests {
                     for seed in [0, 0x2545a400, 0xfffffffc] {
                         let sprig = Plant::sprig(IVec3::ZERO, b, 1 << face, seed);
                         let Some(plant) = sprig else {
-                            assert_eq!(normal.y, 0);
+                            if normal.y != 0 {
+                                let x = (4 + ((seed >> 8) % 9)) as f32 / 16.;
+                                let z = (4 + ((seed >> 16) % 9)) as f32 / 16.;
+                                assert!(b.thickness(x, z) <= 1. / 16.);
+                            }
                             continue;
                         };
                         let p = plant.offset();

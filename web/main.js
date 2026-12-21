@@ -1,4 +1,4 @@
-import init, { start, atlas, palette } from "./pkg/voxel42.js";
+import init, { start, atlas, palette, shape_preview } from "./pkg/voxel42.js";
 import { combatHud } from "./combat.js";
 import { Sound } from "./sound.js";
 import { joinRoom } from "./room.js";
@@ -100,7 +100,7 @@ async function boot() {
     game = await create(true);
   }
   document.body.dataset.backend = game.backend();
-  const bar = inventory(atlas(), palette(), sound, game);
+  const bar = inventory(atlas(), palette(), shape_preview, sound, game);
   // A mouse click should return Space to the game. Keep focus for keyboard users.
   el("hud").addEventListener("click", event => {
     if (event.detail > 0) event.target.closest("button")?.blur();
@@ -265,15 +265,15 @@ async function boot() {
     horizontal = vertical = 0;
     el("stick").firstElementChild.style.transform = "";
   }
-  function openMenu(guide, worlds = false) {
+  const sections = { options: title, guide: "Controls", choose: "Worlds", "shape-picker": "Block shapes" };
+  function openMenu(section = "options") {
     if (disconnected) return;
     performancePanel.reset();
     resetInput();
     if (locked()) document.exitPointerLock();
-    el("heading").textContent = guide ? "Controls" : worlds ? "Worlds" : title;
-    el("options").hidden = guide || worlds;
-    el("choose").hidden = !worlds;
-    if (worlds && !multiplayer && seed !== undefined) {
+    el("heading").textContent = sections[section];
+    for (const id of Object.keys(sections)) el(id).hidden = id !== section;
+    if (section === "choose" && !multiplayer && seed !== undefined) {
       biomePicker(game, (name, x, z) => {
         panel.close();
         if (!game.visit(x, z)) return notify("Location unavailable");
@@ -283,15 +283,16 @@ async function boot() {
         notify(name + " · X " + x + " · Z " + z);
       });
     }
-    el("guide").hidden = !guide;
     const storage = room ? "Shared world" : save ? "Local save" : "Session only";
     el("details").textContent = [game.backend(), storage, seed === undefined ? "" : "Seed " + seed].filter(Boolean).join(" · ");
     if (!panel.open) panel.showModal();
+    if (section === "shape-picker") bar.showShapes();
   }
   const respawn = () => { game.respawn(); notify("Back at spawn"); };
-  el("worlds").onclick = () => openMenu(false, true);
-  el("menu").onclick = el("back").onclick = () => openMenu(false);
-  el("help").onclick = el("controls").onclick = () => openMenu(true);
+  el("worlds").onclick = () => openMenu("choose");
+  el("menu").onclick = el("back").onclick = () => openMenu();
+  el("help").onclick = el("controls").onclick = () => openMenu("guide");
+  el("open-shapes").onclick = el("all-shapes").onclick = () => openMenu("shape-picker");
   el("close").onclick = el("resume").onclick = el("done").onclick = () => panel.close();
   el("return").onclick = () => { panel.close(); respawn(); };
   el("sound").onclick = () => {
@@ -336,7 +337,8 @@ async function boot() {
     if (key === "KeyG") bar.face();
     if (key === "KeyT") bar.roll();
     if (key === "KeyR") respawn();
-    if (key === "KeyH" || key === "KeyM") openMenu(key === "KeyH");
+    if (key === "KeyP" && !el("open-shapes").hidden) openMenu("shape-picker");
+    if (key === "KeyH" || key === "KeyM") openMenu(key === "KeyH" ? "guide" : "options");
     if (key === "KeyF" && !el("full").hidden) el("full").click();
     if (key === "Space") jump = true;
   });

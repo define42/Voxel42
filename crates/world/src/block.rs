@@ -1,97 +1,7 @@
 use glam::{IVec3, ivec3};
 
-/// The three slope profiles each come in full, lower-half and upper-half
-/// forms. The two shallow pieces together rise one block in two cells.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
-pub enum Shape {
-    Cube = 0,
-    Ramp = 1,
-    Inner = 2,
-    Outer = 3,
-    LowRamp = 4,
-    LowInner = 5,
-    LowOuter = 6,
-    HighRamp = 7,
-    HighInner = 8,
-    HighOuter = 9,
-}
-
-impl Shape {
-    pub const ALL: [Self; 10] = [
-        Self::Cube,
-        Self::Ramp,
-        Self::Inner,
-        Self::Outer,
-        Self::LowRamp,
-        Self::LowInner,
-        Self::LowOuter,
-        Self::HighRamp,
-        Self::HighInner,
-        Self::HighOuter,
-    ];
-
-    /// Only assigned shape codes can cross a save or network boundary.
-    pub const fn from_code(code: u8) -> Option<Self> {
-        if (code as usize) < Self::ALL.len() {
-            Some(Self::ALL[code as usize])
-        } else {
-            None
-        }
-    }
-
-    const fn allows_orientation(self, orientation: u8) -> bool {
-        match self {
-            Self::Cube => orientation < 24,
-            _ => {
-                orientation < 16
-                    && (orientation.is_multiple_of(4)
-                        || (self.is_shallow() && orientation % 4 == 2))
-            }
-        }
-    }
-
-    pub const fn profile(self) -> Self {
-        match self {
-            Self::Cube => Self::Cube,
-            Self::Ramp | Self::LowRamp | Self::HighRamp => Self::Ramp,
-            Self::Inner | Self::LowInner | Self::HighInner => Self::Inner,
-            Self::Outer | Self::LowOuter | Self::HighOuter => Self::Outer,
-        }
-    }
-
-    pub const fn is_shallow(self) -> bool {
-        matches!(
-            self,
-            Self::LowRamp
-                | Self::LowInner
-                | Self::LowOuter
-                | Self::HighRamp
-                | Self::HighInner
-                | Self::HighOuter
-        )
-    }
-
-    const fn shallow(self, upper: bool) -> Option<Self> {
-        match (self, upper) {
-            (Self::Ramp, false) => Some(Self::LowRamp),
-            (Self::Inner, false) => Some(Self::LowInner),
-            (Self::Outer, false) => Some(Self::LowOuter),
-            (Self::Ramp, true) => Some(Self::HighRamp),
-            (Self::Inner, true) => Some(Self::HighInner),
-            (Self::Outer, true) => Some(Self::HighOuter),
-            _ => None,
-        }
-    }
-
-    const fn scale(self, height: f32) -> f32 {
-        match self {
-            Self::LowRamp | Self::LowInner | Self::LowOuter => 0.5 * height,
-            Self::HighRamp | Self::HighInner | Self::HighOuter => 0.5 * height + 0.5,
-            _ => height,
-        }
-    }
-}
+mod shape;
+pub use shape::Shape;
 
 /// Packed voxel shared by chunks, saves and the network. All fields are
 /// validated at construction so air has a single representation.
@@ -274,10 +184,10 @@ impl Block {
         Self::shaped(self.id(), self.state(), orientation, self.shape())
     }
 
-    /// On shallow pieces a half turn of roll reflects the surface vertically.
+    /// On reversible pieces a half turn of roll reflects the surface vertically.
     /// The direction of greatest thickness is unchanged.
     pub const fn inverted(self) -> bool {
-        self.shape().is_shallow() && self.orientation() % 4 == 2
+        self.shape().can_flip() && self.orientation() % 4 == 2
     }
 
     /// Binary thickness mask in NW, NE, SE, SW order, before scaling.
@@ -307,8 +217,7 @@ impl Block {
 
     /// Lower and upper surface heights at the four unit-square corners.
     pub fn bounds_at_corners(self) -> [[f32; 4]; 2] {
-        let shape = self.shape();
-        let thickness = self.heights().map(|h| shape.scale(f32::from(h)));
+        let thickness = [(0., 0.), (1., 0.), (1., 1.), (0., 1.)].map(|(x, z)| self.thickness(x, z));
         if self.inverted() {
             [thickness.map(|h| 1. - h), [1.; 4]]
         } else {
@@ -360,30 +269,6 @@ impl Block {
             profile.orientation() + if inverted { 2 } else { 0 },
             shape,
         )
-    }
-
-    /// Vertical solid extent at a local X and Z in the unit square.
-    pub fn thickness(self, x: f32, z: f32) -> f32 {
-        let (north, east) = match self.orientation() / 4 {
-            0 => (1. - z, x),
-            1 => (x, z),
-            2 => (z, 1. - x),
-            _ => (1. - x, 1. - z),
-        };
-        let shape = self.shape();
-        shape.scale(match shape.profile() {
-            Shape::Cube => {
-                if !self.is_solid() {
-                    0.
-                } else {
-                    1.
-                }
-            }
-            Shape::Ramp => north,
-            Shape::Inner => north.max(east),
-            Shape::Outer => north.min(east),
-            _ => unreachable!(),
-        })
     }
 
     pub fn surface_height(self, x: f32, z: f32) -> f32 {
@@ -486,7 +371,7 @@ mod tests {
                             assert_eq!(inverse.surface_height(x, z), 1.);
                             assert_eq!(b.surface_height(x, z) + inverse.bottom_height(x, z), 1.);
                         }
-                    } else {
+                    } else if (shape as u8) < 4 {
                         let heights = [(0., 0.), (1., 0.), (1., 1.), (0., 1.)]
                             .map(|(x, z)| b.surface_height(x, z) as u8);
                         assert_eq!(b.heights(), heights);

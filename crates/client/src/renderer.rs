@@ -92,8 +92,14 @@ impl Batch {
     }
 
     fn draw(&self, pass: &mut RenderPass<'_>, instances: u32) {
-        pass.set_vertex_buffer(0, self.buffer.slice(..));
-        pass.draw_indexed(0..self.indices, 0, 0..instances);
+        // Avoid base_vertex, which WebGL 2 lacks. Start each draw at its
+        // first quad and reuse the same index range, even for large meshes.
+        for start in (0..self.indices).step_by(mesh::INDICES_PER_DRAW as usize) {
+            let offset = u64::from(start / 6) * 4 * size_of::<Vertex>() as u64;
+            pass.set_vertex_buffer(0, self.buffer.slice(offset..));
+            let count = (self.indices - start).min(mesh::INDICES_PER_DRAW);
+            pass.draw_indexed(0..count, 0, 0..instances);
+        }
     }
 }
 
@@ -347,16 +353,17 @@ impl Renderer {
         let precipitation =
             precipitation::Precipitation::new(&device, &shader, &camera, config.format);
         let tile = texture::SIZE as u32;
+        let pixels_and_shapes = reflections::profile_atlas();
         let atlas = device.create_texture_with_data(
             &queue,
             &image(
                 3 * tile,
-                texture::ROWS as u32 * tile,
+                pixels_and_shapes.len() as u32 / (4 * 3 * tile),
                 TextureFormat::Rgba8Unorm,
                 TextureUsages::TEXTURE_BINDING,
             ),
             util::TextureDataOrder::LayerMajor,
-            &texture::atlas(),
+            &pixels_and_shapes,
         );
         let materials = device.create_buffer_init(&BufferInitDescriptor {
             label: Some("surface properties by atlas row"),

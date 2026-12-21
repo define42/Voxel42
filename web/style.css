@@ -67,6 +67,7 @@ button svg, #hint svg { width: 22px; height: 22px; fill: none; stroke: currentCo
 #material { font-weight: 700; font-size: 15px; letter-spacing: .3px }
 #choice button { display: flex; gap: 7px; padding: 0 9px; height: 32px; font-size: 13px; border-radius: 8px }
 #choice kbd { color: var(--gold); padding: 0 4px; font-size: 11px }
+#open-shapes svg { width: 16px; height: 16px; stroke-width: 1.65; color: var(--gold) }
 #water-tip, #plant-tip { display: flex; align-items: center; height: 32px; gap: 7px; font-size: 13px; padding: 0 9px; border: var(--line); border-radius: 8px; background: var(--glass) }
 #flip-slope[aria-pressed=true] { color: var(--gold); border-color: var(--gold) }
 #slots { position: relative; width: fit-content; margin-inline: auto; gap: 5px; background: #171628be; padding: 6px; border: var(--line); border-radius: 14px; box-shadow: 0 4px 12px #10092540; pointer-events: auto }
@@ -91,6 +92,20 @@ dialog section button { background: #ffffff10; border-color: #ffffff26 }
 dialog section button:hover { background: #ffffff25 }
 dialog section #resume, #done { background: var(--gold); color: #231d34 }
 dialog p { color: #d7d4e6; line-height: 1.6; margin: 0 0 10px; font-weight: 500; font-size: 13px }
+dialog:has(#shape-picker:not([hidden])) { width: min(705px, 96vw); padding: 18px; overflow: hidden }
+#shape-picker { max-height: calc(90dvh - 84px); overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; gap: 20px; padding: 6px }
+#shape-picker section { gap: 6px }
+#shape-picker h2 { font-size: 15px; color: var(--gold); margin: 0 }
+#shape-picker p { margin: 0 }
+#shape-picker section > div { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px }
+#shape-picker button { height: auto; min-height: 84px; padding: 7px 2px; font-size: 12px; align-content: center; touch-action: pan-y }
+#shape-picker canvas { width: 46px; margin-bottom: 4px; filter: drop-shadow(0 3px 2px #16102570) }
+#shape-picker small { font-size: 11px; font-weight: 500; color: #d7d4e6 }
+#shape-picker button[aria-pressed=true] { border-color: var(--gold); background: #624833; color: var(--gold) }
+@media (max-width: 629px) {
+  #shape-picker section > div { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+  dialog:has(#shape-picker:not([hidden])) { padding-inline: 8px }
+}
 dl { display: grid; grid-template-columns: auto auto; margin: 10px 0; gap: 9px 0 }
 dd { margin: 0; color: var(--gold); text-align: right }
 label { display: flex; align-items: center; justify-content: space-between; margin-top: 12px }
@@ -115,6 +130,7 @@ select { width: 40%; min-width: 9.5em; font: inherit; color: var(--gold); backgr
   #material { font-size: 13px }
   #choice { margin-bottom: 5px; gap: 5px }
   #choice button, #water-tip, #plant-tip { font-size: 12px; padding: 0 6px; gap: 3px }
+  #open-shapes span { display: none }
   #slots small { left: 5px; top: 2px; font-size: 9px }
   #slots .plant b { font-size: 10px; padding-inline: 3px }
 }
@@ -131,6 +147,7 @@ select { width: 40%; min-width: 9.5em; font: inherit; color: var(--gold); backgr
 @media (pointer: coarse) {
   #touch, #touch-guide { display: block }
   #hint, #help, #slots small, #guide dl, #guide dl+p, #choice kbd, #plant-target kbd { display: none }
+  #choice button { height: 40px; min-width: 40px }
   /* Phone controls occupy the area below the crosshair on shorter screens. */
   #stats[hidden] ~ #plant-target { bottom: 74% }
   #slots canvas { margin-top: 0 }
@@ -147,7 +164,7 @@ select { width: 40%; min-width: 9.5em; font: inherit; color: var(--gold); backgr
 }
 @media (pointer: coarse) and (max-width: 500px) {
   #touch > * { bottom: calc(2 * var(--slot) + 86px + env(safe-area-inset-bottom)) }
-  #hud:has(#cycle-rise:not([hidden])) #touch > * { bottom: calc(2 * var(--slot) + 108px + env(safe-area-inset-bottom)) }
+  #hud:has(#turn-slope:not([hidden])) #touch > * { bottom: calc(2 * var(--slot) + 108px + env(safe-area-inset-bottom)) }
 }
 @media (pointer: coarse) and (orientation: landscape) and (min-width: 501px) {
   #touch > * { bottom: calc(var(--pad) + env(safe-area-inset-bottom)) }
@@ -157,7 +174,7 @@ select { width: 40%; min-width: 9.5em; font: inherit; color: var(--gold); backgr
 @media (pointer: coarse) and (orientation: landscape) and (min-width: 501px) and (max-width: 815px) {
   :root { --slot: min(40px, calc((100vw - 300px) / 6), calc(25dvh - 38px)); --pad: 10px }
   #choice { gap: 3px; margin-bottom: calc(85px - 2 * var(--slot)) }
-  #choice button { padding: 0 4px }
+  #choice button { padding: 0 4px; height: 32px; min-width: 32px }
 }
 @media (max-width: 380px) {
   :root { --pad: 10px }
@@ -195,10 +212,18 @@ dialog input[type=checkbox] { width: 17px; height: 17px; margin-right: 0 }
 #host-guide { margin: 8px 0 }
 #status button { background: var(--gold); color: #201d35; padding: 0 18px }
 #status { white-space: pre-line }
-@media (max-width: 470px) {
+@media (max-width: 500px) {
   #choice { flex-wrap: wrap }
-  #choice:has(#cycle-rise:not([hidden])) #material { flex-basis: 100% }
+  #choice:has(#turn-slope:not([hidden])) #material { flex-basis: 100% }
+}
+@media (max-width: 560px) {
   #choice kbd { display: none }
+}
+@media (max-width: 359px) {
+  #choice { gap: 3px }
+  #choice button { padding-inline: 4px; min-width: 34px }
+}
+@media (max-width: 470px) {
   #stats { top: calc(var(--pad) + 96px); font-size: 11px; max-width: calc(100vw - 2 * var(--pad)); white-space: pre-wrap }
 }
 

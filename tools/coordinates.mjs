@@ -155,8 +155,23 @@ try {
   await reloadWith(solids.amber, shape.highRamp, 6);
   await aim();
   await underside();
+  await page.keyboard.press("q");
+  await page.waitForFunction(() => document.querySelector("#stats").textContent.includes("Cube · Shape 0"));
+  await page.keyboard.press("2");
+  await page.click("#open-shapes");
+  const choices = page.locator("#shape-picker button[data-shape]");
+  assert.deepEqual(await choices.evaluateAll(buttons => buttons.map(b => Number(b.dataset.shape)).sort((a,b) => a-b)),
+    Object.values(shape));
+  await page.click(`#shape-picker [data-shape="${shape.dome}"]`);
+  await page.keyboard.press("e");
+  const dome = () => page.waitForFunction(() =>
+    document.querySelector("#stats").textContent.includes("ID 2 · State 0 · Orientation 0\nDome · Shape 38"));
+  await dome();
+  await reloadWith(solids.slate, shape.dome, 0);
+  await aim();
+  await dome();
   assert.deepEqual(errors, []);
-  console.log("Saved and reloaded a ramp and an inverted shallow leaf block.");
+  console.log("Saved and reloaded a ramp, an inverted shallow leaf and a stone dome from the picker.");
 } finally {
   await browser.close();
 }
