@@ -36,11 +36,10 @@ fn starter_trio_is_shared_and_both_spawns_are_safe() {
         let mut players: Vec<_> = (0..32)
             .map(|i| Fighter::new(i, spawn(i % 2 == 1).into()))
             .collect();
-        for _ in 0..300 {
-            sim.step(&world, &mut players, DT);
-            assert_eq!(crossing(&sim).count(), 3);
-            assert!(players.iter().all(|p| p.hearts == 10 && p.deaths == 0));
-        }
+        // Aiming from the bank reaches all three home positions. A
+        // roaming creature may later pass behind cover or out of range.
+        sim.step(&world, &mut players, DT);
+        let homes: Vec<_> = crossing(&sim).copied().collect();
         let eye = Player::new(players[0].feet).eye();
         for (i, monster) in crossing(&sim).enumerate() {
             assert_eq!(monster.kind as usize, i);
@@ -53,11 +52,24 @@ fn starter_trio_is_shared_and_both_spawns_are_safe() {
                 world.seed()
             );
         }
+        let mut moved = [false; 3];
+        for _ in 0..300 {
+            sim.step(&world, &mut players, DT);
+            assert_eq!(crossing(&sim).count(), 3);
+            for (i, body) in crossing(&sim).enumerate() {
+                let home = homes[i];
+                assert_eq!(body.id, home.id);
+                let d = body.feet.relative_to(home.feet.block) - home.feet.offset;
+                moved[i] |= d.with_y(0.).length() > 0.3;
+            }
+            assert!(players.iter().all(|p| p.hearts == 10 && p.deaths == 0));
+        }
+        assert_eq!(moved, [true; 3]);
     }
 }
 
 #[test]
-fn all_nine_ember_isles_homes_are_clear_and_stable() {
+fn all_nine_ember_isles_residents_roam_near_their_fixed_homes() {
     let world = World::islands();
     let mut players = [Fighter::new(1, spawn(false).into())];
     players[0].view = 8;
@@ -68,9 +80,21 @@ fn all_nine_ember_isles_homes_are_clear_and_stable() {
     for kind in 0..3 {
         assert_eq!(sites.iter().filter(|(k, _)| *k == kind).count(), 3);
     }
-    for _ in 0..40 {
+    let mut furthest = [0f32; 9];
+    for _ in 0..200 {
         sim.step(&world, &mut players, DT);
+        assert_eq!(sim.monsters.len(), sites.len());
+        for (i, &(kind, home)) in sites.iter().enumerate() {
+            let m = sim.monsters[i];
+            assert_eq!(m.kind, kind);
+            let d = m.feet.relative_to(home.block) - home.offset;
+            assert!(d.with_y(0.).length() < 5.7);
+            furthest[i] = furthest[i].max(d.with_y(0.).length());
+        }
     }
+    assert!(furthest.iter().all(|d| *d > 0.25), "{furthest:?}");
+    sim.step(&world, &mut [], DT);
+    sim.step(&world, &mut players, DT);
     assert!(
         sites
             .iter()
@@ -228,7 +252,13 @@ fn solid_blocks_stop_melee_in_both_directions() {
         }
     }
     assert_eq!(sim.strike(&world, &mut players[0], dir), Some(0));
-    sim.step(&world, &mut players, DT);
+    // The pacing Mireling may now have to approach the opening.
+    for _ in 0..12 {
+        sim.step(&world, &mut players, DT);
+        if players[0].hearts != HEARTS {
+            break;
+        }
+    }
     assert_eq!(players[0].hearts, HEARTS - 1);
 }
 
@@ -289,14 +319,14 @@ fn cinderhorn_signals_a_charge_that_can_be_dodged() {
             .unwrap()
             .force_pursuit();
         let start = starter(&sim, 1).feet;
-        players[0].feet = vec3(7.5, 6., 0.5).into();
+        players[0].feet = Position::new(start.block, start.offset + Vec3::X * 5.);
         for _ in 0..10 {
             sim.step(&world, &mut players, DT);
         }
         assert_eq!(starter(&sim, 1).feet, start);
         assert!(starter(&sim, 1).attack > 0.8);
         if dodge {
-            players[0].feet = vec3(7.5, 6., -2.5).into();
+            players[0].feet.block.z -= 3;
         }
         for _ in 0..12 {
             sim.step(&world, &mut players, DT);
@@ -328,23 +358,33 @@ fn distant_homes_are_visible_before_approach_and_independent_of_entry_direction(
     assert_eq!(first.feet, vec3(19.5, 6., 0.5).into());
     sim.step(&world, &mut [east, west], DT);
     assert_eq!(wild(&sim).id, first.id);
-    assert_eq!(
-        sim.monsters.iter().filter(|m| m.feet == first.feet).count(),
-        1
-    );
+    assert_eq!(sim.monsters.iter().filter(|m| m.id == first.id).count(), 1);
+    for _ in 0..15 {
+        sim.step(&world, &mut [west, east], DT);
+    }
+    let moved = wild(&sim);
+    assert!((moved.feet.relative_to(first.feet.block) - first.feet.offset).length() > 0.1);
+    assert_eq!(world.loaded_columns().count(), 0);
     sim.step(&world, &mut [], DT);
     sim.step(&world, &mut [east], DT);
+    assert_eq!(wild(&sim).feet, first.feet);
     let mut walker = [east];
     let id = wild(&sim).id;
     world.load_column(i64vec2(1, 0));
+    let mut last = first.feet;
     for x in (33..=63).rev() {
         walker[0].feet.block.x = x;
         sim.step(&world, &mut walker, DT);
         let seen = wild(&sim);
         assert_eq!(
-            (seen.feet, seen.kind, seen.id, seen.variant),
-            (first.feet, first.kind, id, first.variant)
+            (seen.kind, seen.id, seen.variant),
+            (first.kind, id, first.variant)
         );
+        let offset = seen.feet.relative_to(first.feet.block) - first.feet.offset;
+        assert!(offset.length() < 5.7);
+        let motion = seen.feet.relative_to(last.block) - last.offset;
+        assert!(motion.length() < 0.15, "{motion:?}");
+        last = seen.feet;
     }
 }
 
@@ -451,11 +491,13 @@ fn changing_view_distance_keeps_nearby_homes_stable_at_64_bit_coordinates() {
     players[0].view = 8;
     sim.step(&world, &mut players, DT);
     assert!(sim.monsters.len() > initial.len());
-    assert!(initial.iter().all(|a| {
-        sim.monsters
-            .iter()
-            .any(|b| a.id == b.id && a.feet == b.feet)
-    }));
+    for a in initial {
+        let b = sim.monsters.iter().find(|m| m.id == a.id).unwrap();
+        assert_eq!(b.feet.block, a.feet.block);
+        assert_eq!((b.kind, b.variant), (a.kind, a.variant));
+        let travel = (b.feet.relative_to(a.feet.block) - a.feet.offset).length();
+        assert!((travel - 0.4 * DT).abs() < 1e-5, "{travel:?}");
+    }
     players[0].view = 2;
     players[0].feet.block.x += 1024;
     sim.step(&world, &mut players, DT);

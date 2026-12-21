@@ -16,6 +16,7 @@ const browser = await chromium.launch({ args });
 const errors = [];
 const url = new URL(origin);
 url.search = "?seed=42&distance=" + (online ? "4&multiplayer" : "2") + (webgpu ? "" : "&backend=webgl");
+const home = [2.35, 6, 7.85];
 
 async function enter(mobile) {
   const page = await browser.newPage({
@@ -42,18 +43,65 @@ async function enter(mobile) {
   return { page, tick, updates };
 }
 
+// Measure movement in world coordinates, including when a monster crosses
+// a block boundary. These tests run near the origin on seed 42.
+function position(record, id) {
+  const i = record.ids.indexOf(id);
+  assert.ok(i >= 0, "Missing monster " + id);
+  return [0, 1, 2].map(j => Number(record.blocks[3 * i + j]) + record.poses[MONSTER_STRIDE * i + j]);
+}
+
+async function roamingMireling(updates, witness) {
+  const first = updates[0];
+  const frog = first.ids.find((id, i) => {
+    if (first.poses[i * MONSTER_STRIDE + 4] !== 0) return false;
+    const [x, , z] = position(first, id);
+    return Math.hypot(x - home[0], z - home[2]) < 2;
+  });
+  assert.ok(frog, "Expected a Mireling on the near bank");
+  assert.ok(first.ids.some((_, i) => Math.abs(Number(first.blocks[3*i])) > 32));
+  // Both players are still at spawn. Check horizontal travel before a
+  // strike can provoke a chase. Turning and idle animations don't count.
+  function moved(records) {
+    if (records.length < 2) return false;
+    const [x, , z] = position(records[0], frog);
+    const [a, , b] = position(records.at(-1), frog);
+    return Math.hypot(a - x, b - z) > 0.1;
+  }
+  for (let i = 0; i < 30; i++) {
+    if (moved(updates) && moved(witness.updates)) return frog;
+    await sleep(100);
+  }
+  assert.fail("Expected both players to see the Mireling roam before combat");
+}
+
 try {
   const { page, tick, updates } = await enter(touch);
   const witness = online && await enter(false);
+  const frog = online && await roamingMireling(updates, witness);
   const shot = label => page.screenshot({
     path: "dist/combat/" + label + (online ? "-room" : "") + (touch ? "-touch" : "") + (webgpu ? "-webgpu" : "") + ".png"
   });
-  // Look down and to the right, at the Mireling on the near bank.
-  await page.mouse.move(70, 165);
-  await page.mouse.down();
-  await page.mouse.move(273, 235);
-  await page.mouse.up();
+  // Solo time is paused next to the home. In a room the monster can keep
+  // moving while the second player joins or we capture a screenshot.
+  let dx = 0, dy = 0;
+  async function aim() {
+    const [x, y, z] = online ? position(updates.at(-1), frog) : home;
+    // The first player looks down 0.18 radians from eye (0.5, 7.62, 10.5).
+    // A drag on the canvas turns by 0.003 radians per pixel.
+    const yaw = Math.atan2(x - 0.5, 10.5 - z);
+    const down = Math.atan2(7.62 - y - 0.5, Math.hypot(x - 0.5, 10.5 - z));
+    const nextX = Math.round(yaw / 0.003), nextY = Math.round((down - 0.18) / 0.003);
+    if (Math.hypot(nextX - dx, nextY - dy) < 3) return;
+    await page.mouse.move(100, 165);
+    await page.mouse.down();
+    await page.mouse.move(100 + nextX - dx, 165 + nextY - dy);
+    await page.mouse.up();
+    dx = nextX;
+    dy = nextY;
+  }
   for (let i = 0; i < 10; i++) {
+    await aim();
     await tick();
     if (await page.locator("#enemy").isVisible()) break;
   }
@@ -61,6 +109,7 @@ try {
   assert.equal(await page.textContent("#enemy span"), "3 / 3");
   assert.equal(await page.locator("#crosshair.hostile").count(), 1);
   await shot("aim");
+  if (online) await aim();
   if (touch) {
     assert.equal(await page.textContent("#mine"), "Attack");
     const rect = await page.locator("#mine").boundingBox();
@@ -76,12 +125,18 @@ try {
   } else {
     await page.keyboard.press("q");
   }
-  if (online) await sleep(180);
+  if (online) {
+    await sleep(180);
+    await aim();
+  }
   await tick();
   assert.equal(await page.textContent("#enemy span"), "2 / 3");
   await page.keyboard.down("x");
   for (let i = 0; i < 20; i++) {
-    if (online) await sleep(160);
+    if (online) {
+      await sleep(160);
+      await aim();
+    }
     await tick(200);
     if (await page.textContent("#kills") === "1") break;
   }
@@ -94,10 +149,6 @@ try {
   await shot("fallen");
   if (online) {
     const first = updates[0];
-    // The local view includes distant homes as well as the starter trio.
-    const frog = first.ids.find((_, i) => first.blocks[i * 3] === 2n && first.blocks[i * 3 + 2] === 7n);
-    assert.ok(frog);
-    assert.ok(first.ids.some((_, i) => Math.abs(Number(first.blocks[3*i])) > 32));
     for (const records of [updates, witness.updates]) {
       assert.ok(records[0].ids.includes(frog));
       const last = records.at(-1);
@@ -146,10 +197,8 @@ try {
     await page.reload();
     await page.waitForSelector("#hud");
     await tick();
-    await page.mouse.move(70, 165);
-    await page.mouse.down();
-    await page.mouse.move(273, 235);
-    await page.mouse.up();
+    dx = dy = 0;
+    await aim();
     await tick();
     assert.equal(await page.locator("#enemy").isVisible(), false);
     await shot("fallen-reloaded");

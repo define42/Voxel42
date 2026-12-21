@@ -99,6 +99,7 @@ impl Bounds {
     }
 }
 
+#[derive(Clone)]
 pub struct Player {
     pub feet: Position,
     pub grounded: bool,

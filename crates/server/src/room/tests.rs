@@ -1256,6 +1256,56 @@ fn swing_at(m: voxel42_world::combat::Monster) -> Action {
 }
 
 #[test]
+fn idle_players_on_opposite_banks_see_the_same_roaming_monsters() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    let mut south = room.join(wire::Hello::default());
+    let mut north = room.join(wire::Hello::default());
+    for (id, side) in [(south.id, false), (north.id, true)] {
+        let feet = Position::from(spawn(side));
+        room.apply(id, travel(feet.block, 4)).unwrap();
+    }
+    room.advance_combat(0.05);
+    room.flush();
+    let initial = batch(&mut south);
+    let other = batch(&mut north);
+    let trio: Vec<_> = room
+        .battle
+        .sim
+        .monsters
+        .iter()
+        .filter(|m| m.feet.block.x.abs() < 10 && m.feet.block.z.abs() < 10)
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(trio.len(), 3);
+    let entry = |packet: &[u8], id| *roster_entry(&packet[3..], id).unwrap();
+    for &id in &trio {
+        assert_eq!(entry(&initial, id), entry(&other, id));
+    }
+
+    // Neither player moves or provokes a monster. Compare each broadcast
+    // by ID because the two view circles include different distant homes.
+    let mut moved = [false; 3];
+    for _ in 0..40 {
+        room.advance_combat(0.05);
+        room.advance_combat(0.05);
+        room.flush();
+        if south.events.is_empty() && north.events.is_empty() {
+            continue;
+        }
+        let a = batch(&mut south);
+        let b = batch(&mut north);
+        assert_eq!((a[4], b[4]), (10, 10));
+        for (i, &id) in trio.iter().enumerate() {
+            let pose = entry(&a, id);
+            assert_eq!(pose, entry(&b, id));
+            // Compare cells and offsets only, ignoring head turns.
+            moved[i] |= pose[8..44] != entry(&initial, id)[8..44];
+        }
+    }
+    assert_eq!(moved, [true; 3]);
+}
+
+#[test]
 fn shared_strikes_are_aimed_rate_limited_and_credited_once() {
     let mut room = Room::open(":memory:", 42).unwrap();
     let mut a = room.join(wire::Hello::default());
@@ -1338,7 +1388,7 @@ fn distant_homes_follow_each_view_without_loading_their_terrain() {
         })
         .unwrap();
     assert!(!roster_includes(&near[3..], distant.id));
-    assert!(roster_includes(&far[3..], distant.id));
+    let first = roster_entry(&far[3..], distant.id).unwrap();
     assert_eq!(room.battle.terrain.len(), 9);
     assert!(!room.world.is_loaded(column(distant.feet.block)));
 
@@ -1353,8 +1403,14 @@ fn distant_homes_follow_each_view_without_loading_their_terrain() {
         room.advance_combat(0.05);
     }
     room.flush();
-    assert!(roster_includes(&batch(&mut short)[3..], distant.id));
-    assert!(roster_includes(&batch(&mut high)[3..], distant.id));
+    let updated = batch(&mut short);
+    let pacing = roster_entry(&updated[3..], distant.id).unwrap();
+    assert_eq!(
+        roster_entry(&batch(&mut high)[3..], distant.id),
+        Some(pacing)
+    );
+    assert_ne!(pacing[8..44], first[8..44]);
+    assert!(!room.world.is_loaded(column(distant.feet.block)));
     // Crossing into its region activates collision without changing its ID.
     let close = distant.feet.block + I64Vec3::X * 3;
     room.apply(short.id, travel(close, 2)).unwrap();

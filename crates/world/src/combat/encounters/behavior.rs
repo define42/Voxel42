@@ -4,7 +4,7 @@ const WINDUP: f32 = 0.65;
 
 #[derive(Clone, Copy)]
 enum Mode {
-    Idle,
+    Roam,
     Watch(f32),
     Pursue,
     Aim(Vec3, f32),
@@ -24,7 +24,7 @@ impl Mind {
     pub(super) fn new(seed: u64, starter: bool) -> Self {
         let mut mind = Self {
             seed,
-            mode: Mode::Idle,
+            mode: Mode::Roam,
             starter,
             range: 0.,
             ranged: false,
@@ -55,7 +55,7 @@ impl Mind {
     }
 
     fn watching(&mut self, dt: f32, hurt: bool) -> bool {
-        if matches!(self.mode, Mode::Idle) {
+        if matches!(self.mode, Mode::Roam) {
             self.mode = if !self.starter && self.roll() < 0.27 {
                 Mode::Watch(0.55 + self.roll() * 1.25)
             } else {
@@ -175,6 +175,7 @@ impl Actor {
         shots: &mut Vec<Shot>,
         serial: &mut u32,
     ) -> bool {
+        self.patrol.clearing = None;
         let kind = self.body.kind as usize;
         let feet = self.body.feet;
         self.body.attack = (self.body.attack - dt * 3.).max(0.);
@@ -224,20 +225,21 @@ impl Actor {
                     Mode::Return(left - dt)
                 } else {
                     self.mind.plan();
-                    Mode::Idle
+                    Mode::Roam
                 };
                 return self.move_body(world, home, Some(home), false, dt);
             }
             _ => {}
         }
 
-        let (mut look, focus) = self.notice(players, observers);
+        let focus = self.notice(players, observers);
         let visible = focus.and_then(|i| {
             let torso = players[i].feet.relative_to(chest.block) + Vec3::Y * 0.9 - chest.offset;
             raycast_solid(world, chest, torso, torso.length())
                 .is_none()
                 .then_some((i, torso))
         });
+        let mut look = None;
         let mut delta = home;
         let mut stop = 0.;
         if let Some((i, torso)) = visible {
@@ -267,10 +269,13 @@ impl Actor {
             if kind == 2 {
                 delta.y += 0.95;
             }
-        } else if self.charge.is_none() && !matches!(self.mind.mode, Mode::Idle) {
-            self.mind.starter = false;
-            self.mind.plan();
-            self.mind.mode = Mode::Idle;
+        } else if self.charge.is_none() {
+            if !matches!(self.mind.mode, Mode::Roam) {
+                self.mind.starter = false;
+                self.mind.plan();
+                self.mind.mode = Mode::Roam;
+            }
+            return self.roam(world, players, observers, dt);
         }
         let horizontal = delta.with_y(0.);
         // Back away if a player ran into us, even at exactly coincident feet.
@@ -294,23 +299,16 @@ impl Actor {
         self.move_body(world, walk.with_y(delta.y), look, sprint, dt)
     }
 
-    // Monsters can look at a player who's too far away or protected
-    // without chasing them. Limit expensive sight tests to one per tick.
-    fn notice(&self, players: &[Fighter], observers: &[usize]) -> (Option<Vec3>, Option<usize>) {
+    // Limit expensive sight tests to one per tick.
+    fn notice(&self, players: &[Fighter], observers: &[usize]) -> Option<usize> {
         let feet = self.body.feet;
-        let mut look = None;
         let mut focus = None;
-        let mut nearest = 16. * 16.;
         let mut best = f32::INFINITY;
         let range = self.mind.range.max([5., 6., 7.][self.body.kind as usize]);
         for &i in observers {
             let player = players[i];
             let delta = player.feet.relative_to(feet.block) - feet.offset;
             let dist = delta.length_squared();
-            if dist < nearest {
-                nearest = dist;
-                look = Some(delta);
-            }
             let angry = player.provoked > 0. && player.opponent == self.body.id;
             // Keep pursuit local to the monster's home.
             if dist >= best
@@ -325,7 +323,7 @@ impl Actor {
             best = dist;
             focus = Some(i);
         }
-        (look, focus)
+        focus
     }
 
     // A scared ground creature can turn along a bank instead of running
@@ -350,7 +348,7 @@ impl Actor {
         Vec3::ZERO
     }
 
-    fn move_body(
+    pub(super) fn move_body(
         &mut self,
         world: &World,
         direction: Vec3,

@@ -88,11 +88,13 @@ For your first fight in single-player, look down and to the right for the green 
 
 Monsters flinch on impact, and cuts deepen as they lose health. Their eyes and markings glow after dark.
 
+**Monsters patrol their territory between fights.** Mirelings pace along the bank, Cinderhorns take wider turns and Riftwings change altitude as they fly. Wild monsters roam up to about six blocks from home. The trio at the crossing stays closer, so the first Mireling remains within striking distance. Ground monsters turn away from drops, water and walls. A monster can pause to watch you, aim or prepare a charge.
+
 **Every monster has a home.** You can spot monsters out to your terrain view distance (2–8 chunks, or 32–128 blocks), with fog at the horizon. To find the Riftwing below, start the game locally and open either view on seed 42. Look slightly up toward the north.
 
 | [Across the water, 38 blocks away](http://localhost:8080/?seed=42&distance=4&x=28&z=16) | [The same Riftwing from 12 blocks away](http://localhost:8080/?seed=42&distance=4&x=28&z=-10) |
 | --- | --- |
-| ![A purple Riftwing above the crosshair on the far bank, with a Cinderhorn on the left](docs/riftwing-38-blocks.jpg) | ![The Riftwing hovering over flowers at its home on the far bank](docs/riftwing-12-blocks.jpg) |
+| ![A purple Riftwing above the crosshair on the far bank, with a Cinderhorn on the left](docs/riftwing-38-blocks.jpg) | ![The Riftwing patrolling above flowers near its home on the far bank](docs/riftwing-12-blocks.jpg) |
 
 The crossing and Ember Isles have hand-picked homes. Elsewhere, the world seed determines up to one home per 24×24 area on clear, dry ground. Mirelings favor meadows and wetlands, Cinderhorns favor savannas and deserts, and Riftwings favor mountains and colder forests. Monsters leave you alone near spawn unless you attack them. Move more than 14 blocks from a monster's home and it breaks off the chase.
 

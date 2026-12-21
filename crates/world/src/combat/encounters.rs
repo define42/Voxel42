@@ -1,4 +1,5 @@
 mod behavior;
+mod patrol;
 use super::*;
 use crate::{
     SIDE, chunk_of, in_bounds, noise, spawn,
@@ -7,6 +8,7 @@ use crate::{
 use behavior::Mind;
 pub(super) use behavior::Shot;
 use glam::{I64Vec2, I64Vec3, Vec3Swizzles, i64vec3};
+use patrol::Patrol;
 
 pub(super) type Region = [i64; 2];
 
@@ -115,6 +117,7 @@ fn appearance(seed: Option<u32>, id: HomeId) -> u8 {
 
 pub(super) struct Actor {
     mind: Mind,
+    patrol: Patrol,
     pub body: Monster,
     home: Position,
     walker: Player,
@@ -211,17 +214,18 @@ impl Combat {
                     continue;
                 }
                 let actor = slot.live.as_mut().unwrap();
-                if !observers.is_empty()
-                    && resident(world, actor.body.feet.block)
-                    && !actor.tick(
-                        world,
-                        players,
-                        observers,
-                        dt,
-                        &mut self.shots,
-                        &mut self.serial,
-                    )
-                {
+                let active = (!observers.is_empty() || world.seed().is_none())
+                    && resident(world, actor.body.feet.block);
+                if !active {
+                    actor.pace_at_distance(world, dt);
+                } else if !actor.tick(
+                    world,
+                    players,
+                    observers,
+                    dt,
+                    &mut self.shots,
+                    &mut self.serial,
+                ) {
                     self.cooldowns
                         .insert(slot.id, self.now_ms.saturating_add(RESPAWN_MS));
                     slot.live = None;
@@ -280,6 +284,7 @@ impl Actor {
     fn new(body: Monster, seed: u64, starter: bool) -> Self {
         Self {
             mind: Mind::new(seed, starter),
+            patrol: Patrol::new(body),
             body,
             home: body.feet,
             walker: Player::with_dimensions(body.feet, body.radius(), body.height()),

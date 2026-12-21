@@ -176,11 +176,12 @@ export async function testBridge(url, restart, extraArgs = []) {
       }
     }
     console.log("Both clients received all placements and the removal in order.");
-    // Test ordinary slopes, then shallow leaves in the same cell.
+    // Test ordinary slopes, then shallow leaves in the same cell. Stay
+    // clear of the Mireling's patrol so Q removes the piece every time.
     // Leave an inverted upper corner in place during the restart.
     const near = new URL(url);
     near.searchParams.set("x", "2");
-    near.searchParams.set("z", "10");
+    near.searchParams.set("z", "12");
     const builder = await join(browser, near.href, false);
     await builder.aim(2.8);
     await builder.page.keyboard.press("g");
@@ -193,7 +194,7 @@ export async function testBridge(url, restart, extraArgs = []) {
       const placed = id | ((id === 94 ? 6 : 4) << 21);
       for (const value of id === 94 ? [placed] : [placed, 0]) {
         await builder.page.keyboard.press(value ? "e" : "q");
-        pieces.push([2n, 6n, 8n, value]);
+        pieces.push([2n, 6n, 10n, value]);
         await until(() => builder.changes().length >= pieces.length &&
           pair.every(p => p.changes().length >= expected.length + pieces.length), "slope edit");
         assert.deepEqual(builder.changes(), pieces);
