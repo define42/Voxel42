@@ -8,7 +8,7 @@ const STAGE_SECONDS: u64 = 15;
 
 impl Block {
     pub const fn is_plant(self) -> bool {
-        self.id() >= Self::FLOWER.id() && self.id() <= Self::CROP.id()
+        self.id() >= Self::FLOWER.id() && self.id() <= Self::LONG_GRASS.id()
     }
 
     pub const fn is_solid(self) -> bool {
@@ -29,6 +29,7 @@ impl Block {
             Self::MUSHROOM => 0.50,
             Self::BUSH => 0.81,
             Self::CROP => 0.94,
+            Self::LONG_GRASS => 0.62,
             _ => return 0.,
         };
         0.22 + (mature - 0.22) * f32::from(self.state()) / 3.
@@ -40,6 +41,7 @@ impl Block {
             Self::MUSHROOM => 0.32,
             Self::BUSH => 0.47,
             Self::CROP => 0.38,
+            Self::LONG_GRASS => 0.34,
             _ => return 0.,
         };
         0.18 + (mature - 0.18) * f32::from(self.state()) / 3.
@@ -81,6 +83,7 @@ impl World {
             0..=7 => Block::FLOWER,
             8..=9 => Block::MUSHROOM,
             10 => Block::BUSH,
+            11..=45 => Block::LONG_GRASS,
             _ => return,
         };
         // Keep both starting locations and the bridge approaches clear.
@@ -156,7 +159,7 @@ mod tests {
 
     #[test]
     fn plant_ids_preserve_all_original_blocks_and_enforce_valid_stages() {
-        assert_eq!(Block::COUNT, 105);
+        assert_eq!(Block::COUNT, 106);
         for (i, seed) in Block::PLANTS.into_iter().enumerate() {
             assert_eq!(seed.id(), 101 + i as u16);
             assert_eq!(Block::PALETTE[6 + i], seed);
@@ -177,7 +180,7 @@ mod tests {
             assert!(Block::new(seed.id(), 4, 0).is_none());
             assert!(Block::from_heights(seed, [1; 4]).is_none());
         }
-        assert!(!Block::new(105, 0, 0).unwrap().is_known());
+        assert!(!Block::new(106, 0, 0).unwrap().is_known());
     }
 
     #[test]
@@ -320,6 +323,38 @@ mod tests {
     }
 
     #[test]
+    fn cutting_one_wild_grass_clump_leaves_turf_and_neighbor_intact() {
+        let mut world = World::seeded(42);
+        let column = I64Vec2::ZERO;
+        world.load_column(column);
+        let p = i64vec3(1, 6, 12);
+        let neighbor = p + I64Vec3::X;
+        let turf = p - I64Vec3::Y;
+        let grass = Block::new(Block::LONG_GRASS.id(), 3, 0).unwrap();
+        assert_eq!(world.get(p), grass);
+        assert_eq!(world.get(neighbor), grass);
+        let eye = Position::new(p, vec3(0.5, 1.62, 0.5));
+        let aim = |w: &World| raycast(w, eye, Vec3::NEG_Y, 3.).unwrap();
+        let hit = aim(&world);
+        assert_eq!(world.edit_target(hit, Block::AIR), Some(p));
+        assert_eq!(world.edit_target(hit, Block::STONE), Some(p));
+        world.set_edit(p, Block::AIR);
+        assert_eq!(aim(&world).block, turf);
+        assert!(world.advance_growth(90).is_empty());
+        world.unload_column(column);
+        world.load_column(column);
+        assert_eq!(world.get(p), Block::AIR);
+        assert_eq!(world.get(turf), Block::GRASS);
+        assert_eq!(world.get(neighbor), grass);
+        assert_eq!(world.edit_target(aim(&world), Block::LONG_GRASS), Some(p));
+        world.set_edit(p, Block::LONG_GRASS);
+        world.set_edit(turf, Block::AIR);
+        assert_eq!(world.get(p), Block::AIR);
+        assert!(world.advance_growth(45).is_empty());
+        assert_eq!(world.get(neighbor), grass);
+    }
+
+    #[test]
     fn wild_plants_are_repeatable_and_harvested_air_survives_regeneration() {
         let mut world = World::seeded(42);
         let key = I64Vec2::ZERO;
@@ -348,10 +383,10 @@ mod tests {
         assert_eq!(world.get(cell - I64Vec3::Y), Block::GRASS);
         assert_eq!(plants(&world).len() + 1, first.len());
         let islands = World::islands();
-        assert!(
+        assert!(islands.chunks().any(|k| {
             islands
-                .chunks()
-                .any(|k| islands.blocks(k).any(|(_, b)| b.is_mature()))
-        );
+                .blocks(k)
+                .any(|(_, b)| b.kind() == Block::LONG_GRASS && b.is_mature())
+        }));
     }
 }

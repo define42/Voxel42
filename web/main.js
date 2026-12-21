@@ -132,7 +132,7 @@ async function boot() {
     const target = place ? null : game.target_info();
     const batch = game.apply(...cell);
     edited(cell[3]);
-    if (target && target[0] >= 101 && target[0] <= 104 && target[1] === 3) {
+    if (target && bar.isPlant(target[0]) && target[1] === 3) {
       notify(bar.harvest(target[0]));
     }
     save?.putBatch(batch).catch(noSave);
@@ -227,7 +227,7 @@ async function boot() {
     if (key === "Space" || key.startsWith("Arrow")) event.preventDefault();
     if (event.repeat) return;
     keys.add(key);
-    if (/^Digit[0-9]$/.test(key)) bar.select((+key.slice(-1) + 9) % 10);
+    bar.selectKey(event);
     if (key === "KeyQ" || key === "KeyE") edit(key === "KeyE");
     if (key === "KeyB") bar.changeShape();
     if (key === "KeyV") bar.changeRise();

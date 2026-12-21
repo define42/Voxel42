@@ -4,16 +4,16 @@ use glam::{I64Vec3, IVec3, Vec3, i64vec3, ivec3, vec3};
 use voxel42_world::{Block, Mapping, SIDE, Shape, World, noise};
 
 pub mod explorer;
+pub mod foliage;
+mod plant;
 mod slope;
 pub mod view;
 
 // Side intersections can fall at half, quarter or third tile coordinates.
 const UV_SCALE: i8 = 12;
-// Mappings 2..=25 are reserved for all 24 orientations of connected cedar.
-const GARDEN: i8 = 26;
 // A folded cap, a flat base, and at most two quads on each side when
-// inverted pieces cross. Cubes need at most six faces and two grass quads.
-// An independent plant occupies its own cell with three cutout quads.
+// inverted pieces cross. Cubes need at most six faces.
+// Each plant model is drawn separately with this same index buffer.
 const MAX_QUADS: u32 = 2 + 1 + 4 * 2;
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -21,12 +21,13 @@ const MAX_QUADS: u32 = 2 + 1 + 4 * 2;
 pub struct Vertex {
     position: [f32; 3],
     // UV in twelfths, face + 4 * mapping, atlas row. Negative rows
-    // are sky (-1), decorative grass (-2), and explorer fabric (-3).
+    // are sky (-1) and explorer fabric (-3).
     material: [i8; 4],
     // RGB lighting. Last byte holds XYZ high corner bits (0..2), downward
     // face (bit 3), and clipped side edges (bits 4..7).
     light: [u8; 4],
-    // Cedar only. Signed cell displacement in the rotated cross-section.
+    // Cedar axis offset, plant motion parameters, or ground shadow radius.
+    // These are mutually exclusive by material mapping.
     grain: [i16; 2],
 }
 
@@ -131,20 +132,20 @@ fn face_light(normal: IVec3) -> Vec3 {
 
 /// Keep every vertex relative to this chunk. Only the integer noise function
 /// uses the absolute cell, so crossing a chunk boundary never invalidates a mesh.
-pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
+pub fn build_chunk(world: &World, key: I64Vec3) -> (Vec<Vertex>, Vec<foliage::Plant>) {
     let mut vertices = Vec::new();
+    let mut plants = Vec::new();
     let neighbors = Neighbors::new(world, key);
     for (p, block) in world.blocks(key) {
-        let n = noise(p);
         let local = (p - key * SIDE).as_ivec3();
         if block.is_plant() {
-            garden(&mut vertices, local.as_vec3(), block, n);
+            plants.push(foliage::Plant::new(local, block));
             continue;
         }
         // Preserve the per-cell tint only on individual tiles. Procedural
         // materials get their variation from the shared field instead.
         let (mapping, grain, tint) = match block.mapping() {
-            Mapping::Individual => (0, [0; 2], 0.96 + (n % 11) as f32 * 0.008),
+            Mapping::Individual => (0, [0; 2], 0.96 + (noise(p) % 11) as f32 * 0.008),
             Mapping::Continuous => (1, [0; 2], 1.),
             Mapping::Connected => {
                 let g = world.grain(p);
@@ -161,7 +162,7 @@ pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
         for normal in NORMALS {
             let outer = local + normal;
             // A plant occupies the cell but cannot clip another mesh or
-            // darken the ground below it. Keep the actual cell for blades.
+            // seal the ground below it. Keep the actual cell for contact shading.
             let occupant = neighbors.get(outer);
             let neighbor = if occupant.is_plant() {
                 Block::AIR
@@ -208,7 +209,6 @@ pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
                 };
                 ((1 - local_y) as i8, tex_v.cross(normal), tex_v)
             };
-            let center = local.as_vec3() + 0.5 + normal.as_vec3() * 0.5;
             let shadow = top
                 && (!neighbor.is_air()
                     || (1..=8).any(|s| neighbors.solid(local + ivec3(0, 1 + s / 2, -s))));
@@ -238,7 +238,11 @@ pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
                     ],
                     light * ao,
                 );
-                vertex.grain = grain;
+                vertex.grain = if top && occupant.is_plant() && block.supports_plant() {
+                    [(occupant.plant_radius() * 1000.) as i16, 0]
+                } else {
+                    grain
+                };
                 vertex.light[3] = (offset.x + offset.y * 2 + offset.z * 4) as u8
                     | (u8::from(normal == IVec3::NEG_Y) << 3);
                 vertex
@@ -253,81 +257,14 @@ pub fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
                 continue;
             }
             side.emit(&mut vertices, quad, slope && material == Block::GRASS);
-            if occupant.is_air()
-                && !slope
-                && top
-                && col == 0
-                && material == Block::GRASS
-                && n % 5 < 3
-            {
-                blades(&mut vertices, center, n, light);
-            }
         }
     }
-    vertices
+    (vertices, plants)
 }
 
-// Crossed upright cutouts give a full silhouette at ground level. A third
-// slice through the flower, cap or leaves keeps it visible from overhead.
-// All vertices stay inside the same cell and hit box used for harvesting.
-fn garden(vertices: &mut Vec<Vertex>, local: Vec3, block: Block, n: u32) {
-    let center = local + vec3(0.5, 0., 0.5);
-    let r = block.plant_radius();
-    let h = block.plant_height();
-    let row = texture::atlas_row(block);
-    let mut slice = |column, offset: Vec3, u: Vec3, v: Vec3, light| {
-        vertices.extend(CORNERS.map(|(i, j)| {
-            // Sum local offsets first. Subtracting a half-height from a
-            // rounded position can put stem bases one ULP below the cell.
-            let delta = offset + u * i as f32 + v * j as f32;
-            Vertex::new(
-                center + delta,
-                [(i > 0) as i8, (j < 0) as i8, GARDEN * 4 + column, row],
-                light,
-            )
-        }));
-    };
-    let tint = 0.96 + (n % 11) as f32 * 0.008;
-    let rise = Vec3::Y * (h * 0.5);
-    for (column, axis, shade) in [(0, Vec3::X, 1.), (2, Vec3::Z, 0.92)] {
-        slice(
-            column,
-            rise,
-            axis * r,
-            rise,
-            vec3(1.05, 1., 0.96) * tint * shade,
-        );
-    }
-    let (width, height) = match (block.kind(), block.state()) {
-        (Block::FLOWER, 3) => (0.82, 0.77),
-        (Block::MUSHROOM, _) => (1., 0.76),
-        (Block::BUSH, 1..=3) => (1., 0.64),
-        (Block::CROP, 1..=3) => (0.95, 0.72),
-        _ => (0.65, 0.61),
-    };
-    slice(
-        1,
-        Vec3::Y * (h * height),
-        Vec3::X * (r * width),
-        Vec3::NEG_Z * (r * width),
-        face_light(IVec3::Y) * tint,
-    );
-}
-
-fn blades(vertices: &mut Vec<Vertex>, base: Vec3, n: u32, light: Vec3) {
-    let h = 0.3 + (n % 7) as f32 * 0.065;
-    let offset = vec3((n % 13) as f32 - 6., 0., (n % 17) as f32 - 8.) * 0.03;
-    for z in [1., -1.] {
-        let quad = CORNERS.map(|(i, j)| {
-            let tip = Vec3::Y * if j > 0 { h } else { 0. };
-            Vertex::new(
-                base + offset + vec3(1., 0., z) * i as f32 * 0.33 + tip,
-                [(i > 0) as i8, (j < 0) as i8, (n % 8) as i8, -2],
-                light,
-            )
-        });
-        vertices.extend(quad);
-    }
+#[cfg(test)]
+fn build(world: &World, key: I64Vec3) -> Vec<Vertex> {
+    build_chunk(world, key).0
 }
 
 #[cfg(test)]
@@ -341,55 +278,33 @@ mod tests {
     }
 
     #[test]
-    fn plant_slices_stay_in_the_selectable_volume_at_every_stage() {
-        for kind in Block::PLANTS {
-            for stage in 0..=3 {
-                let b = Block::new(kind.id(), stage, 0).unwrap();
-                for y in 0..SIDE {
-                    let p = i64vec3(15, y, 0);
-                    let mut world = World::default();
-                    world.set(p, b);
-                    let vertices = build(&world, I64Vec3::ZERO);
-                    assert_eq!(vertices.len(), 12);
-                    let mut seen = [false; 3];
-                    for v in vertices {
-                        assert_eq!(v.material[2] / 4, GARDEN);
-                        assert_eq!(v.material[3], texture::atlas_row(b));
-                        seen[v.face() as usize] = true;
-                        // The selection shader derives the owning cell by flooring.
-                        let pos = Vec3::from_array(v.position);
-                        assert_eq!(pos.floor(), p.as_vec3());
-                        let local = pos - p.as_vec3() - vec3(0.5, 0., 0.5);
-                        assert!(local.x.abs().max(local.z.abs()) <= b.plant_radius() + 1e-5);
-                        assert!(local.y <= b.plant_height() + 1e-5);
-                    }
-                    assert!(seen.into_iter().all(|s| s));
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn plants_across_a_seam_replace_blades_without_hiding_or_shading_ground() {
-        let p = (0..SIDE)
-            .map(|x| i64vec3(x, SIDE - 1, 0))
-            .find(|&p| noise(p) % 5 < 3)
-            .unwrap();
+    fn long_grass_is_instanced_independently_across_chunk_seams() {
+        let p = i64vec3(3, SIDE - 1, 5);
         let mut world = World::default();
         world.set(p, Block::GRASS);
         let before = build(&world, I64Vec3::ZERO);
-        assert_eq!(before.len(), 24 + 8);
-        let flower = Block::new(Block::FLOWER.id(), 3, 0).unwrap();
-        // Directly above, at an AO corner, and along the shadow ray.
-        for cell in [p + I64Vec3::Y, p + i64vec3(1, 1, 1), p + i64vec3(0, 2, -2)] {
-            world.set(cell, flower);
-        }
+        assert_eq!(before.len(), 24);
+        let grass = Block::new(Block::LONG_GRASS.id(), 3, 0).unwrap();
+        let top = p + I64Vec3::Y;
+        world.set(top, grass);
         let after = build(&world, I64Vec3::ZERO);
-        assert_eq!(after.len(), 24);
-        let solid: Vec<_> = before.into_iter().filter(|v| v.material[3] > 0).collect();
+        // All six faces stay visible. Only the ground's top receives the
+        // small contact shadow. No crossed blades remain in the turf mesh.
+        assert_eq!(after.len(), before.len());
+        for (old, new) in before.iter().zip(&after) {
+            assert_eq!(old.position, new.position);
+            assert_eq!(old.light, new.light);
+            assert_eq!(new.grain, if new.face() == 0 { [340, 0] } else { [0; 2] });
+        }
+        let (solid, plants) = build_chunk(&world, I64Vec3::Y);
+        assert!(solid.is_empty());
+        assert_eq!(plants.len(), 1);
+        assert_eq!(plants[0].offset(), vec3(3., 0., 5.));
+        world.set_edit(top, Block::AIR);
+        assert!(build_chunk(&world, I64Vec3::Y).1.is_empty());
         assert_eq!(
-            bytemuck::cast_slice::<Vertex, u8>(&solid),
-            bytemuck::cast_slice::<Vertex, u8>(&after)
+            bytemuck::cast_slice::<Vertex, u8>(&before),
+            bytemuck::cast_slice::<Vertex, u8>(&build(&world, I64Vec3::ZERO))
         );
     }
 
@@ -450,14 +365,11 @@ mod tests {
             world.set(p, Block::new(kind.id(), 31, 9).unwrap());
             let rotated = build(&world, p);
             let lit_face = |v: &Vertex| (v.position, v.light);
-            // Sprites only grow on upward turf. Compare the solid faces.
-            let solid = |v: &&Vertex| v.material[3] > 0;
             assert!(
                 original
                     .iter()
-                    .filter(solid)
                     .map(lit_face)
-                    .eq(rotated.iter().filter(solid).map(lit_face))
+                    .eq(rotated.iter().map(lit_face))
             );
         }
     }

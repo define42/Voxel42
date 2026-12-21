@@ -79,6 +79,25 @@ const WHEAT: Mask = [
     b".....vgYgvv.....",
 ];
 
+const LONG_GRASS: Mask = [
+    b"........L.......",
+    b"........Ll..L...",
+    b"..L.....lg.Ll...",
+    b"..Ll...Llg.lg...",
+    b"...Ll..lgv.lg...",
+    b"L..lg..lgvlgv.LL",
+    b"lL..lg.lgvlg.Ll.",
+    b".lg.lg.lgvgv.lg.",
+    b".lgv.lglgvgvlgv.",
+    b"..gv.glLlgvglg.L",
+    b"L.lgv.glggvvgLl.",
+    b".Llgvvgllgvlggv.",
+    b"..ggvvgllglggv..",
+    b"...vggvglggvv...",
+    b"....vvggvgvd....",
+    b".....vdvvvd.....",
+];
+
 const SHOOT: Mask = [
     b"...........LLgg.",
     b".........LLLggg.",
@@ -101,7 +120,7 @@ const SHOOT: Mask = [
 // A button mushroom, tightly closed bud, green berries or young grain
 // keeps the species recognizable before it is ready to pick.
 fn upright(kind: Block, stage: u8, x: usize, y: usize) -> u8 {
-    if stage == 0 && kind != Block::MUSHROOM {
+    if stage == 0 && !matches!(kind, Block::MUSHROOM | Block::LONG_GRASS) {
         return SHOOT[y][x];
     }
     let mask = match kind {
@@ -109,6 +128,7 @@ fn upright(kind: Block, stage: u8, x: usize, y: usize) -> u8 {
         Block::MUSHROOM => MUSHROOM,
         Block::BUSH => BUSH,
         Block::CROP => WHEAT,
+        Block::LONG_GRASS => LONG_GRASS,
         _ => unreachable!(),
     };
     let p = mask[y][x];
@@ -116,6 +136,8 @@ fn upright(kind: Block, stage: u8, x: usize, y: usize) -> u8 {
         return p;
     }
     match kind {
+        Block::LONG_GRASS if x.abs_diff(7) > 2 + 2 * usize::from(stage) => b'.',
+        Block::LONG_GRASS if stage < 2 && p == b'L' => b'l',
         Block::FLOWER if y < 8 => {
             if x.abs_diff(7) + y.abs_diff(4) < 5 {
                 if stage == 2 && y < 5 { b'O' } else { b'g' }
@@ -190,6 +212,17 @@ fn canopy(kind: Block, stage: u8, x: usize, y: usize) -> u8 {
                 b'Y'
             }
         }
+        Block::LONG_GRASS => match r {
+            0..=2 => b'v',
+            3..=7 if a.min(b) < 1 || a.abs_diff(b) < 2 => {
+                if r > 5 {
+                    b'L'
+                } else {
+                    b'g'
+                }
+            }
+            _ => b'.',
+        },
         Block::BUSH if stage >= 1 => match r {
             8.. => b'.',
             _ if stage == 3 && fleck < 2 => b'R',
@@ -221,6 +254,7 @@ pub(super) fn pixel(block: Block, column: usize, x: usize, y: usize) -> [u8; 4] 
         b'd' => 0x12464c,
         b'v' => 0x177153,
         b'g' => 0x50ac53,
+        b'l' => 0x88cc42,
         b'L' => 0xb9e766,
         b'Y' => 0xffe569,
         b'O' => 0xff9931,

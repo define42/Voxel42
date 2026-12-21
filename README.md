@@ -10,7 +10,7 @@ Two players start on opposite sides of a ravine. Choose a material, walk to the 
 
 ![A second player stands on the opposite bank of a cedar bridge built in a multiplayer world](docs/sunfall-rift.jpg)
 
-The prototype supports first-person movement, persistent worlds, six building materials and four plants. Build with cubes, 45° or 26.6° ramps, and matching inner and outer corners. Grow a garden or harvest wild plants while exploring. Survival and crafting are planned. The textures, environments, and explorer models are original to Voxel42.
+The prototype supports first-person movement, persistent worlds, six building materials and five types of plants. Build with cubes, 45° or 26.6° ramps, and matching inner and outer corners. Grow a garden or harvest wild plants while exploring. Survival and crafting are planned. The textures, environments, and explorer models are original to Voxel42.
 
 ### Quick start on Ubuntu
 
@@ -71,13 +71,15 @@ Start a new multiplayer demo using the [deployment template](.do/deploy.template
 
 ### Growing and harvesting plants
 
-Select **7** for wildflowers, **8** for mushrooms, **9** for berry bushes or **0** for wheat. Aim at a clear, flat patch of grass or soil and press **E**, right-click or tap **Plant**. Seeds are unlimited.
+Select **7** for wildflowers, **8** for mushrooms, **9** for berry bushes, **0** for wheat or **−** (minus) for long grass. Aim at a clear, flat patch of grass or soil and press **E**, right-click or tap **Plant**. Seeds are unlimited.
 
-![A wildflower, mushroom, berry bush and wheat growing side by side in Sunfall Rift](docs/vegetation.png)
+![Five 3D plants growing side by side in Sunfall Rift, from a wildflower on the left to long grass on the right](docs/vegetation.png)
 
 Plants grow through four stages, advancing every 15 seconds. After **45 seconds**, aim at the plant and press **Q**, left-click or tap **Harvest**. The ground stays intact. The number on each toolbar icon counts your harvests this session. Removing a young plant, digging up its support or building over it earns no harvest.
 
-Each plant occupies its own cell and you can walk through it. Wildflowers, mushrooms and berry bushes grow naturally in seeded worlds and Ember Isles. Players plant all wheat. The short grass blades are decorative.
+**Cut one clump at a time.** Aim at the blades until you see **Long grass**, then press **Q** or left-click. Each clump occupies one cell above the ground. Its neighbors stay in place and the cut patch stays clear after reloading. Select **−** and press **E** to replant it.
+
+You can walk through all five plants. Long grass, wildflowers, mushrooms and berry bushes grow naturally in seeded worlds and Ember Isles. Players plant all wheat. Nearby plants have individual 3D blades, petals, caps, berries and ears of wheat. The wind moves the stems while their roots stay fixed.
 
 Solo plants grow while the world is open. Multiplayer plants grow while the server runs, even when everyone is away. Saves keep the last completed stage. Reloading a solo world or restarting the server starts a fresh 15-second interval for any unfinished stage.
 
@@ -117,14 +119,14 @@ Each voxel uses one unsigned 32-bit integer. Bit 0 is the least significant bit.
 
 | Bits | Field | Meaning |
 | --- | --- | --- |
-| 0–15 | Block ID | 65,536 possible IDs. The game defines 105, including air at ID 0. |
+| 0–15 | Block ID | 65,536 possible IDs. The game defines 106, including air at ID 0. |
 | 16–20 | State | 32 possible values per block type. Plants use 0–3 for growth, from newly planted to mature. |
 | 21–25 | Orientation | 24 cube rotations. Upright slopes use 0, 4, 8 or 12. Flipped shallow slopes use 2, 6, 10 or 14. Values 24–31 are reserved. |
 | 26–31 | Reserved | All six bits must be zero. |
 
 Cube orientation is `4 × facing + roll`. Facing runs from 0 to 5 in the order north (−Z), east (+X), south (+Z), west (−X), up (+Y), down (−Y). Roll counts clockwise quarter turns as seen from outside the front face. Orientation 5 faces east with a 90° roll. Try it by selecting cedar with **3**, then pressing **G** and **T** once each before placing a block. Press **F3** and aim at a block to inspect its ID, state, and orientation.
 
-Air always has value 0. Plants have their own IDs (101 wildflower, 102 mushroom, 103 berry bush, 104 wheat) and always use orientation 0. For solid pieces, start with a material ID from 1 to 10 and add the offset below. For example, amber leaves use ID 4 as a cube and ID 94 as an upper outer corner. Flipping that corner changes only its orientation.
+Air always has value 0. Plants have their own IDs (101 wildflower, 102 mushroom, 103 berry bush, 104 wheat, 105 long grass) and always use orientation 0. For solid pieces, start with a material ID from 1 to 10 and add the offset below. For example, amber leaves use ID 4 as a cube and ID 94 as an upper outer corner. Flipping that corner changes only its orientation.
 
 | Piece | 45° | 26.6° lower | 26.6° upper |
 | --- | ---: | ---: | ---: |
@@ -155,7 +157,7 @@ For offline play, run `python3 tools/standalone.py` after building. Open the res
 | --- | --- |
 | Move, sprint, jump | WASD, hold Shift, Space |
 | Look around | Mouse, drag, or arrow keys |
-| Choose a building material or plant | 1–6 for materials, 7–0 for plants, scroll, or click a slot |
+| Choose a building material or plant | 1–6 for materials, 7, 8, 9, 0 or − for plants, scroll, or click a slot |
 | Cycle through cube, ramp and corners | B |
 | Cycle through 45°, lower and upper slopes | V |
 | Turn a cube or slope | G |

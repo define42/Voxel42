@@ -12,8 +12,9 @@ struct Camera {
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var pixels: sampler;
 
-// Shared with mesh::GARDEN, after the 24 cedar orientations.
-const garden = 26;
+// Plant templates follow the 24 cedar orientations.
+const cutout = 26;
+const model = 27;
 
 struct VertexOut {
     @builtin(position) clip: vec4f,
@@ -23,6 +24,7 @@ struct VertexOut {
     @location(3) ray: vec3f,
     @location(4) edge: vec3f,
     @location(5) pattern: vec3f,
+    @location(6) @interpolate(flat) contact: f32,
 }
 
 // Inverse of Block::rotate. Each of the 24 poses has its own local Y axis
@@ -59,6 +61,7 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
     out.light = light.xyz * 1.275;
     out.edge = vec3f(-1.);
     out.pattern = vec3f(0.);
+    out.contact = select(0., f32(grain.x) * 0.001, mapping == 1);
     if tile.y > 0. {
         // Identify the owning cell, even where an exposed neighbor shares
         // part of its boundary. All vertices of a face agree on this ID.
@@ -67,7 +70,21 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
         let cell = floor(pos) - high;
         let center = origin + cell + 0.5;
         let delta = pos - cell;
-        if mapping > 0 && mapping != garden {
+        if mapping >= cutout {
+            // Each origin is one plant's cell. The phase stays fixed when
+            // the integer eye origin changes, even at very large addresses.
+            let phase = fract((origin + camera.phase.xyz) / 256.) * 256.;
+            let seed = fract(dot(phase, vec3f(0.173, 0.431, 0.729)));
+            let angle = (seed * 2. - 1.) * (f32(grain.y) * 0.001);
+            let d = pos.xz - 0.5;
+            let turn = vec2f(cos(angle), sin(angle));
+            let xz = vec2f(dot(d, vec2f(turn.x,-turn.y)),dot(d,turn.yx)) + 0.5;
+            // Keep roots fixed. All faces of a blade bend in unison.
+            let breeze = sin(camera.eye_time.w*1.65 + dot(phase.xz, vec2f(0.54,0.28)));
+            let sway = breeze * pos.y * pos.y * (f32(grain.x)*0.001);
+            p = vec3f(xz.x + sway, pos.y, xz.y + sway * 0.36);
+            out.light *= 0.953 + seed * 0.094;
+        } else if mapping > 0 {
             // Wrap the owning cell before adding the fractional corner. This
             // keeps interpolation local even at a 255 -> 0 world seam.
             let phase = fract((origin + cell + camera.phase.xyz) / 256.) * 256.;
@@ -97,9 +114,6 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
         out.clip = vec4f(pos, 1.);
         out.ray = camera.front.xyz + pos.x*camera.right.xyz + pos.y*camera.up.xyz;
     } else {
-        if tile.y == -2.0 {
-            p.x += sin(camera.eye_time.w*1.6 + pos.x + pos.z*0.4) * 0.045 * (1.-uv.y);
-        }
         // The CPU subtracted the eye's integer block before conversion to f32.
         // Apply its sub-block fraction last so adjacent faces stay watertight.
         out.ray = (p + origin) - camera.eye_time.xyz;
@@ -143,16 +157,6 @@ fn sky(ray: vec3f) -> vec3f {
         if mass > 0.56 { color = mix(color,cloud,opacity*0.87); }
     }
     return color;
-}
-
-fn blades(uv: vec2f, kind: f32) -> vec3f {
-    let pixel = floor(uv * 16.);
-    let height = 15.-pixel.y;
-    let x = pixel.x-8.;
-    let stalk = floor(x - sign(x)*height*0.33);
-    let blade = hash(vec2f(stalk,kind));
-    if height > blade*12. || abs(stalk) > 5. || blade < 0.37 { discard; }
-    return mix(vec3f(0.065,0.32,0.24), vec3f(0.66,0.86,0.33), blade*0.4+height*0.054);
 }
 
 // Wrap the four lattice corners before hashing so the noise interpolates
@@ -244,14 +248,20 @@ fn fragment(in: VertexOut) -> @location(0) vec4f {
             let texel = vec2f(0.,32.) + clamp(in.uv*16.,vec2f(0.01),vec2f(15.99));
             let grain = textureSampleLevel(atlas,pixels,texel/vec2f(textureDimensions(atlas)),0.).r;
             color = in.light * (0.73 + grain*0.50);
-        } else if in.tile.y == -2. {
-            color = blades(in.uv,in.tile.x) * in.light;
         } else {
-            let cutout = in.tile.z == f32(garden);
-            if in.tile.z >= 2. && !cutout {
+            let plant = in.tile.z >= f32(cutout);
+            if in.tile.z == f32(model) {
+                color = in.light;
+            } else if in.tile.z >= 2. && !plant {
                 color = cedar(in.pattern, in.tile.x == 1.) * in.light;
             } else if in.tile.z == 1. {
                 color = ground(in.pattern, in.tile.xy, in.uv) * in.light;
+                if in.contact > 0. {
+                    let d = in.uv - 0.5;
+                    let shade = 1. - smoothstep(0.06, min(0.5, in.contact + 0.10), length(d));
+                    let root = 1. - smoothstep(0.01, 0.17, length(d));
+                    color *= vec3f(1.) - shade*vec3f(0.44,0.32,0.18) - root*vec3f(0.23,0.24,0.19);
+                }
             } else {
                 let at = (in.tile.xy + clamp(in.uv, vec2f(0.002), vec2f(0.998))) * 16.;
                 let texel = textureSampleLevel(atlas, pixels, at / vec2f(textureDimensions(atlas)), 0.);
@@ -262,7 +272,7 @@ fn fragment(in: VertexOut) -> @location(0) vec4f {
             if in.edge.x > -0.5 {
                 // A selected plant glows only on the visible silhouette.
                 let outline = any(abs(in.edge - 0.5) > vec3f(0.478));
-                let glow = select(select(0.08, 0.87, outline), 0.24, cutout);
+                let glow = select(select(0.08, 0.87, outline), 0.145, plant);
                 color = mix(color, vec3f(1.,0.96,0.71), glow);
             }
         }

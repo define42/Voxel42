@@ -247,7 +247,7 @@ mod tests {
             for stage in 0..=3 {
                 let block = Block::new(kind.id(), stage, 0).unwrap();
                 let row = atlas_row(block) as usize;
-                assert_eq!(row, 11 + i + usize::from(3 - stage) * 4);
+                assert_eq!(row, 11 + i + usize::from(3 - stage) * Block::PLANTS.len());
                 for column in 0..3 {
                     let opaque = (0..SIZE)
                         .map(|y| {

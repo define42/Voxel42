@@ -44,7 +44,7 @@ node tools/bridge.mjs
 
 The test starts a temporary server on a free loopback port with its own database. It opens two independent Chromium sessions, walks each player to a bank, and uses mouse and keyboard input to place five cedar blocks across the ravine with the front facing east and a 90° roll. It removes and replaces one block, checking that both players receive the same changes in the same order.
 
-A third browser places and removes a 45° ramp, both 45° corners, and lower and upper amber leaf ramps. It leaves a flipped upper outer corner in place. All three browsers verify each edit. The players disconnect and the test restarts the server with a different default seed and the same database. Fresh clients verify the stored seed, reload the bridge and flipped corner, then walk across in opposite directions. A player visits the hill at X = 5, Z = −1 and walks from Y = 6 to Y = 9 without jumping. Two further visits mine neighboring columns at X = 2⁵³ and X = 2⁵³ + 1. The players at spawn must receive neither distant avatars nor their edits. A returning visitor must load both distant changes, then recover the bridge and nearby players on return to spawn. Changing view distance while standing still also updates the subscription. The test cleans up its own database. It simulates the return visit with a restart, without waiting overnight.
+A third browser places and removes a 45° ramp, both 45° corners, and lower and upper amber leaf ramps. It leaves a flipped upper outer corner in place. All three browsers verify each edit. The players disconnect and the test restarts the server with a different default seed and the same database. Fresh clients verify the stored seed, reload the bridge and flipped corner, then walk across in opposite directions. A player visits the hill at X = 5, Z = −1 and walks from Y = 6 to Y = 9 without jumping. Two further visits mine neighboring columns at X = 2⁵³ and X = 2⁵³ + 1. The players at spawn must receive neither distant avatars nor their edits. A returning visitor must load both distant changes, then recover the bridge and nearby players on return to spawn. Changing view distance while standing still also updates the subscription. A visitor at X = 1, Z = 14 cuts two neighboring clumps of wild long grass. Both other players must see the same individual removals, and only the cutter receives harvest credit. The test cleans up its own database. It simulates the return visit with a restart, without waiting overnight.
 
 The browser test above uses local HTTP and WS. To exercise HTTPS and WSS, run the server with the [certificate settings](hosting.md#configuration) and a disposable database.
 
@@ -67,7 +67,7 @@ node tools/vegetation.mjs http://localhost:8080
 node tools/vegetation.mjs http://localhost:8080 --webgpu
 ```
 
-The test uses the toolbar to plant all four species and advances the browser clock through each growth stage. It checks IndexedDB after every stage, reloads a growing wheat plant, verifies that early removal earns nothing and harvests each mature plant without disturbing the ground. Screenshots go to `dist/garden/`. The Rust server tests cover saved growth, multiplayer updates and harvest credit.
+The test uses the toolbar to plant all five species and advances the browser clock through each growth stage. It checks IndexedDB after every stage, reloads a growing wheat plant, verifies that early removal earns nothing and harvests each mature plant without disturbing the ground. On seed 42 it cuts two adjacent clumps of wild grass, reloading between cuts, and verifies that the underlying grass block still has ID 1. Screenshots go to `dist/garden/`. The Rust server tests cover saved growth, multiplayer updates and harvest credit.
 
 ## Connected materials
 
@@ -88,14 +88,24 @@ Run `make run`, then use a second terminal.
 node tools/benchmark.mjs http://localhost:8080
 ```
 
-The benchmark uses a stationary camera at the seed 42 spawn. For each radius it waits until the mesh queue is empty, skips six warmup frames and samples 40 animation frame intervals. The table shows a reference run before the introduction of connected materials, on headless Chromium 161 with WebGL 2 and ANGLE SwiftShader at 800×450 and device pixel ratio 1. This measures browser frame intervals on a software renderer. Results on physical GPUs will differ.
+The benchmark uses a stationary camera at the seed 42 spawn. For each radius it waits until the mesh queue is empty, skips six warmup frames and samples 40 animation frame intervals. The table shows a run with connected materials and 3D vegetation on headless Chromium 161 with WebGL 2 and ANGLE SwiftShader at 800×450 and device pixel ratio 1. This measures browser frame intervals on a software renderer. Results on physical GPUs will differ.
 
 | Radius in chunks | Median frame | 95th percentile | Visible / resident meshes | Submitted triangles |
 | --- | ---: | ---: | ---: | ---: |
-| 2 | 33.3 ms | 50.0 ms | 14 / 48 | 22,226 |
-| 4 | 50.0 ms | 50.1 ms | 44 / 156 | 61,206 |
-| 8 | 83.4 ms | 100.0 ms | 140 / 556 | 190,252 |
+| 2 | 50.0 ms | 66.7 ms | 18 / 47 | 24,670 |
+| 4 | 66.7 ms | 83.4 ms | 49 / 158 | 56,098 |
+| 8 | 133.4 ms | 150.0 ms | 142 / 549 | 163,956 |
 
 The renderer combines four packed vertices per face with one shared index buffer. It skips buried faces, culls distant meshes and meshes outside the camera frustum, and submits visible geometry front to back. The client prioritizes nearby terrain and keeps an extra border of CPU blocks for lighting and face checks. On a block edit it rebuilds only meshes that can be affected.
+
+The client builds one shared template per species, growth stage and level of detail. It draws visible plants in batches using GPU instancing. Each resident plant adds four bytes to its chunk's list of instances. Camera movement changes the draw lists without rebuilding terrain.
+
+| Distance to cell center | Plant geometry | Triangles per long grass clump |
+| --- | --- | ---: |
+| Under 10 blocks | Detailed 3D model | 66 at maturity |
+| 10 to under 28 blocks | Simplified 3D model | 24 |
+| 28 blocks and beyond | Three textured cutouts | 6 |
+
+The targeting and collision rules use the same world data at every distance. The Rust suite checks all 60 combinations of species, stage and detail level, including selection bounds and transitions at both distances.
 
 For interactive testing, use **F3** and change the radius in the game menu. The overlay displays a rolling mean frame time, so it can differ from the median in the table.

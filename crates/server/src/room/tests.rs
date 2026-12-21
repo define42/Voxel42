@@ -396,13 +396,66 @@ fn growth_survives_restart_and_only_the_harvester_gets_credit() {
 }
 
 #[test]
+fn mowing_wild_grass_syncs_one_air_edit_and_survives_restart() {
+    let path = std::env::temp_dir().join(format!("voxel42-mow-{}.sqlite3", std::process::id()));
+    let cell = i64vec3(1, 6, 12);
+    let clump = Block::new(Block::LONG_GRASS.id(), 3, 0).unwrap();
+    let cleared = Edit {
+        cell,
+        value: 0,
+        grain: 0,
+    };
+    {
+        let mut room = Room::open(&path, 42).unwrap();
+        let mut farmer = room.join(wire::Hello::default());
+        let mut neighbor = room.join(wire::Hello::default());
+        assert_eq!(room.world.get(cell), clump);
+        assert!(welcome_cells(&farmer).is_empty());
+        let old = room.peers[&farmer.id].feet.block;
+        room.flush();
+        batch(&mut farmer);
+        batch(&mut neighbor);
+
+        let mow = || Action {
+            kind: Kind::Edit {
+                pitch: -FRAC_PI_2,
+                cell,
+                value: 0,
+            },
+            ..travel(cell, 4)
+        };
+        room.apply(farmer.id, mow()).unwrap();
+        room.flush();
+        let mut change = wire::batch(2);
+        wire::edit(&mut change, farmer.id, &cleared);
+        let mut reward = change.clone();
+        wire::harvest(&mut reward, Block::LONG_GRASS.id());
+        assert_eq!(batch(&mut farmer), reward);
+        let peer = &room.peers[&farmer.id];
+        wire::player(&mut change, farmer.id, peer.feet, peer.yaw, Some(old));
+        assert_eq!(batch(&mut neighbor), change);
+        // A simultaneous second cut must never remove the underlying turf.
+        assert!(room.apply(neighbor.id, mow()).is_err());
+        assert_eq!(snapshot(&room.db).unwrap(), std::slice::from_ref(&cleared));
+    }
+    let mut room = Room::open(&path, 42).unwrap();
+    let returning = room.join(wire::Hello::default());
+    assert_eq!(welcome_cells(&returning), [cleared]);
+    assert_eq!(room.world.get(cell), Block::AIR);
+    assert_eq!(room.world.get(cell - I64Vec3::Y), Block::GRASS);
+    assert_eq!(room.world.get(cell + I64Vec3::X), clump);
+    drop(room);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn planting_checks_support_and_removing_a_seedling_gives_no_credit() {
     let mut room = Room::open(":memory:", 42).unwrap();
     let mut a = room.join(wire::Hello::default());
     room.world.set_edit(BED - I64Vec3::Y, Block::STONE);
     assert!(room.apply(a.id, garden(Block::BUSH)).is_err());
     room.world.set_edit(BED - I64Vec3::Y, Block::SOIL);
-    for kind in [Block::FLOWER, Block::MUSHROOM, Block::BUSH, Block::CROP] {
+    for kind in Block::PLANTS {
         for state in 1..=3 {
             let forged = Block::new(kind.id(), state, 0).unwrap();
             assert_eq!(room.apply(a.id, garden(forged)), Err("Invalid block"));

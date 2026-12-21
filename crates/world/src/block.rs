@@ -79,13 +79,20 @@ impl Block {
     pub const MUSHROOM: Self = Self(102);
     pub const BUSH: Self = Self(103);
     pub const CROP: Self = Self(104);
-    pub const PLANTS: [Self; 4] = [Self::FLOWER, Self::MUSHROOM, Self::BUSH, Self::CROP];
+    pub const LONG_GRASS: Self = Self(105);
+    pub const PLANTS: [Self; 5] = [
+        Self::FLOWER,
+        Self::MUSHROOM,
+        Self::BUSH,
+        Self::CROP,
+        Self::LONG_GRASS,
+    ];
 
     // Each shape has a fixed range of ten material IDs. Air is always zero.
     const MATERIALS: u16 = 10;
     pub const MATERIAL_COUNT: usize = Self::MATERIALS as usize + 1;
     pub const COUNT: usize = Self::MATERIALS as usize * Shape::ALL.len() + 1 + Self::PLANTS.len();
-    pub const PALETTE: [Self; 10] = [
+    pub const PALETTE: [Self; 11] = [
         Self::GRASS,
         Self::STONE,
         Self::WOOD,
@@ -96,6 +103,7 @@ impl Block {
         Self::MUSHROOM,
         Self::BUSH,
         Self::CROP,
+        Self::LONG_GRASS,
     ];
 
     const STATE_SHIFT: u32 = 16;

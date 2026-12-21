@@ -12,6 +12,14 @@ pub struct Bounds {
 }
 
 impl Bounds {
+    pub fn cube(size: f32) -> Self {
+        Self {
+            center: Vec3::splat(size * 0.5),
+            extent: Vec3::splat(size * 0.5),
+            underside: false,
+        }
+    }
+
     pub fn from_vertices(vertices: &[Vertex]) -> Self {
         let mut min = Vec3::splat(f32::MAX);
         let mut max = -min;
@@ -51,6 +59,12 @@ impl View {
     /// Rebasing on the eye's integer block keeps common chunk edges bit-identical.
     pub fn visible(&self, bounds: Bounds, origin: Position) -> Option<(f32, Vec3)> {
         let offset = origin.relative_to(self.eye.block);
+        self.visible_at(bounds, offset).map(|d| (d, offset))
+    }
+
+    /// Camera-relative offsets let plant instances share their chunk's
+    /// integer subtraction even near the limits of 64-bit addresses.
+    pub fn visible_at(&self, bounds: Bounds, offset: Vec3) -> Option<f32> {
         let center = bounds.center + offset - self.eye.offset;
         if bounds.underside && center.y + bounds.extent.y < 0. {
             return None;
@@ -65,7 +79,7 @@ impl View {
                 return None;
             }
         }
-        Some((nearest.length_squared(), offset))
+        Some(nearest.length_squared())
     }
 }
 
@@ -79,6 +93,18 @@ mod tests {
             block,
             offset: Vec3::ZERO,
         }
+    }
+
+    #[test]
+    fn plant_only_chunks_cull_at_the_chunk_and_cell_levels() {
+        let eye = at(i64vec3(1 << 60, 16, -(1 << 60)));
+        let view = View::new(eye, Mat4::perspective_rh(1.2, 1.5, 0.04, 100.), 32.);
+        let chunk = at(eye.block + i64vec3(0, 0, -16));
+        let (_, offset) = view.visible(Bounds::cube(16.), chunk).unwrap();
+        let cell = Bounds::cube(1.);
+        assert!(view.visible_at(cell, offset + vec3(1., 0., 1.)).is_some());
+        assert!(view.visible_at(cell, offset + vec3(15., 0., 15.)).is_none());
+        assert!(view.visible_at(cell, offset - Vec3::Z * 18.).is_none());
     }
 
     #[test]

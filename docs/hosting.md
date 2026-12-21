@@ -44,9 +44,9 @@ The browser generates base terrain. On join it receives saved edits in its view 
 
 ## Upgrading a shared world
 
-**Protocol 8 works with format 4 saves.** Deploy the server and browser files together and reload open tabs. Earlier WebSocket clients cannot join this version. The native server uses `voxel42-v4.sqlite3`, containers use `/data/world-v4.sqlite3`, and browsers use `voxel42-blocks-v4` in IndexedDB. The server rejects worlds older than format 4.
+**Protocol 9 works with format 4 saves.** Deploy the server and browser files together and reload open tabs. Earlier WebSocket clients cannot join this version. The native server uses `voxel42-v4.sqlite3`, containers use `/data/world-v4.sqlite3`, and browsers use `voxel42-blocks-v4` in IndexedDB. The server rejects worlds older than format 4.
 
-The server validates [planting and harvesting](../README.md#growing-and-harvesting-plants) and advances unfinished plants every 15 seconds, including in unloaded columns. The plant ID and stage fit in `edits.value`. Wild plants need no database rows until someone changes them. Growth and removals reach nearby players through ordinary edits and snapshots. Only the player who harvests a mature plant receives the harvest confirmation. Session counts stay in the browser. After a restart, growth resumes from the last stage committed to SQLite.
+The server validates [planting and harvesting](../README.md#growing-and-harvesting-plants) and advances unfinished plants every 15 seconds, including in unloaded columns. The plant ID and stage fit in `edits.value`. Wild plants need no database rows until someone changes them. Cutting one clump of long grass saves air in the plant cell so it stays clear. The client generates the 3D geometry and wind animation locally. Growth and removals reach nearby players through ordinary edits and snapshots. Only the player who harvests a mature plant receives the harvest confirmation. Session counts stay in the browser. After a restart, growth resumes from the last stage committed to SQLite.
 
 On first open, the server adds `edits.grain` to an existing format 4 database. The default of zero gives each old cedar block its own centre. The 32-bit block stays in `edits.value`. Back up the database before upgrading. Keep the updated server with the updated database, since earlier versions cannot maintain grain offsets.
 

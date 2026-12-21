@@ -1,7 +1,9 @@
 // Reuse the exact texels applied to the world geometry for the inventory.
 const blocks = ["Meadow grass", "Slate", "Cedar", "Amber leaves", "Sun crystal", "Clay brick"];
-const plants = ["Wildflower", "Mushroom", "Berry bush", "Wheat"];
+const plants = ["Wildflower", "Mushroom", "Berry bush", "Wheat", "Long grass"];
 const names = [...blocks, ...plants];
+const slotKeys = "1234567890-";
+const slotCodes = Array.from(slotKeys, key => key === "-" ? "Minus" : "Digit" + key);
 const stages = ["Planted", "Sprout", "Growing", "Mature"];
 const firstPlantId = 101;
 
@@ -74,7 +76,8 @@ export function inventory(atlas, sound) {
     slot.title = name;
     slot.setAttribute("aria-label", name);
     const key = document.createElement("small");
-    key.textContent = (i + 1) % 10;
+    key.textContent = slotKeys[i] === "-" ? "−" : slotKeys[i];
+    slot.setAttribute("aria-keyshortcuts", slotKeys[i]);
     if (i < blocks.length) {
       slot.append(icon(tile, i + 1, 0), key);
     } else {
@@ -166,6 +169,13 @@ export function inventory(atlas, sound) {
   select(0);
   return {
     select,
+    selectKey(event) {
+      // Some layouts put a minus sign on a digit key. Keep the number row intact.
+      const index = slotCodes.indexOf(event.code);
+      if (index >= 0) select(index);
+      else if (event.key === "-") select(slotKeys.indexOf("-"));
+    },
+    isPlant(id) { return plants[id - firstPlantId] !== undefined; },
     get active() { return active; },
     get orientation() { return planting() ? 0 : orientation(); },
     get shape() { return planting() ? 0 : shapeId(); },

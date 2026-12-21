@@ -22,11 +22,11 @@ try {
     const { openSave } = await import("./save.js");
     return Array.from((await openSave(42)).edits);
   });
-  async function load() {
-    await page.goto(origin + "/?seed=42&distance=2" + (webgpu ? "" : "&backend=webgl"));
+  async function load(location = "") {
+    await page.goto(origin + "/?seed=42&distance=2" + location + (webgpu ? "" : "&backend=webgl"));
     await page.waitForSelector("#hud");
     assert.equal(await page.getAttribute("body", "data-backend"), webgpu ? "WebGPU" : "WebGL 2");
-    // Aim through the centre of the first empty cell two blocks ahead.
+    // Aim down at the turf two blocks north.
     await page.mouse.move(370, 150);
     await page.mouse.down();
     await page.mouse.move(370, 317);
@@ -40,10 +40,10 @@ try {
   await load();
   await shot("start");
   await press("b");
-  for (const [i, name] of ["Wildflower", "Mushroom", "Berry bush", "Wheat"].entries()) {
+  for (const [i, name] of ["Wildflower", "Mushroom", "Berry bush", "Wheat", "Long grass"].entries()) {
     const id = BigInt(101 + i);
     const row = stage => [0n, 6n, 8n, id | (BigInt(stage) << 16n)];
-    await press(String((i + 7) % 10));
+    await press("7890-"[i]);
     assert.equal(await page.textContent("#material"), name);
     await press("e");
     assert.deepEqual(await saved(), row(0));
@@ -77,6 +77,23 @@ try {
     await tick(50000);
     assert.deepEqual(await saved(), [0n, 6n, 8n, 0n]);
   }
+  // The same ray crosses two adjacent wild clumps on seed 42. The first
+  // harvest must expose the second, even after reloading the saved air.
+  const field = "&x=1&z=14";
+  await load(field);
+  assert.equal(await plant.locator("span").textContent(), "Long grass");
+  await press("q");
+  const garden = [0n, 6n, 8n, 0n];
+  const cut = z => [1n, 6n, z, 0n];
+  assert.deepEqual(await saved(), [...garden, ...cut(13n)]);
+  await load(field);
+  assert.equal(await plant.locator("span").textContent(), "Long grass");
+  await press("q");
+  assert.deepEqual(await saved(), [...garden, ...cut(12n), ...cut(13n)]);
+  await load(field);
+  assert.equal(await plant.isVisible(), false);
+  await press("F3");
+  assert.match(await page.textContent("#stats"), /ID 1 · State 0/);
   assert.deepEqual(errors, []);
   console.log("Planting, growth, reload and independent harvest passed on", webgpu ? "WebGPU" : "WebGL 2");
 } finally {

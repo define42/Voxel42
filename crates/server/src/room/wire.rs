@@ -4,7 +4,7 @@ use super::{Action, Edit, Kind};
 use glam::{I64Vec2, I64Vec3};
 use voxel42_world::{in_bounds, player::Position};
 
-const VERSION: u8 = 8;
+const VERSION: u8 = 9;
 const MIN_RADIUS: u8 = 2;
 pub const MAX_RADIUS: u8 = 8;
 
@@ -171,13 +171,13 @@ mod tests {
 
     #[test]
     fn handshake_requires_version_radius_and_complete_optional_visit() {
-        let short = hello(&[1, 8, 2]).unwrap();
+        let short = hello(&[1, 9, 2]).unwrap();
         assert_eq!(short.radius, 2);
         assert_eq!(short.visit, None);
-        for invalid in [[1, 7, 4], [2, 8, 4], [1, 8, 1], [1, 8, 9]] {
+        for invalid in [[1, 8, 4], [2, 9, 4], [1, 9, 1], [1, 9, 9]] {
             assert!(hello(&invalid).is_none());
         }
-        let mut bytes = vec![1, 8, 8];
+        let mut bytes = vec![1, 9, 8];
         bytes.extend(FAR.to_le_bytes());
         bytes.extend((-HORIZONTAL_LIMIT).to_le_bytes());
         for n in 0..bytes.len() {
@@ -277,7 +277,7 @@ mod tests {
             grain: 0,
         };
         let mut start = welcome(42, u32::MAX, true, 256);
-        assert_eq!(start, [17, 8, 42, 0, 0, 0, 255, 255, 255, 255, 1, 0, 1]);
+        assert_eq!(start, [17, 9, 42, 0, 0, 0, 255, 255, 255, 255, 1, 0, 1]);
         snapshot(&mut start, &change);
         assert_eq!(start.len(), 42);
         assert_eq!(start[13], 4);

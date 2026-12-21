@@ -1,6 +1,6 @@
 use crate::{
     mesh::{
-        self, Vertex,
+        self, Vertex, foliage,
         view::{Bounds, View},
     },
     texture,
@@ -54,10 +54,38 @@ impl Batch {
         }
     }
 
-    fn draw(&self, pass: &mut RenderPass<'_>) {
+    fn draw(&self, pass: &mut RenderPass<'_>, instances: u32) {
         pass.set_vertex_buffer(0, self.buffer.slice(..));
-        pass.draw_indexed(0..self.indices, 0, 0..1);
+        pass.draw_indexed(0..self.indices, 0, 0..instances);
     }
+}
+
+struct Chunk {
+    y: i64,
+    terrain: Option<Batch>,
+    plants: Vec<foliage::Plant>,
+}
+
+impl Chunk {
+    fn upload(device: &Device, world: &World, key: I64Vec3) -> Option<Self> {
+        let (vertices, plants) = mesh::build_chunk(world, key);
+        if vertices.is_empty() && plants.is_empty() {
+            return None;
+        }
+        let terrain = (!vertices.is_empty()).then(|| Batch::upload(device, &vertices));
+        Some(Self {
+            y: key.y,
+            terrain,
+            plants,
+        })
+    }
+}
+
+/// One resident template for each species, stage and level of detail.
+/// Reuse the CPU allocations as the camera moves between frames.
+struct PlantBatch {
+    mesh: Batch,
+    origins: Vec<[f32; 3]>,
 }
 
 struct Explorer {
@@ -81,7 +109,8 @@ pub struct Renderer {
     sky: Buffer,
     indices: Buffer,
     offsets: Buffer,
-    columns: HashMap<I64Vec2, Vec<(i64, Batch)>>,
+    columns: HashMap<I64Vec2, Vec<Chunk>>,
+    plants: Vec<PlantBatch>,
     players: HashMap<u32, Explorer>,
     radius: f32,
     stats: [u32; 3],
@@ -250,6 +279,12 @@ impl Renderer {
         });
         Ok(Self {
             surface,
+            plants: foliage::models()
+                .map(|vertices| PlantBatch {
+                    mesh: Batch::upload(&device, &vertices),
+                    origins: Vec::new(),
+                })
+                .collect(),
             offsets: offset_buffer(&device, 128),
             device,
             queue,
@@ -292,9 +327,8 @@ impl Renderer {
         let meshes = self.columns.entry(column).or_default();
         meshes.clear();
         for key in world.column_keys(column) {
-            let vertices = mesh::build(world, key);
-            if !vertices.is_empty() {
-                meshes.push((key.y, Batch::upload(&self.device, &vertices)));
+            if let Some(chunk) = Chunk::upload(&self.device, world, key) {
+                meshes.push(chunk);
             }
         }
     }
@@ -318,10 +352,9 @@ impl Renderer {
             let Some(meshes) = self.columns.get_mut(&I64Vec2::new(key.x, key.z)) else {
                 continue;
             };
-            meshes.retain(|(y, _)| *y != key.y);
-            let vertices = mesh::build(world, key);
-            if !vertices.is_empty() {
-                meshes.push((key.y, Batch::upload(&self.device, &vertices)));
+            meshes.retain(|chunk| chunk.y != key.y);
+            if let Some(chunk) = Chunk::upload(&self.device, world, key) {
+                meshes.push(chunk);
             }
         }
     }
@@ -448,20 +481,44 @@ impl Renderer {
             pass.set_bind_group(0, &self.group, &[]);
             pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
             let mut visible = Vec::new();
+            for batch in &mut self.plants {
+                batch.origins.clear();
+            }
             let mut total = 0;
+            let mut count = 0;
+            let chunk_bounds = Bounds::cube(SIDE as f32);
+            let cell_bounds = Bounds::cube(1.);
             for (column, meshes) in &self.columns {
                 total += meshes.len() as u32;
-                for &(y, ref batch) in meshes {
+                for chunk in meshes {
                     let origin = Position {
-                        block: i64vec3(column.x, y, column.y) * SIDE,
+                        block: i64vec3(column.x, chunk.y, column.y) * SIDE,
                         offset: Vec3::ZERO,
                     };
-                    if let Some((distance, offset)) = frustum.visible(batch.bounds, origin) {
+                    let mut drawn = false;
+                    if let Some(batch) = &chunk.terrain
+                        && let Some((distance, offset)) = frustum.visible(batch.bounds, origin)
+                    {
                         visible.push((distance, batch, offset.to_array()));
+                        drawn = true;
                     }
+                    // A clump can be above the highest solid cell, including
+                    // in the next vertical chunk. Cull it independently.
+                    if !chunk.plants.is_empty()
+                        && let Some((_, base)) = frustum.visible(chunk_bounds, origin)
+                    {
+                        for plant in &chunk.plants {
+                            let cell = base + plant.offset();
+                            if frustum.visible_at(cell_bounds, cell).is_some() {
+                                let d = (cell + 0.5 - eye.offset).length_squared();
+                                self.plants[plant.model(d)].origins.push(cell.to_array());
+                                drawn = true;
+                            }
+                        }
+                    }
+                    count += u32::from(drawn);
                 }
             }
-            let count = visible.len() as u32;
             for explorer in self.players.values() {
                 if let Some((distance, offset)) =
                     frustum.visible(explorer.batch.bounds, explorer.feet)
@@ -472,7 +529,15 @@ impl Renderer {
             visible.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
             // Only the visible origins change with the camera. One small upload
             // per frame keeps the (much larger) local meshes resident on the GPU.
-            let offsets: Vec<_> = visible.iter().map(|(_, _, offset)| *offset).collect();
+            let offsets: Vec<_> = visible
+                .iter()
+                .map(|(_, _, offset)| *offset)
+                .chain(
+                    self.plants
+                        .iter()
+                        .flat_map(|batch| batch.origins.iter().copied()),
+                )
+                .collect();
             if offsets.len() as u64 * OFFSET_STRIDE > self.offsets.size() {
                 self.offsets = offset_buffer(&self.device, offsets.len() as u64);
             }
@@ -481,11 +546,21 @@ impl Renderer {
                     .write_buffer(&self.offsets, 0, bytemuck::cast_slice(&offsets));
             }
             let mut triangles = 0;
+            let mut start = visible.len() as u64;
             for (i, (_, batch, _)) in visible.into_iter().enumerate() {
                 // WebGL 2 requires first_instance = 0. Offset the binding instead.
                 pass.set_vertex_buffer(1, self.offsets.slice(i as u64 * OFFSET_STRIDE..));
-                batch.draw(&mut pass);
+                batch.draw(&mut pass, 1);
                 triangles += batch.indices / 3;
+            }
+            for batch in &self.plants {
+                let instances = batch.origins.len() as u32;
+                if instances != 0 {
+                    pass.set_vertex_buffer(1, self.offsets.slice(start * OFFSET_STRIDE..));
+                    batch.mesh.draw(&mut pass, instances);
+                    triangles += batch.mesh.indices / 3 * instances;
+                    start += u64::from(instances);
+                }
             }
             self.stats = [total, count, triangles];
             // The sky branch ignores the origin, but the pipeline requires a binding.
