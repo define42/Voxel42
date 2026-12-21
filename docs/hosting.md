@@ -25,7 +25,7 @@ If the host restarts, select **Rejoin world** to load the latest snapshot. Playe
 | --- | --- | --- |
 | `VOXEL42_ADDR` | `127.0.0.1:8080` | Bind address and port. With Make, `PORT=9000` sets the port when the address is omitted. |
 | `VOXEL42_MAX_PLAYERS` | `1024` | Maximum concurrent WebSocket connections for one world. Set an integer from 1 to 65,535 and restart the server. |
-| `VOXEL42_DB` | `voxel42-v9.sqlite3` | Path to a writable SQLite database. |
+| `VOXEL42_DB` | `voxel42-v10.sqlite3` | Path to a writable SQLite database. |
 | `VOXEL42_SEED` | `42` | Unsigned 32-bit seed for a new database. An existing database retains its seed. |
 | `VOXEL42_WEB` | `web` | Directory containing the built browser client. |
 | `VOXEL42_CERT`, `VOXEL42_KEY` | Unset | Supply both PEM paths for HTTPS and WSS. |
@@ -56,11 +56,11 @@ Player health and scores reset on reconnect. Monster homes come from the map. A 
 
 ## Upgrading a shared world
 
-**Generator 9 saves work with multiplayer protocol 19.** Keep your existing version 9 database and volume. The new pieces use previously reserved shape codes in the same 32-bit block format. Deploy the server and browser files together and reload open tabs. The server refuses older clients because they cannot read those shapes. See the [pre-production compatibility policy](../README.md#pre-production-compatibility-policy).
+**Generator 10 requires multiplayer protocol 20.** All ten biomes use the new shapes. Ground heights have changed, so replaying earlier edits would risk burying builds or leaving them in the air. Use a fresh database and deploy the server and browser files together. The server rejects older databases and clients. See the [pre-production compatibility policy](../README.md#pre-production-compatibility-policy).
 
-- The native server opens `voxel42-v9.sqlite3`. Containers use `/data/world-v9.sqlite3`. If you already use a persistent volume, keep it mounted. Earlier files stay separate.
+- The native server opens `voxel42-v10.sqlite3`. Containers use `/data/world-v10.sqlite3`. If you already use a persistent volume, keep it mounted. Earlier files stay separate.
 - For a custom `VOXEL42_DB`, choose a new path when changing formats. Renaming a previous database does not convert it. Keep the same path for subsequent restarts of this build.
-- Single-player seeded worlds use `voxel42-blocks-v9` in IndexedDB. Older seeded edits stay separate. The hand-built Ember Isles map continues to use its existing records in `voxel42-blocks-v8`.
+- Single-player seeded worlds use `voxel42-blocks-v10` in IndexedDB. Older seeded edits stay separate. The hand-built Ember Isles map continues to use its existing records in `voxel42-blocks-v8`.
 - To revisit a previous world, keep its database and matching release together. Back up persistent data with the server stopped.
 
 After a deployment, press **F5** or select **Rejoin world** in the existing tab. The Rust server sends a fresh page on each visit. At startup it computes a version from the contents of the web directory. The page uses that version in the URLs for JavaScript, WebAssembly, CSS and images, so the browser can reuse files from the same build.
@@ -93,7 +93,7 @@ docker run --rm --name voxel42 -p 127.0.0.1:8080:8080 \
 
 If you already have the Rust build tools on Linux, `make image` or `make image ENGINE=podman` builds the same runtime using your local toolchain. This path prepares a separate [offline build context](#isolated-deployment).
 
-The container runs as UID and GID 10001. Its SQLite file is `/data/world-v9.sqlite3`. Reuse the same named volume after a restart or image update. To host on a LAN, publish the intended network interface, mount the certificate directory read-only, and pass both paths inside the container.
+The container runs as UID and GID 10001. Its SQLite file is `/data/world-v10.sqlite3`. Reuse the same named volume after a restart or image update. To host on a LAN, publish the intended network interface, mount the certificate directory read-only, and pass both paths inside the container.
 
 ```sh
 podman run --rm --name voxel42 -p 8443:8080 \

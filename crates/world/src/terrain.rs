@@ -1,4 +1,4 @@
-//! Version 9 of the seeded landscape. Generation only reads world coordinates
+//! Version 10 of the seeded landscape. Generation only reads world coordinates
 //! and the seed, never the load order or contents of neighboring columns.
 mod climate;
 pub(super) mod crown;
@@ -95,6 +95,7 @@ impl World {
             };
             Surface {
                 height: site.elevation,
+                lower: terrain.steep_base(p, lattice[z][x], site, top),
                 soil,
                 subsoil,
                 top,
@@ -116,6 +117,7 @@ impl World {
                         ..0 if y <= WATER_LEVEL => Block::WATER,
                         ..0 => Block::AIR,
                         0 => site.top,
+                        1 => site.lower.unwrap_or(site.subsoil),
                         depth if depth <= site.soil => site.subsoil,
                         _ if y == 0 || y == -2 => Block::SAND,
                         _ => Block::STONE,
@@ -132,6 +134,7 @@ impl World {
                 let old = self.get(p);
                 if old.is_air()
                     || (old.shape() != Shape::Cube
+                        && !old.shape().is_steep()
                         && matches!(
                             block,
                             Block::WOOD | Block::STONE | Block::CACTUS | Block::SANDSTONE
@@ -150,8 +153,8 @@ impl World {
                 s.height,
                 origin.y + i as i64 / SIDE,
             );
-            let gentle = lattice[i / SIDE as usize][i % SIDE as usize].gentle;
-            terrain.understory(self, ground, s.biome, gentle);
+            let point = lattice[i / SIDE as usize][i % SIDE as usize];
+            terrain.understory(self, ground, s.biome, point.gentle || point.wide);
         }
         // Player edits take precedence over terrain and decorations, even if a
         // change targets a high, otherwise empty chunk or removes a tree.
@@ -166,6 +169,7 @@ impl World {
 
 struct Surface {
     height: i64,
+    lower: Option<Block>,
     soil: i64,
     subsoil: Block,
     top: Block,
@@ -297,15 +301,15 @@ mod tests {
     use glam::Vec3Swizzles;
 
     #[test]
-    fn seeded_landscape_v9_is_reproducible() {
+    fn seeded_landscape_v10_is_reproducible() {
         // Include vegetation so the client and server agree on every cell.
         for (seed, column, expected) in [
             (42, i64vec2(0, 0), 0x8054_4779_5307_e18d),
-            (42, i64vec2(11, 0), 0xf56c_1713_1ba7_84da),
-            (42, i64vec2(2, -8), 0xe3a4_c59c_4df8_f025),
-            (u32::MAX, i64vec2(-62_500, 62_499), 0xa581_f141_1086_3610),
-            (74_890, i64vec2(2718, -3141), 0x619b_fe85_a4a0_cfb8),
-            (42, i64vec2(1 << 52, -(1 << 55)), 0xb8c2_f87d_8a01_8845),
+            (42, i64vec2(11, 0), 0x0ac5_85dc_59a7_84da),
+            (42, i64vec2(2, -8), 0x0c81_0680_f911_764b),
+            (u32::MAX, i64vec2(-62_500, 62_499), 0x1223_d492_5d97_3822),
+            (74_890, i64vec2(2718, -3141), 0x9b62_aa85_f6ab_dfa3),
+            (42, i64vec2(1 << 52, -(1 << 55)), 0x75ea_6f43_5fab_fc53),
         ] {
             let mut world = World::seeded(seed);
             world.load_column(column);

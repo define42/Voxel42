@@ -26,9 +26,9 @@ const MAX_COLUMNS: usize = 64;
 const REACH: f32 = 7.;
 const CLOCK_INTERVAL: Duration = Duration::from_secs(15);
 const DAY_MS: u32 = voxel42_world::weather::DAY_SECONDS * 1000;
-// Edits are relative to the generated landscape. Version 9 reshapes the
-// ground in all biomes, so older edits can land above or below the surface.
-pub(super) const WORLD_VERSION: u32 = 9;
+// Edits are relative to the generated landscape. Version 10 changes the
+// ground profile in every biome, including which cells contain terrain.
+pub(super) const WORLD_VERSION: u32 = 10;
 const INCOMPATIBLE_WORLD: &str =
     "Incompatible Voxel42 world. Set VOXEL42_DB to a new file to start a fresh world.";
 

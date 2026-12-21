@@ -17,6 +17,6 @@ COPY --from=build /src/dist/container/voxel42-server /voxel42-server
 COPY --from=build /src/dist/container/web /web
 COPY --from=build --chown=10001:10001 /src/dist/container/data /data
 USER 10001:10001
-ENV VOXEL42_ADDR=0.0.0.0:8080 VOXEL42_WEB=/web VOXEL42_DB=/data/world-v9.sqlite3
+ENV VOXEL42_ADDR=0.0.0.0:8080 VOXEL42_WEB=/web VOXEL42_DB=/data/world-v10.sqlite3
 EXPOSE 8080
 ENTRYPOINT ["/voxel42-server"]

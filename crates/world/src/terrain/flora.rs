@@ -62,8 +62,9 @@ impl Terrain {
                 if !near(p) || meadow || clearing {
                     continue;
                 }
-                let site = self.climate(p);
-                if site.elevation < WATER_LEVEL
+                let (site, top) = self.surface_at(p);
+                if top.shape().is_steep()
+                    || site.elevation < WATER_LEVEL
                     || (site.elevation == WATER_LEVEL
                         && !matches!(site.biome, Biome::Coast | Biome::Wetlands))
                 {
@@ -111,11 +112,12 @@ impl Terrain {
             Mountains | Snowlands => (8, 3, 1, 1),
             Meadows => unreachable!(),
         };
-        // Extending slopes across two cells leaves fewer flat patches.
+        // Two- and four-cell slopes leave fewer flat patches.
         // On gentler terrain concentrate the understory on the remaining
-        // level ground, preserving the relative weights of each species.
+        // level ground. The density test checks the overall 20% target
+        // for grass and the other species separately.
         let rolls = if gentle {
-            WILD_PLANT_ROLLS * 3 / 4
+            WILD_PLANT_ROLLS * 5 / 11
         } else {
             WILD_PLANT_ROLLS
         };

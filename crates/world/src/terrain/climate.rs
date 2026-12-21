@@ -1,5 +1,5 @@
-//! Shared climate and terrain fields for version 9. The sampled fields drive
-//! relief continuously. Biome boundaries only choose vegetation and pigment.
+//! Shared climate and terrain fields for version 10. The sampled fields drive
+//! relief continuously. Local climate also biases the smaller landforms.
 use super::{Terrain, WATER_LEVEL, mix, ramp};
 use crate::{Block, HORIZONTAL_LIMIT};
 use glam::I64Vec2;
@@ -56,6 +56,7 @@ pub fn climate(seed: u32, p: I64Vec2) -> Climate {
 pub(super) struct Point {
     pub elevation: i64,
     pub gentle: bool,
+    pub wide: bool,
     temperature: i64,
     humidity: i64,
     continent: i64,
@@ -130,6 +131,7 @@ impl Terrain {
         let erosion = field(137, 53, 155);
         let mut elevation = if wild < 256 { self.height(p) } else { 0 };
         let mut gentle = false;
+        let mut wide = false;
         if wild != 0 {
             let broad = self.sample(p, 48);
             // Erosion softens broad hills and sheltered shores. Keep the
@@ -137,6 +139,9 @@ impl Terrain {
             gentle = wild >= 128 && (continent < 76 || erosion + broad / 2 >= 136);
             let detail = self.sample(p, 16);
             let rock = self.sample(p, 8);
+            // Long, weathered slopes are common on sheltered shores and
+            // open plains. Exposed ridges retain more of their roughness.
+            wide = wild >= 128 && erosion + rock / 2 + (92 - continent).max(0) >= 148;
             let hills = 8 + (broad * 5 + detail * 2 + rock) / 256;
             // Keep sheltered shorelines low. Rocky headlands rise faster
             // than open beaches as continentalness increases.
@@ -172,6 +177,7 @@ impl Terrain {
             erosion,
             elevation,
             gentle,
+            wide,
         }
     }
 

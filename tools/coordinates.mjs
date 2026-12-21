@@ -13,7 +13,7 @@ try {
   await page.goto(home);
   await page.waitForSelector("#hud");
   // The same coordinates can have different ground in each generator.
-  // Exercise the same keys in both databases in a disposable profile.
+  // Exercise the same keys in all three databases in a disposable profile.
   const pieces = Object.values(solids).flatMap(id => Object.values(shape).map(code =>
     packed(id, { shape: code, state: 31, orientation: code >= shape.lowRamp ? 14 : 12 })));
   await page.evaluate(async pieces => {
@@ -22,23 +22,29 @@ try {
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
-    const request = indexedDB.open("voxel42-blocks-v8", 1);
-    request.onupgradeneeded = () => request.result.createObjectStore("edits");
-    const old = await result(request);
     const key = [73, "100", "5", "10"];
-    const edits = old.transaction("edits", "readwrite").objectStore("edits");
-    edits.put([...key.slice(1), 11n], key);
-    await result(edits.put(["0", "5", "10", 2n], ["isles", "0", "5", "10"]));
+    const old = [];
+    for (const version of [8, 9]) {
+      const request = indexedDB.open("voxel42-blocks-v" + version, 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("edits");
+      const db = await result(request);
+      const edits = db.transaction("edits", "readwrite").objectStore("edits");
+      if (version === 8) edits.put(["0", "5", "10", 2n], ["isles", "0", "5", "10"]);
+      await result(edits.put([...key.slice(1), 11n], key));
+      old.push(db);
+    }
     const save = await openSave(73);
     if (save.edits.length) throw Error("Loaded an incompatible save");
     const records = pieces.flatMap((value, i) => [BigInt(100+i), 5n, 10n, BigInt(value)]);
     await save.putBatch(records);
     if ((await openSave(73)).edits.join() !== records.join()) throw Error("Shape round trip failed");
-    const previous = await result(old.transaction("edits").objectStore("edits").get(key));
-    old.close();
-    if (previous[3] !== 11n) throw Error("The old save was overwritten");
+    for (const db of old) {
+      const previous = await result(db.transaction("edits").objectStore("edits").get(key));
+      db.close();
+      if (previous[3] !== 11n) throw Error(db.name + " was overwritten");
+    }
   }, pieces);
-  console.log("Restored", pieces.length, "solid shapes and preserved a separate v8 save.");
+  console.log("Restored", pieces.length, "solid shapes and preserved separate v8 and v9 saves.");
   const x = 9007199254740993n, z = -9223372036854770700n;
   // Keep the entire packed block at coordinates that a JS Number would round.
   const cedar = packed(solids.cedar, { state: 31, orientation: 23 });

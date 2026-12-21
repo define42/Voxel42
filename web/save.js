@@ -3,7 +3,7 @@ export async function openSave(seed) {
   const world = seed ?? "isles";
   const store = "edits";
   // Only seeded worlds changed terrain. Ember Isles keeps its existing saves.
-  const database = world === "isles" ? "voxel42-blocks-v8" : "voxel42-blocks-v9";
+  const database = world === "isles" ? "voxel42-blocks-v8" : "voxel42-blocks-v10";
   const db = await new Promise((resolve, reject) => {
     const req = indexedDB.open(database, 1);
     req.onupgradeneeded = () => req.result.createObjectStore(store);

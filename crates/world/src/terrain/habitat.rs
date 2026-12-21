@@ -52,11 +52,11 @@ fn candidate(seed: u32, region: [i64; 2]) -> Option<(u8, Position)> {
             continue;
         }
         // Nine cells share four rows of corners. Grading needs at most
-        // one more point on either side. Sample each location only once
+        // three more points on either side. Sample each location only once
         // and skip the rest of the patch when the center is unsuitable.
-        let patch = [const { [const { OnceCell::new() }; 6] }; 6];
+        let patch = [const { [const { OnceCell::new() }; 10] }; 10];
         let at = |q: I64Vec2| {
-            let d = q - p + 2;
+            let d = q - p + 4;
             *patch[d.y as usize][d.x as usize].get_or_init(|| terrain.point(q))
         };
         let (site, ground) = terrain.surface_piece(p, at);
@@ -69,7 +69,7 @@ fn candidate(seed: u32, region: [i64; 2]) -> Option<(u8, Position)> {
             continue;
         }
         // A home needs a flat floor and a clear 3×3 footprint. Use the
-        // actual graded surface, including its half-height corners.
+        // actual graded surface, including its quarter-height corners.
         if (-1..=1).any(|dz| {
             (-1..=1).any(|dx| {
                 (dx != 0 || dz != 0)
@@ -154,16 +154,16 @@ mod tests {
     fn homes_match_generated_ground_and_clear_foliage_in_every_biome() {
         let mut seen = [false; Biome::ALL.len()];
         for region in [
-            [-32, -32],
-            [-32, -31],
-            [-32, -27],
-            [-32, -15],
-            [-32, -14],
-            [-32, -12],
-            [-32, -11],
-            [-32, 9],
-            [-27, 9],
-            [-25, 21],
+            [-15, -32], // Coast
+            [-2, -32],  // Snowlands
+            [2, -32],   // PineForest
+            [14, -32],  // Desert
+            [16, -32],  // Meadows
+            [-29, -31], // Savanna
+            [-31, -30], // AutumnForest
+            [-7, -25],  // Wetlands
+            [-22, -23], // Mountains
+            [-4, -19],  // TropicalForest
         ] {
             seen[check_site(42, region) as usize] = true;
         }

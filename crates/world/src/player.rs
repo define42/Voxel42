@@ -47,6 +47,7 @@ impl Position {
 const MAX: Vec3 = Vec3::new(0.3, 1.8, 0.3);
 
 const EPS: f32 = 1e-5;
+const STEP_HEIGHT: f32 = 0.25;
 
 // The free surface is level, but the bed may rise through it within a cell.
 // Use the same local column for the camera, feet and buoyancy.
@@ -311,9 +312,11 @@ impl Player {
         let start = self.feet.offset;
         let mut end = start;
         end[axis] += delta;
+        let step = if self.grounded { STEP_HEIGHT } else { 0. };
         // Curves can change height quickly. Include the whole next layer
         // when checking headroom, then test entry against the actual profile.
         let mut floor = f32::NEG_INFINITY;
+        let mut support = I64Vec3::ZERO;
         let mut ceiling = f32::INFINITY;
         let lo = if self.grounded || start.y < EPS {
             -1
@@ -344,25 +347,27 @@ impl Player {
                     continue;
                 }
                 let top = base.y + top;
-                // Reject a vertical step, including the high side of a ramp.
-                // Projecting the old footprint onto the candidate cell tests
-                // the height at the point where the body entered that cell.
+                // A grounded walker can step up one quarter block. Measure
+                // the lip at entry, before climbing any slope beyond it.
                 // Scale the horizontal grid tolerance by the steepest possible
                 // rise of one triangle, as when following a descent below.
-                if top > start.y + EPS
+                if top > start.y + step + EPS
                     && (self.vertical_speed > 0.
                         || base.y + self.bounds.interval(block, start - base)[1]
-                            > start.y + EPS * block.shape().subdivisions() as f32)
+                            > start.y + step + EPS * block.shape().subdivisions() as f32)
                 {
                     return false;
                 }
-                floor = floor.max(top);
+                if top > floor {
+                    floor = top;
+                    support = cell;
+                }
             }
         }
-        if floor >= start.y - EPS
+        if floor >= start.y - step - EPS
             || (self.grounded
-                && (floor >= start.y - delta.abs() - EPS
-                    || (floor.is_finite() && self.follows_descent(world, end, floor, delta))))
+                && floor.is_finite()
+                && self.follows_descent(world, end, axis, support))
         {
             end.y = floor;
         }
@@ -373,27 +378,34 @@ impl Player {
         true
     }
 
-    // A rapid descent is safe only when the old support actually slopes
-    // down to the new floor. Keep falling off cliffs and flat slab edges.
-    fn follows_descent(&self, world: &World, end: Vec3, floor: f32, delta: f32) -> bool {
+    // At a step between slopes the total drop includes travel along both
+    // slopes. Measure only the gap when the trailing foot leaves its support.
+    fn follows_descent(&self, world: &World, end: Vec3, axis: usize, support: I64Vec3) -> bool {
         let start = self.feet.offset;
         let y = if start.y < EPS { -1 } else { 0 };
+        let next = world.get(self.feet.block + support);
         self.bounds.footprint(start).any(|column| {
             let cell = column.with_y(y);
             let b = world.get(self.feet.block + cell);
-            if b.inverted() || !(b.shape().is_steep() || b.shape().is_curved()) {
+            if !b.is_solid() {
                 return false;
             }
-            let top = |p| y as f32 + self.bounds.interval(b, p - cell.as_vec3())[1];
-            if (top(start) - start.y).abs() > EPS {
+            let base = cell.as_vec3();
+            let [lo, hi] = self.bounds.interval(b, start - base);
+            if lo == hi || (base.y + hi - start.y).abs() > EPS {
                 return false;
             }
-            // The steep upper wedge may finish in this step. Its lower
-            // neighbor continues at the same two-to-one gradient.
-            // A footprint can leave the grid up to EPS early. A curved
-            // triangle can rise a full block across one subdivision.
-            floor >= top(end) - EPS * b.shape().subdivisions() as f32
-                || (b.shape().is_steep() && floor >= start.y - 2. * delta.abs() - EPS)
+            if cell == support {
+                return true; // Following the same continuous surface.
+            }
+            let mut edge = end;
+            edge[axis] = end[axis].clamp(
+                base[axis] - self.bounds.max[axis],
+                base[axis] + 1. - self.bounds.min[axis],
+            );
+            let old = base.y + self.bounds.interval(b, edge - base)[1];
+            let new = support.y as f32 + self.bounds.interval(next, edge - support.as_vec3())[1];
+            old - new <= STEP_HEIGHT + EPS * b.shape().subdivisions() as f32
         })
     }
 
@@ -851,6 +863,76 @@ mod tests {
             4,
             1,
         );
+    }
+
+    #[test]
+    fn quarter_steps_connect_flat_and_sloping_terraces_in_both_directions() {
+        use Shape::*;
+        let origin = I64Vec3::new(1 << 60, 15, -(1 << 60));
+        let mut world = World::default();
+        for x in -1..=3 {
+            world.set(origin + I64Vec3::X * x - I64Vec3::Y, Block::STONE);
+        }
+        for row in [
+            [QuarterSlab, HalfSlab, ThreeQuarterSlab, Cube],
+            // A quarter step at each end of a ramp. The horizontal
+            // movement along the incline adds to the drop on descent.
+            [QuarterRamp2, ThreeQuarterSlab, QuarterRamp4, Cube],
+        ] {
+            for (x, shape) in row.into_iter().enumerate() {
+                world.set(
+                    origin + I64Vec3::X * x as i64,
+                    Block::shaped(Block::SNOW.id(), 0, 4, shape).unwrap(),
+                );
+            }
+            let mut player = Player::standing_on(&world, origin - I64Vec3::X - I64Vec3::Y);
+            for (dir, expected) in [
+                (Vec3::X, vec3(3.5, 1., 0.5)),
+                (Vec3::NEG_X, vec3(-0.5, 0., 0.5)),
+            ] {
+                for _ in 0..32 {
+                    player.step(&world, dir, false, true, 1. / 60.);
+                    assert!(player.grounded, "{row:?} {:?}", player.feet);
+                }
+                assert!(player.feet.relative_to(origin).abs_diff_eq(expected, EPS));
+            }
+        }
+    }
+
+    #[test]
+    fn stepping_requires_headroom_and_ground_and_does_not_scale_taller_ledges() {
+        let mut world = World::default();
+        let floor = I64Vec3::NEG_X - I64Vec3::Y;
+        world.set(floor, Block::STONE);
+        world.set(
+            I64Vec3::ZERO,
+            Block::STONE.with_shape(Shape::QuarterSlab).unwrap(),
+        );
+        world.set(I64Vec3::Y * 2, Block::STONE);
+        let mut player = Player::standing_on(&world, floor);
+        player.step(&world, Vec3::X, false, false, 0.25);
+        let stopped = vec3(-MAX.x, 0., 0.5);
+        let feet = |p: &Player| p.feet.relative_to(I64Vec3::ZERO);
+        assert!(feet(&player).abs_diff_eq(stopped, EPS));
+        world.set(I64Vec3::Y * 2, Block::AIR);
+        player.step(&world, Vec3::X, true, false, 1. / 60.);
+        let jump = feet(&player);
+        assert!(!player.grounded && jump.y > 0. && jump.y < STEP_HEIGHT);
+        assert!((jump.x - stopped.x).abs() < EPS);
+        let mut falling = Player::new(stopped.with_y(0.35));
+        falling.step(&world, Vec3::X, false, false, 1. / 60.);
+        assert!(!falling.grounded && feet(&falling).y > STEP_HEIGHT);
+
+        world.set(
+            I64Vec3::ZERO,
+            Block::STONE.with_shape(Shape::HalfSlab).unwrap(),
+        );
+        let mut player = Player::standing_on(&world, floor);
+        player.step(&world, Vec3::X, false, false, 0.25);
+        assert!(feet(&player).abs_diff_eq(stopped, EPS));
+        let mut player = Player::standing_on(&world, I64Vec3::ZERO);
+        player.step(&world, Vec3::NEG_X, false, true, 7. / 60.);
+        assert!(!player.grounded && player.feet.offset.y > 0.45);
     }
 
     fn check_grade(parts: &[(Shape, i64, i64)], run: i64, rise: i64) {

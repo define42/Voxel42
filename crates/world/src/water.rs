@@ -30,7 +30,8 @@ impl Block {
     /// Upper extent of water in this cell, measured from its base. An
     /// upright slope can hold water over its low end without replacing
     /// the solid block. Both the mesh cache and physics use this rule.
-    pub fn water_fill(self, at_sea_level: bool, get: impl Fn(IVec3) -> Block) -> f32 {
+    /// `sea_y` is the sea level relative to this cell for seeded worlds.
+    pub fn water_fill(self, sea_y: Option<i64>, get: impl Fn(IVec3) -> Block) -> f32 {
         if self.is_water() {
             return if get(IVec3::Y).is_water() {
                 1.
@@ -41,9 +42,29 @@ impl Block {
         if self.shape() == Shape::Cube || self.inverted() {
             return 0.;
         }
-        if get(IVec3::Y).is_water() {
+        let above = get(IVec3::Y);
+        if above.is_water() {
             return 1.;
         }
+        // The upper wedge of a two-block bank is open over the entire
+        // low end. Water above it must continue down to the lower bed,
+        // even if neither layer touches a full water cell on its sides.
+        if self.orientation() == above.orientation()
+            && matches!(
+                (self.shape(), above.shape()),
+                (Shape::SteepLowRamp, Shape::SteepHighRamp)
+                    | (Shape::SteepLowInner, Shape::SteepHighInner)
+                    | (Shape::SteepLowOuter, Shape::SteepHighOuter)
+            )
+            && (get(2 * IVec3::Y).is_water()
+                || above.bed_fill(sea_y == Some(1), |d| get(d + IVec3::Y)) > 0.)
+        {
+            return 1.;
+        }
+        self.bed_fill(sea_y == Some(0), get)
+    }
+
+    fn bed_fill(self, at_sea_level: bool, get: impl Fn(IVec3) -> Block) -> f32 {
         // Terrain stores a slope in its highest corner's cell. At sea
         // level even a continuous row of these cells can cross the water
         // plane without touching a full water cell (e.g. a shallow bay).
@@ -92,7 +113,7 @@ impl World {
     /// Block::surface_height(x, z) and ends at this level.
     pub fn water_height(&self, p: I64Vec3) -> f32 {
         self.get(p)
-            .water_fill(self.seed.is_some() && p.y == WATER_LEVEL, |d| {
+            .water_fill(self.seed.map(|_| WATER_LEVEL.saturating_sub(p.y)), |d| {
                 self.get(p + d.as_i64vec3())
             })
     }
@@ -227,6 +248,39 @@ mod tests {
                 assert!(b.water_height() < height);
             }
             height = b.water_height();
+        }
+    }
+
+    #[test]
+    fn a_submerged_steep_bank_is_wet_all_the_way_to_the_lower_bed() {
+        let mut world = World::seeded(42);
+        let low = I64Vec3::Y * (WATER_LEVEL - 1);
+        let high = low + I64Vec3::Y;
+        for (lower, upper) in [
+            (Shape::SteepLowRamp, Shape::SteepHighRamp),
+            (Shape::SteepLowInner, Shape::SteepHighInner),
+            (Shape::SteepLowOuter, Shape::SteepHighOuter),
+        ] {
+            for turn in [0, 4, 8, 12] {
+                world.set(low, Block::shaped(Block::MUD.id(), 0, turn, lower).unwrap());
+                world.set(
+                    high,
+                    Block::shaped(Block::SAND.id(), 0, turn, upper).unwrap(),
+                );
+                assert_eq!(world.water_height(high), 0.875);
+                assert_eq!(world.water_height(low), 1.);
+                // A vertical line through the low end meets a half-height
+                // bed and stays wet through the join until sea level.
+                let [x, z] =
+                    [[0.25, 0.75], [0.25, 0.25], [0.75, 0.25], [0.75, 0.75]][usize::from(turn / 4)];
+                let wet = |y| crate::player::in_water(&world, glam::vec3(x, y, z).into());
+                assert!(!wet(low.y as f32 + 0.49));
+                assert!(wet(low.y as f32 + 0.51) && wet(high.y as f32));
+                assert!(wet(high.y as f32 + 0.87) && !wet(high.y as f32 + 0.88));
+                // A sealed cap prevents water from reaching the lower bed.
+                world.set(high, Block::SAND.with_shape(Shape::HalfSlab).unwrap());
+                assert_eq!(world.water_height(low), 0.);
+            }
         }
     }
 

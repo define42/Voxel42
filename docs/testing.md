@@ -87,7 +87,7 @@ The [Rust tests](../crates/world/src/combat/tests.rs) check the same home from o
 
 ## Coordinate and browser save tests
 
-The [packing tests](../crates/world/src/block.rs) cover all 18 solids and 48 shapes with all 32 states and four upright directions. The [server tests](../crates/server/src/room/tests.rs) compare all 864 combinations across live updates, SQLite restart and a reconnect. They also check that the server refuses a version 8 file before reinterpreting any of its edits.
+The [packing tests](../crates/world/src/block.rs) cover all 18 solids and 48 shapes with all 32 states and four upright directions. The [server tests](../crates/server/src/room/tests.rs) compare all 864 combinations across live updates, SQLite restart and a reconnect. They also check that the server refuses a version 9 file before reinterpreting any of its edits.
 
 With the same browser dependencies installed, start `make run` and run this command in a second terminal.
 
@@ -95,7 +95,7 @@ With the same browser dependencies installed, start `make run` and run this comm
 node tools/coordinates.mjs http://localhost:8080
 ```
 
-In a disposable Chromium profile the test saves and reads back all 864 combinations from IndexedDB. It verifies that an edit at the same coordinate in a version 8 save stays isolated. It also checks that Ember Isles retains its existing edit, that different seeds have separate saves and that editing the same cell replaces its value. It reads a cedar block with state 31 and orientation 23 from IndexedDB at Y = 32,767, verifies the values through F3, removes the block, reloads the world and checks its neighbor. It then generates a shaft in memory and targets the block at Y = −32,768. Finally it uses the toolbar to place an east-facing grass ramp, reloads the page, inspects the saved orientation and mines it. It then places a flipped upper amber leaf ramp and checks its ID, orientation and shape after another reload. It checks all 48 picker entries and reloads a slate dome chosen from the panel. The Rust suite also writes all 65,536 heights in a column and checks each cell after unloading and regenerating the column.
+In a disposable Chromium profile the test saves and reads back all 864 combinations from IndexedDB. It verifies that edits at the same coordinate in version 8 and 9 saves stay isolated. It also checks that Ember Isles retains its existing edit, that different seeds have separate saves and that editing the same cell replaces its value. It reads a cedar block with state 31 and orientation 23 from IndexedDB at Y = 32,767, verifies the values through F3, removes the block, reloads the world and checks its neighbor. It then generates a shaft in memory and targets the block at Y = −32,768. Finally it uses the toolbar to place an east-facing grass ramp, reloads the page, inspects the saved orientation and mines it. It then places a flipped upper amber leaf ramp and checks its ID, orientation and shape after another reload. It checks all 48 picker entries and reloads a slate dome chosen from the panel. The Rust suite also writes all 65,536 heights in a column and checks each cell after unloading and regenerating the column.
 
 ### Shape gallery
 
@@ -119,7 +119,7 @@ node tools/biomes.mjs http://localhost:8080 --webgpu
 
 The test visits all ten destinations in seed 42 without adding blocks, checks that the first physics tick leaves the player standing on the surface, waits for streaming to finish, checks the biome, climate indices, position and triangle count, and captures each view in `dist/biomes/`. It verifies the menu coordinates on a 320-pixel-wide screen, travels to the desert, returns to spawn and checks that Ember Isles hides the picker.
 
-The [landscape tests](../crates/world/src/terrain/relief.rs) check every non-flat two-level corner pattern at both grades, find all six shallow pieces in each biome, and verify shared edges across both chunk axes after mining and loading in reverse order. The [water mesh tests](../crates/client/src/mesh/water.rs) follow the waterline across the two sand ramps at X 2, Z −446 and −445 on seed 42, plus a sand and mud seam.
+The [landscape tests](../crates/world/src/terrain/relief.rs) check every non-flat two-level corner pattern over one, two and four cells. They load representative seed 42 columns in each biome, check all 48 shapes against the actual ground after decoration, and verify that both halves of a steep slope share a facing. Other tests mine and reload both sides of 14° and 26.6° ramps across both chunk axes. The [water mesh tests](../crates/client/src/mesh/water.rs) cover the sand ramps at X 2, Z −446 and −445, sand and mud seams and submerged two-layer banks.
 
 Other Rust tests check climate ranges, the surface at chunk boundaries beyond 2⁵³, representative terrain and vegetation, stable column signatures, and a cross-column pine branch after mining and eviction. They also cut wild reeds, golden grass and a thorn bush and verify that the ground stays intact after a reload. The server test mines natural snow, restarts with a different default seed and verifies that the saved seed and single removal take precedence.
 

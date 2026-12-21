@@ -7,7 +7,7 @@ use voxel42_world::{Block, Shape};
 
 impl Neighbors<'_> {
     fn level(&self, cell: IVec3, b: Block) -> f32 {
-        b.water_fill(self.sea_y == Some(i64::from(cell.y)), |d| {
+        b.water_fill(self.sea_y.map(|y| y - i64::from(cell.y)), |d| {
             self.get(cell + d)
         })
     }
@@ -423,6 +423,36 @@ mod tests {
                 assert_eq!(v.visibility()[0], 15);
                 assert_eq!(v.grain[0] & 4, 0);
             }
+        }
+    }
+
+    #[test]
+    fn water_follows_a_two_cell_bank_across_a_vertical_chunk_boundary() {
+        let mut world = World::default();
+        let lights = LightMap::uniform(Light::SKY);
+        world.set(
+            I64Vec3::NEG_Y,
+            Block::SAND.with_shape(Shape::SteepLowRamp).unwrap(),
+        );
+        world.set(
+            I64Vec3::ZERO,
+            Block::SAND.with_shape(Shape::SteepHighRamp).unwrap(),
+        );
+        for source in [I64Vec3::Y, I64Vec3::Z] {
+            world.set(source, Block::WATER);
+            assert_eq!(world.water_height(I64Vec3::NEG_Y), 1.);
+            let (_, _, water) = build_chunk(&world, I64Vec3::NEG_Y, &lights);
+            assert!(water.iter().all(|v| !matches!(v.material[2], 2 | 3)));
+            // The open south edge is wet from the low foot to the seam.
+            for y in [SIDE - 1, SIDE] {
+                assert!(
+                    water
+                        .iter()
+                        .any(|v| v.material[2] == 4 && v.position[1] == y as f32)
+                );
+            }
+            world.set(source, Block::AIR);
+            assert!(build_chunk(&world, I64Vec3::NEG_Y, &lights).2.is_empty());
         }
     }
 

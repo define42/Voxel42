@@ -605,7 +605,7 @@ impl Renderer {
     ) {
         // A subscription snapshot can change thousands of cells at once.
         // A source can wet an adjacent slope, changing the water face on
-        // the far side of the slope. Vertical stacking needs one cell.
+        // the far side of the slope. A steep bank can fill two cells below.
         // Changes to distant shadows only invalidate the depth atlas.
         self.terrain_changed();
         self.field.invalidate();
@@ -617,7 +617,7 @@ impl Renderer {
                 let key = chunk_of(p);
                 self.columns.entry(I64Vec2::new(key.x, key.z)).or_default();
             }
-            let margin = I64Vec3::new(2, 1, 2);
+            let margin = I64Vec3::splat(2);
             let lo = chunk_of(p - margin);
             let hi = chunk_of(p + margin);
             for z in lo.z..=hi.z {

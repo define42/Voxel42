@@ -32,7 +32,7 @@ make multiplayer   # Shared world, with a Rust server and SQLite
 
 Open [localhost:8080](http://localhost:8080/) and click the world to look around. Press **Ctrl+C** in the terminal to stop the server. If the port is busy, run `make run PORT=9000` and open [localhost:9000](http://localhost:9000/).
 
-For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42-v9.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
+For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42-v10.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
 
 The multiplayer server defaults to a **1,024-player limit**. To change it, start the server with `VOXEL42_MAX_PLAYERS=64 make multiplayer`. The online counter shows the whole world. Each browser receives updates for nearby players, monsters and terrain changes. Use the [load test](docs/testing.md#multiplayer-load-test) to check capacity on your hardware.
 
@@ -137,7 +137,9 @@ Your health and kills reset when you reload or reconnect. Your builds stay in th
 
 In a seeded single-player world, press **M → Worlds** and choose a biome under **Explore this seed**. You arrive on the highest solid block at that location, sometimes in the treetops. **R** takes you back to the river. The picker searches around spawn and lists the biomes it finds. In multiplayer, explore on foot or share the same starting coordinates in a server link.
 
-All ten biomes use the same [ramps and corners you can build with](#block-format). Gentle slopes rise one block over two cells (26.6°). Steeper ridges rise one block per cell (45°). Inner and outer corners turn the slope around a hollow or a ridge. Terrain too steep for a single piece can still form a vertical cliff.
+All ten biomes generate **all [48 block shapes](#block-format)**. The mix depends on the local landscape. Broad slopes rise one block over four cells (14°), riverbanks can rise one over two (26.6°) and sharp ridges rise one per cell (45°). A steep face can rise two blocks in one cell (63.4°) using a pair of stacked wedges. Players and walking monsters can step up or down a quarter-block ledge without jumping.
+
+Look for rounded snowdrifts, rippled desert sand, stone outcrops and channels cut into wetland mud. You may need to explore several areas of a biome to find every piece. Try the [snow slope across a chunk boundary](http://localhost:8080/?seed=42&x=-476&z=-97&weather=clear&stats) and walk east along the four sections of its 14° ramp.
 
 Try the [seed 42 shoreline](http://localhost:8080/?seed=42&x=2&z=-443&weather=clear). Face north toward the water and follow the sand down. The two ramps at X 2, Z −445 and −446 meet halfway up a block. Press **F3** and aim at either piece to inspect its shape. You can mine them individually.
 
@@ -147,20 +149,20 @@ With `make run` active, open any of these locations in seed 42.
 
 | Biome | X, Z | What to look for |
 | --- | --- | --- |
-| Meadows | [−123, 40](http://localhost:8080/?seed=42&x=-123&z=40) | Open grassland, wildflowers and scattered amber trees |
+| Meadows | [−125, 44](http://localhost:8080/?seed=42&x=-125&z=44) | Rolling turf, S-curves, wildflowers and amber trees |
 | Autumn forest | [0, −96](http://localhost:8080/?seed=42&x=0&z=-96) | Overlapping red and amber crowns with mushrooms beneath |
 | Pine forest | [−143, 139](http://localhost:8080/?seed=42&x=-143&z=139) | Dark, tiered evergreen branches |
-| Desert | [95, 96](http://localhost:8080/?seed=42&x=95&z=96) | Dunes, layered sandstone and branching cacti |
-| Savanna | [−47, −103](http://localhost:8080/?seed=42&x=-47&z=-103) | Broad acacia canopies, golden grass and thorn bushes |
-| Mountains | [216, −71](http://localhost:8080/?seed=42&x=216&z=-71) | Steep stone ridges and snowy peaks |
-| Snowlands | [−168, 176](http://localhost:8080/?seed=42&x=-168&z=176) | Snowfields and white-capped pines |
-| Wetlands | [−48, 144](http://localhost:8080/?seed=42&x=-48&z=144) | Shallow channels, willow trees, mud and reeds |
+| Desert | [96, 92](http://localhost:8080/?seed=42&x=96&z=92) | Wind ripples, dunes, sandstone and branching cacti |
+| Savanna | [−47, −103](http://localhost:8080/?seed=42&x=-47&z=-103) | Terraces, acacia canopies, golden grass and thorn bushes |
+| Mountains | [216, −71](http://localhost:8080/?seed=42&x=216&z=-71) | Stacked steep slopes, stone shelves and snowy peaks |
+| Snowlands | [−168, 176](http://localhost:8080/?seed=42&x=-168&z=176) | Rounded drifts and white-capped pines |
+| Wetlands | [−44, 136](http://localhost:8080/?seed=42&x=-44&z=136) | Hollows, intersecting channels, willows and reeds |
 | Tropical forest | [192, −162](http://localhost:8080/?seed=42&x=192&z=-162) | Tall green crowns, hanging vines and thick undergrowth |
-| Coast | [72, −408](http://localhost:8080/?seed=42&x=72&z=-408) | Sandy beaches, palms and rocky headlands |
+| Coast | [71, −415](http://localhost:8080/?seed=42&x=71&z=-415) | Sandy beaches, palms and rocky headlands |
 
 Press **F3** to inspect the original terrain under your feet. Elevation is the top terrain cell's Y before trees, water and player edits. Temperature, humidity, continentalness and erosion are indices from 0 to 100. Higher continentalness favors inland terrain. Low erosion allows sharper ridges, and higher elevations cool the local climate.
 
-The [climate fields](crates/world/src/terrain/climate.rs) guide [slope selection](crates/world/src/terrain/relief.rs). Adjacent chunks share corner heights, including at the boundary between two materials. The spawn valley keeps its original river crossing. The browser and server use the same Rust code and integer coordinates. The database only needs the seed, version and player changes to reconstruct the landscape.
+The [climate fields](crates/world/src/terrain/climate.rs) guide [slope selection](crates/world/src/terrain/relief.rs) and [small landforms](crates/world/src/terrain/relief/landform.rs). Adjacent chunks sample the same quarter-block heights along a shared edge. The spawn valley keeps its original river crossing. The browser and server use the same Rust code and integer coordinates. The database only needs the seed, version and player changes to reconstruct the landscape.
 
 ### Regional weather
 
@@ -178,7 +180,7 @@ Rain at the crossing can turn to snow as you travel into colder country. Clouds 
 
 Voxel42 supports only the current save format, terrain generator and multiplayer protocol during development. Breaking changes can require a fresh world. We keep version checks and skip automatic migrations.
 
-**World generator 9 and multiplayer protocol 19.** Adding shapes preserves existing generator 9 saves and Ember Isles. [Deploy the server and browser together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. Earlier seeded worlds stay separate.
+**Generator 10 and multiplayer protocol 20 start fresh seeded worlds.** The new slopes change ground heights, so older seeded edits stay in their previous databases. The default paths change automatically. If you set `VOXEL42_DB`, choose a new file. [Deploy the browser and server together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. Ember Isles keeps its existing map and local save.
 
 ### Lighting a shelter
 
@@ -330,7 +332,7 @@ The [gallery scene](tools/shapes.mjs) shows several ways to join pieces.
 
 For a **26.6°** hillside, place a lower and an upper ramp in consecutive cells on the same level. Inner corners turn around a hollow and outer corners wrap a ridge. Aim at a slope to build above it, at an underside to build below it, or at an exposed vertical face to build beside it. You can aim through the empty part of a piece.
 
-Try the [hill near the crossing](http://localhost:8080/?seed=42&x=5&z=-1&stats) and hold **W** to walk up three levels without jumping. Seeded hills still use 26.6° and 45° pieces. Tree crowns use shallow pieces on top and flipped pieces underneath. The additional shapes are available for player builds in both seeded worlds and Ember Isles.
+Try the [hill near the crossing](http://localhost:8080/?seed=42&x=5&z=-1&stats) and hold **W** to walk up three levels without jumping. Beyond the valley, explore [naturally shaped hills and shores](#exploring-biomes). Tree crowns use shallow pieces on top and flipped pieces underneath. All 48 shapes are available for building in both seeded worlds and Ember Isles.
 
 ### Block format
 
