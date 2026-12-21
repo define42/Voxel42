@@ -4,6 +4,7 @@ use voxel42_world::{Biome, HORIZONTAL_LIMIT, MAX_Y, MIN_Y, Shape, climate};
 
 fn travel(block: I64Vec3, radius: u8) -> Action {
     Action {
+        deaths: 0,
         block,
         radius,
         feet: [0.5, 0., 0.5],
@@ -38,6 +39,7 @@ fn welcome_cells(session: &Session) -> Vec<Edit> {
 fn place(cell: [i64; 3], block: Block) -> Action {
     let feet = Position::from(spawn(false));
     Action {
+        deaths: 0,
         radius: 4,
         block: feet.block,
         feet: feet.offset.to_array(),
@@ -92,7 +94,7 @@ fn joins_edits_and_departures_are_ordered() {
     for (client, other) in [(&mut a, 2), (&mut b, 1)] {
         let peer = &room.peers[&other];
         let mut expected = wire::batch(2);
-        wire::player(&mut expected, other, peer.feet, peer.yaw, None);
+        wire::player(&mut expected, other, peer.fighter.feet, peer.yaw, None);
         assert_eq!(batch(client), expected);
     }
     let mut expected = wire::batch(2);
@@ -115,9 +117,9 @@ fn joins_edits_and_departures_are_ordered() {
     wire::player(
         &mut expected,
         a.id,
-        peer.feet,
+        peer.fighter.feet,
         peer.yaw,
-        Some(peer.feet.block),
+        Some(peer.fighter.feet.block),
     );
     assert_eq!(batch(&mut b), expected);
     room.leave(a.id);
@@ -152,6 +154,7 @@ fn rejects_stale_out_of_range_occupied_and_invalid_edits() {
         room.apply(
             a.id,
             Action {
+                deaths: 0,
                 radius: 4,
                 block: I64Vec3::ZERO,
                 feet: [f32::NAN; 3],
@@ -164,6 +167,7 @@ fn rejects_stale_out_of_range_occupied_and_invalid_edits() {
     room.apply(
         b.id,
         Action {
+            deaths: 0,
             radius: 4,
             block: i64vec3(0, 6, 8),
             feet: [0.5, 0., 0.5],
@@ -202,6 +206,7 @@ fn slope_edits_check_the_actual_surface_and_player_footprint() {
     room.apply(
         b.id,
         Action {
+            deaths: 0,
             radius: 4,
             block: cell.into(),
             feet: [0.5, 0.5, 0.95],
@@ -352,6 +357,7 @@ const BED: I64Vec3 = i64vec3(0, 24, 8);
 
 fn garden(block: Block) -> Action {
     Action {
+        deaths: 0,
         block: BED + I64Vec3::Y,
         feet: [0.5, 0., 0.5],
         yaw: 0.,
@@ -492,7 +498,7 @@ fn growth_survives_restart_and_only_the_harvester_gets_credit() {
     batch(&mut farmer);
     batch(&mut neighbor);
 
-    let old = room.peers[&farmer.id].feet.block;
+    let old = room.peers[&farmer.id].fighter.feet.block;
     room.apply(farmer.id, garden(Block::AIR)).unwrap();
     room.flush();
     let mut change = wire::batch(2);
@@ -509,7 +515,13 @@ fn growth_survives_restart_and_only_the_harvester_gets_credit() {
     wire::harvest(&mut reward, Block::CROP.id());
     assert_eq!(batch(&mut farmer), reward);
     let peer = &room.peers[&farmer.id];
-    wire::player(&mut change, farmer.id, peer.feet, peer.yaw, Some(old));
+    wire::player(
+        &mut change,
+        farmer.id,
+        peer.fighter.feet,
+        peer.yaw,
+        Some(old),
+    );
     assert_eq!(batch(&mut neighbor), change);
     assert!(room.apply(neighbor.id, garden(Block::AIR)).is_err());
     assert_eq!(room.world.get(BED - I64Vec3::Y), Block::GRASS);
@@ -583,7 +595,7 @@ fn mowing_wild_grass_syncs_one_air_edit_and_survives_restart() {
         let mut neighbor = room.join(wire::Hello::default());
         assert_eq!(room.world.get(cell), clump);
         assert!(welcome_cells(&farmer).is_empty());
-        let old = room.peers[&farmer.id].feet.block;
+        let old = room.peers[&farmer.id].fighter.feet.block;
         room.flush();
         batch(&mut farmer);
         batch(&mut neighbor);
@@ -604,7 +616,13 @@ fn mowing_wild_grass_syncs_one_air_edit_and_survives_restart() {
         wire::harvest(&mut reward, Block::LONG_GRASS.id());
         assert_eq!(batch(&mut farmer), reward);
         let peer = &room.peers[&farmer.id];
-        wire::player(&mut change, farmer.id, peer.feet, peer.yaw, Some(old));
+        wire::player(
+            &mut change,
+            farmer.id,
+            peer.fighter.feet,
+            peer.yaw,
+            Some(old),
+        );
         assert_eq!(batch(&mut neighbor), change);
         // A simultaneous second cut must never remove the underlying turf.
         assert!(room.apply(neighbor.id, mow()).is_err());
@@ -849,6 +867,7 @@ fn both_players_build_a_bridge_and_walk_across_after_restart() {
             room.apply(
                 id,
                 Action {
+                    deaths: 0,
                     radius: 4,
                     block: i64vec3(0, 6, z),
                     feet: [0.5, 0., offset],
@@ -1011,6 +1030,7 @@ fn digging_the_bottom_block_respects_both_height_limits() {
         room.world.set_edit(floor + y * I64Vec3::Y, Block::AIR);
     }
     let dig = |level: i64| Action {
+        deaths: 0,
         radius: 4,
         block: floor.with_y(level.clamp(MIN_Y, MAX_Y) + 1),
         feet: [0.5, 0., 0.5],
@@ -1118,7 +1138,7 @@ fn coalesces_movement_and_resets_the_baseline_after_leaving_view() {
     let mover = room.join(wire::Hello::default());
     room.flush();
     assert_eq!(batch(&mut viewer)[3], 1);
-    let initial = room.peers[&mover.id].feet.block;
+    let initial = room.peers[&mover.id].fighter.feet.block;
     for x in 1..=4 {
         room.apply(mover.id, travel(initial.with_x(x), 4)).unwrap();
     }
@@ -1127,7 +1147,7 @@ fn coalesces_movement_and_resets_the_baseline_after_leaving_view() {
     wire::player(
         &mut expected,
         mover.id,
-        room.peers[&mover.id].feet,
+        room.peers[&mover.id].fighter.feet,
         0.,
         Some(initial),
     );
@@ -1164,7 +1184,7 @@ fn distant_final_pose_arrives_even_if_movement_stops_between_ticks() {
     wire::player(
         &mut expected,
         mover.id,
-        room.peers[&mover.id].feet,
+        room.peers[&mover.id].fighter.feet,
         0.,
         Some(p),
     );
@@ -1193,4 +1213,177 @@ fn a_stalled_subscriber_cannot_block_other_players_or_silently_skip_edits() {
             grain: 0,
         }]
     );
+}
+
+#[test]
+fn shared_strikes_are_aimed_rate_limited_and_credited_once() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    let mut a = room.join(wire::Hello::default());
+    let mut b = room.join(wire::Hello::default());
+    let spawn = Position::from(spawn(false));
+    room.advance_combat(0.05);
+    assert!(room.battle.sim.monsters.is_empty()); // Both still loading.
+    for session in [&a, &b] {
+        room.apply(session.id, travel(spawn.block, 4)).unwrap();
+    }
+    for _ in 0..2 {
+        room.advance_combat(0.05);
+    }
+    room.flush();
+    assert_eq!(room.battle.terrain.len(), 9);
+    for session in [&mut a, &mut b] {
+        let first = batch(session);
+        assert_eq!(&first[3..15], &[11, 10, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0]);
+    }
+    let strike = |pitch| Action {
+        kind: Kind::Strike { pitch },
+        ..travel(spawn.block, 4)
+    };
+    assert!(room.apply(a.id, strike(f32::NAN)).is_err());
+    room.apply(a.id, strike(1.)).unwrap(); // Miss.
+    for expected in [2, 1, 0] {
+        // Both players see the same monster. A second instantaneous input
+        // should neither deal an extra point nor give the attacker a hit.
+        let m = room
+            .battle
+            .sim
+            .monsters
+            .iter()
+            .find(|m| m.kind == 0)
+            .unwrap();
+        let eye = Player::new(spawn).eye();
+        let dir = m.feet.relative_to(eye.block) - eye.offset + Vec3::Y * 0.5;
+        let attack = || Action {
+            yaw: dir.x.atan2(-dir.z),
+            ..strike(dir.y.atan2(dir.with_y(0.).length()))
+        };
+        room.apply(a.id, attack()).unwrap();
+        room.apply(a.id, attack()).unwrap();
+        room.advance_combat(0.05);
+        room.flush();
+        let local = batch(&mut a);
+        let remote = batch(&mut b);
+        assert_eq!(&local[3..6], &[12, 0, 11]);
+        assert_eq!(remote[3], 11);
+        let count = if expected == 0 { 2 } else { 3 };
+        // Skip the private hearts and score. Compare the roster bytes
+        // before any player updates that may follow in the same frame.
+        let roster = |msg: &[u8]| msg[10..12 + count * 48].to_vec();
+        assert_eq!(roster(&local[5..]), roster(&remote[3..]));
+        let remaining = room.battle.sim.monsters.iter().find(|m| m.kind == 0);
+        assert_eq!(remaining.map_or(0, |m| m.health), expected);
+        for _ in 0..9 {
+            room.advance_combat(0.05);
+            room.flush();
+            while a.events.try_recv().is_ok() {}
+            while b.events.try_recv().is_ok() {}
+        }
+    }
+    assert_eq!(room.peers[&a.id].fighter.kills, 1);
+    assert_eq!(room.peers[&b.id].fighter.kills, 0);
+}
+
+#[test]
+fn distant_monsters_and_unchanged_rosters_do_not_generate_traffic() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    let mut p = room.join(wire::Hello::default());
+    // Same horizontal sector as the starting trio, well above the surface.
+    room.apply(p.id, travel(i64vec3(0, MAX_Y - 2, 10), 4))
+        .unwrap();
+    room.advance_combat(0.05);
+    room.flush();
+    assert_eq!(room.battle.sim.monsters.len(), 3);
+    let mut expected = wire::batch(1);
+    wire::combat(
+        &mut expected,
+        &room.peers[&p.id].fighter,
+        std::iter::empty(),
+    );
+    assert_eq!(batch(&mut p), expected);
+    for _ in 0..4 {
+        room.advance_combat(0.05);
+        room.flush();
+        assert!(p.events.is_empty());
+    }
+}
+
+#[test]
+fn death_restores_hearts_at_safe_spawn_and_ignores_stale_inputs() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    let mut player = room.join(wire::Hello::default());
+    let id = player.id;
+    let home = Position::from(spawn(false));
+    let remote = i64vec3(3079, 9, 1032);
+    room.apply(id, travel(remote, 4)).unwrap();
+    room.advance_combat(0.05);
+    room.flush();
+    let first = batch(&mut player);
+    assert_eq!(first[4], 10);
+    // Block the normal spawn after the player left its subscription.
+    room.world.set_edit(home.block, Block::STONE);
+    room.peers.get_mut(&id).unwrap().fighter.hearts = 1;
+    let monster = room.battle.sim.monsters[0].feet;
+    room.apply(
+        id,
+        Action {
+            feet: monster.offset.to_array(),
+            ..travel(monster.block, 4)
+        },
+    )
+    .unwrap();
+    for _ in 0..120 {
+        room.advance_combat(0.05);
+        room.flush();
+        if room.peers[&id].fighter.deaths == 1 {
+            break;
+        }
+        while player.events.try_recv().is_ok() {}
+    }
+    let revived = room.peers[&id].fighter;
+    assert_eq!((revived.deaths, revived.hearts), (1, 10));
+    assert_ne!(revived.feet.block, home.block);
+    assert_eq!(revived.feet, Position::from(room.world.safe_spawn(false)));
+    let mut expected = wire::batch(1);
+    wire::snapshot(
+        &mut expected,
+        &Edit {
+            cell: home.block,
+            value: Block::STONE.raw(),
+            grain: 0,
+        },
+    );
+    wire::combat(&mut expected, &revived, std::iter::empty());
+    assert_eq!(batch(&mut player), expected);
+    for kind in [
+        Kind::Move,
+        Kind::Strike { pitch: 0. },
+        Kind::Edit {
+            pitch: 0.,
+            value: 0,
+            cell: remote,
+        },
+    ] {
+        room.apply(
+            id,
+            Action {
+                kind,
+                ..travel(remote, 4)
+            },
+        )
+        .unwrap();
+        assert_eq!(room.peers[&id].fighter.feet, revived.feet);
+    }
+    room.apply(
+        id,
+        Action {
+            deaths: 1,
+            ..travel(remote, 4)
+        },
+    )
+    .unwrap();
+    assert_eq!(room.peers[&id].fighter.feet.block, remote);
+    room.leave(id);
+    room.advance_combat(0.05);
+    assert!(room.battle.terrain.is_empty());
+    assert!(!room.world.is_loaded(column(remote)));
 }

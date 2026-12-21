@@ -8,6 +8,7 @@ use voxel42_world::{Block, Mapping, SIDE, Shape, World, noise};
 
 pub mod explorer;
 pub mod foliage;
+pub mod monster;
 mod occlusion;
 mod plant;
 mod slope;
@@ -27,7 +28,8 @@ pub struct Vertex {
     position: [f32; 3],
     // UV in twelfths in the low nibbles, sky and direct sun visibility
     // in the high nibbles. Then face + 4 * mapping and atlas row.
-    // Negative rows are sky (-1) and explorer fabric (-3), and water (-4).
+    // Negative rows are sky (-1) and explorer fabric (-3), water (-4),
+    // and creatures (-5).
     material: [i8; 4],
     // RGB lighting. Last byte holds XYZ high corner bits (0..2), downward
     // face (bit 3), and clipped side edges (bits 4..7).

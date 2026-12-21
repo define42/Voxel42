@@ -1,0 +1,147 @@
+//! Solo runs the same 20 Hz simulation as a room. Remote clients only
+//! present snapshots, so an interpolated pose never awards damage or kills.
+use super::{Game, I64Vec3, Position, vec3, wasm_bindgen};
+use voxel42_world::combat::{self, Combat, Fighter, MAX_HEALTH, Monster};
+
+pub(super) struct Battle {
+    simulation: Combat,
+    fighter: Fighter,
+    online: bool,
+    elapsed: f32,
+}
+
+impl Game {
+    pub(super) fn update_combat(&mut self, seconds: f32) {
+        let Some(battle) = &mut self.battle else {
+            return;
+        };
+        let mut died = false;
+        if !battle.online {
+            let fighter = &mut battle.fighter;
+            fighter.feet = self.player.feet;
+            let deaths = fighter.deaths;
+            // Do not simulate time spent in a background tab.
+            battle.elapsed += seconds.clamp(0., 0.25);
+            while battle.elapsed >= 0.05 {
+                battle.elapsed -= 0.05;
+                battle
+                    .simulation
+                    .step(&self.world, std::slice::from_mut(fighter), 0.05);
+                if fighter.deaths != deaths {
+                    battle.elapsed = 0.;
+                    died = true;
+                    break;
+                }
+            }
+        }
+        self.renderer.set_monsters(&battle.simulation.monsters);
+        if died {
+            self.respawn();
+        }
+    }
+
+    pub(super) fn aimed_monster(&self) -> Option<(&Monster, f32)> {
+        combat::aim(
+            &self.world,
+            self.player.eye(),
+            self.direction(),
+            &self.battle.as_ref()?.simulation.monsters,
+            10.,
+        )
+    }
+}
+
+#[wasm_bindgen]
+impl Game {
+    /// Start after selecting the visit location and before accepting any
+    /// snapshots. Standalone rendering tools can still inspect an empty scene.
+    pub fn enable_combat(&mut self, online: bool) {
+        self.battle = Some(Battle {
+            simulation: Combat::default(),
+            fighter: Fighter::new(1, self.player.feet),
+            online,
+            elapsed: 0.,
+        });
+    }
+
+    /// The room supplies the full nearby set. Keep block addresses out of
+    /// the float pose array, just as for other explorers.
+    pub fn set_combat(
+        &mut self,
+        hearts: u8,
+        kills: u32,
+        deaths: u32,
+        ids: &[u32],
+        blocks: &[i64],
+        poses: &[f32],
+    ) {
+        let Some(battle) = &mut self.battle else {
+            return;
+        };
+        if !battle.online || deaths < battle.fighter.deaths {
+            return;
+        }
+        let died = deaths != battle.fighter.deaths;
+        battle.fighter.hearts = hearts;
+        battle.fighter.kills = kills;
+        battle.fighter.deaths = deaths;
+        let monsters = &mut battle.simulation.monsters;
+        monsters.clear();
+        for ((&id, &block), &[x, y, z, yaw, kind, health, hurt, attack]) in ids
+            .iter()
+            .zip(blocks.as_chunks::<3>().0)
+            .zip(poses.as_chunks::<8>().0)
+        {
+            let kind = kind as u8;
+            let feet = Position::new(I64Vec3::from_array(block), vec3(x, y, z));
+            if feet.is_valid() && (kind as usize) < MAX_HEALTH.len() && health > 0. {
+                monsters.push(Monster {
+                    id,
+                    kind,
+                    feet,
+                    yaw,
+                    health: health as u8,
+                    hurt,
+                    attack,
+                });
+            }
+        }
+        if died {
+            self.respawn();
+        }
+    }
+
+    pub fn swing_ms(&self) -> f32 {
+        combat::SWING * 1000.
+    }
+
+    /// A solo strike returns the species hit, or undefined on a miss.
+    pub fn strike(&mut self) -> Option<u8> {
+        let dir = self.direction();
+        let battle = self.battle.as_mut()?;
+        if battle.online {
+            return None;
+        }
+        battle.fighter.feet = self.player.feet;
+        battle
+            .simulation
+            .strike(&self.world, &mut battle.fighter, dir)
+    }
+
+    /// Personal stats followed by the target's species, health, maximum
+    /// health and reach flag. Species zero in this array means no target.
+    pub fn combat_info(&self) -> Vec<u32> {
+        let Some(battle) = &self.battle else {
+            return Vec::new();
+        };
+        let f = &battle.fighter;
+        let mut values = vec![u32::from(f.hearts), f.kills, f.deaths, 0, 0, 0, 0];
+        if let Some((m, distance)) = self.aimed_monster() {
+            values[3] = 1 + u32::from(m.kind);
+            values[4] = u32::from(m.health);
+            values[5] = u32::from(MAX_HEALTH[m.kind as usize]);
+            values[6] = u32::from(distance <= combat::REACH);
+        }
+        values
+    }
+}

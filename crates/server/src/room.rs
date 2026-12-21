@@ -1,7 +1,9 @@
 //! One serialized room per SQLite file. The database is the source of truth
 //! for the world seed and the latest edit to each changed cell.
+mod battle;
 mod interest;
 pub mod wire;
+use battle::Battle;
 use glam::{I64Vec2, I64Vec3, Vec3};
 use interest::{Interest, View, column};
 use rusqlite::{Connection, TransactionBehavior};
@@ -13,7 +15,9 @@ use std::{
 };
 use tokio::sync::mpsc;
 use voxel42_world::{
-    Block, SIDE, World, in_bounds,
+    Block, SIDE, World,
+    combat::Fighter,
+    in_bounds,
     player::{Player, Position, raycast, raycast_water},
     spawn,
 };
@@ -33,11 +37,15 @@ pub struct Action {
     yaw: f32,
     radius: u8,
     kind: Kind,
+    deaths: u32,
 }
 
 #[derive(Debug)]
 enum Kind {
     Move,
+    Strike {
+        pitch: f32,
+    },
     Edit {
         pitch: f32,
         value: u32,
@@ -47,7 +55,7 @@ enum Kind {
 
 struct Peer {
     id: u32,
-    feet: Position,
+    fighter: Fighter,
     yaw: f32,
     side: bool,
     view: View,
@@ -77,6 +85,7 @@ pub struct Room {
     next_id: u32,
     interest: Interest,
     last_sync: Instant,
+    battle: Battle,
 }
 
 // Use server wall time so the sky keeps moving across restarts without
@@ -176,16 +185,20 @@ impl Room {
             next_id: 1,
             interest: Interest::default(),
             last_sync: Instant::now(),
+            battle: Battle::default(),
         })
     }
 
-    /// Retain the columns needed by recent raycasts, never the entire terrain.
+    /// Raycasts keep a short LRU outside active combat areas.
     fn load_near(&mut self, p: I64Vec3) {
         let chunk = |x: i64| x.div_euclid(SIDE);
         let radius = 12; // Covers spawn search, edit rays and the flow solver's halo.
         for x in chunk(p.x - radius)..=chunk(p.x + radius) {
             for z in chunk(p.z - radius)..=chunk(p.z + radius) {
                 let key = I64Vec2::new(x, z);
+                if self.battle.terrain.contains(&key) {
+                    continue;
+                }
                 if self.world.is_loaded(key) {
                     self.recent.retain(|&old| old != key);
                 } else {
@@ -216,7 +229,7 @@ impl Room {
         let view = View::new(center, hello.radius);
         let peer = Peer {
             id,
-            feet,
+            fighter: Fighter::new(id, feet),
             yaw: if side { PI } else { 0. },
             side,
             view,
@@ -239,6 +252,7 @@ impl Room {
     pub fn leave(&mut self, id: u32) {
         if let Some(peer) = self.peers.remove(&id) {
             self.interest.leave(&peer);
+            self.battle.moved = true;
         }
     }
 
@@ -303,7 +317,24 @@ impl Room {
             return Err("Invalid player position");
         }
         let peer = self.peers.get_mut(&id).ok_or("Unknown player")?;
-        peer.feet = feet;
+        // Ignore movement, edits and attacks already in flight at death.
+        // The next input after the respawn notice carries the new life.
+        if action.deaths != peer.fighter.deaths {
+            return Ok(());
+        }
+        let aim = |pitch: f32| {
+            let (sy, cy) = yaw.sin_cos();
+            let (sp, cp) = pitch.sin_cos();
+            Vec3::new(sy * cp, sp, -cy * cp)
+        };
+        if let Kind::Strike { pitch } = action.kind
+            && !(-FRAC_PI_2..=FRAC_PI_2).contains(&pitch)
+        {
+            return Err("Invalid attack direction");
+        }
+        self.battle.moved |=
+            peer.revision == 0 || column(peer.fighter.feet.block) != column(feet.block);
+        peer.fighter.feet = feet;
         peer.yaw = yaw;
         let old = peer.view;
         peer.view = View::new(column(feet.block), action.radius);
@@ -311,6 +342,17 @@ impl Room {
         peer.revision += 1;
         self.interest.moved(&self.world, peer, old);
 
+        if let Kind::Strike { pitch } = action.kind {
+            // Damage, range, line of sight and cooldown all belong to
+            // the room. No target ID or damage amount comes from the wire.
+            self.load_near(feet.block);
+            let fighter = &mut self.peers.get_mut(&id).unwrap().fighter;
+            if let Some(kind) = self.battle.sim.strike(&self.world, fighter, aim(pitch)) {
+                self.interest.hit(id, kind);
+                self.battle.immediate = true;
+            }
+            return Ok(());
+        }
         let Kind::Edit {
             pitch,
             value,
@@ -333,9 +375,7 @@ impl Room {
         // seam even when the target is at the far end of the player's reach.
         self.load_near(target);
         let previous = self.world.get(target);
-        let (sy, cy) = yaw.sin_cos();
-        let (sp, cp) = pitch.sin_cos();
-        let dir = Vec3::new(sy * cp, sp, -cy * cp);
+        let dir = aim(pitch);
         // A scoop can only remove the first visible source or still cell.
         // Normal edits reach the riverbed through the water above it.
         let hit = if block.is_air() && previous.is_water() {
@@ -348,10 +388,9 @@ impl Room {
             return Err("Block changed. Try again.");
         }
         if block.is_solid()
-            && self
-                .peers
-                .values()
-                .any(|peer| peer.positioned && Player::new(peer.feet).overlaps_block(target, block))
+            && self.peers.values().any(|peer| {
+                peer.positioned && Player::new(peer.fighter.feet).overlaps_block(target, block)
+            })
         {
             return Err("A player is in the way");
         }

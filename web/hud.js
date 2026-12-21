@@ -189,11 +189,12 @@ export function inventory(atlas, sound, game) {
     get water() { return water(); },
     get orientation() { return special() ? 0 : orientation(); },
     get shape() { return special() ? 0 : shapeId(); },
-    target(id, stage) {
+    target(id, stage, enemy) {
       const name = water() ? null : plants[id - firstPlantId];
       const ready = name && stage === 3;
-      mine.textContent = water() ? "Scoop" : ready ? "Harvest" : name ? "Remove" : "Break";
-      plantTarget.hidden = !name;
+      mine.classList.toggle("attack", enemy);
+      mine.textContent = enemy ? "Attack" : water() ? "Scoop" : ready ? "Harvest" : name ? "Remove" : "Break";
+      plantTarget.hidden = enemy || !name;
       if (!name) return;
       plantTarget.querySelector("span").textContent = name;
       plantTarget.querySelector("b").textContent = ready ? "Harvest" : stages[stage] + " · " + (stage + 1) + "/4";

@@ -403,7 +403,7 @@ pub fn raycast(
     direction: Vec3,
     reach: f32,
 ) -> Option<Hit> {
-    cast(world, eye.into(), direction, reach, false)
+    cast(world, eye.into(), direction, reach, Ray::Build)
 }
 
 /// Scoop the first standing cell or spring. Flow and small plants cannot
@@ -414,11 +414,29 @@ pub fn raycast_water(
     direction: Vec3,
     reach: f32,
 ) -> Option<Hit> {
-    cast(world, eye.into(), direction, reach, true)
+    cast(world, eye.into(), direction, reach, Ray::Scoop)
+}
+
+/// Only the occupied parts of solid cells obstruct combat. The ray can pass
+/// through plants, water, and the empty half of a sloped cell.
+pub fn raycast_solid(
+    world: &World,
+    eye: impl Into<Position>,
+    direction: Vec3,
+    reach: f32,
+) -> Option<Hit> {
+    cast(world, eye.into(), direction, reach, Ray::Solid)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ray {
+    Build,
+    Scoop,
+    Solid,
 }
 
 /// Traverse the voxel grid in order of distance to the next grid plane.
-fn cast(world: &World, eye: Position, direction: Vec3, reach: f32, scoop: bool) -> Option<Hit> {
+fn cast(world: &World, eye: Position, direction: Vec3, reach: f32, ray: Ray) -> Option<Hit> {
     if !reach.is_finite() || reach < 0.0 {
         return None;
     }
@@ -443,7 +461,7 @@ fn cast(world: &World, eye: Position, direction: Vec3, reach: f32, scoop: bool) 
             let a = origin + dir * enter;
             let b = origin + dir * next[axis].min(reach);
             if voxel.is_water() {
-                if scoop && !voxel.is_flowing() {
+                if ray == Ray::Scoop && !voxel.is_flowing() {
                     let height = world.water_height(block);
                     if a.y.min(b.y) <= height {
                         // Picking up the water we're in is valid too. Use its
@@ -454,10 +472,10 @@ fn cast(world: &World, eye: Position, direction: Vec3, reach: f32, scoop: bool) 
                         return Some(Hit { block, normal });
                     }
                 }
-            } else if (!scoop || voxel.is_solid())
+            } else if (ray == Ray::Build || voxel.is_solid())
                 && let Some(normal) = hit_face(voxel, normal, a, b)
             {
-                return (!scoop).then_some(Hit { block, normal });
+                return (ray != Ray::Scoop).then_some(Hit { block, normal });
             }
         }
         enter = next[axis];

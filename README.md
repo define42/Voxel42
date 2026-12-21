@@ -10,7 +10,7 @@ Two players start on opposite banks of a river. Swim across or build a bridge to
 
 ![A second player stands on the opposite bank of a cedar bridge built in a multiplayer world](docs/sunfall-rift.jpg)
 
-The prototype supports first-person movement, persistent worlds, six building materials, five types of plants and [water springs](#water-and-swimming). Build with cubes, 45° or 26.6° ramps, and matching inner and outer corners. Grow a garden or harvest wild plants while exploring. Survival and crafting are planned. The textures, environments, and explorer models are original to Voxel42.
+The prototype supports first-person movement, persistent worlds, six building materials, five types of plants and [water springs](#water-and-swimming). Build with cubes, 45° or 26.6° ramps, and matching inner and outer corners. Grow a garden or harvest wild plants while exploring. Hunt [three kinds of monsters](#fighting-monsters) alone or with friends. The textures, environments, explorers and monsters are original to Voxel42.
 
 ### Quick start on Ubuntu
 
@@ -58,6 +58,22 @@ Start a new multiplayer demo using the [deployment template](.do/deploy.template
 
 **Already have an app?** Use [the app spec](.do/app.yaml) and [update the existing service](docs/hosting.md#fix-an-existing-rust-buildpack-deployment). App Platform discards local SQLite saves when it replaces the container.
 
+### Fighting monsters
+
+You start with **10 hearts** on the riverbank. Look to the right for the green Mireling. Aim at its body and move closer until the crosshair turns gold. Click or press **Q** to strike once. Hold **X** to keep swinging without digging when your target moves. On a touch screen, tap **Attack**.
+
+![Mireling, Cinderhorn and Riftwing in the Voxel42 renderer](docs/monsters.jpg)
+
+| Monster | Hits to defeat | Hearts lost per hit | What to watch for |
+| --- | ---: | ---: | --- |
+| Mireling | 3 | 1 | This small green hopper comes after you on the ground. |
+| Cinderhorn | 5 | 2 | When it lowers its horns, sidestep the charge. |
+| Riftwing | 4 | 1 | This purple flier can cross the river. Aim between the wings. |
+
+Each swing hits one monster within 3.5 blocks. Solid walls block attacks in both directions. The player who lands the final blow gets a point beside the crossed swords. Friends can help defeat the same monster and cannot hurt each other. Defeated monsters can return after 24 seconds.
+
+On losing your last heart, you **automatically return to your spawn with 10 hearts** and four seconds of protection. Monsters leave players near spawn alone unless provoked. Pressing **R** returns you to spawn without healing. Health and kills last for the current session. Respawning keeps your tally and leaves your builds intact.
+
 ### Worlds and view distance
 
 - Choose **M → Worlds** to open a single-player seed from 0 to 4,294,967,295. The default is [seed 42](http://localhost:8080/?seed=42). Each seed has its own IndexedDB save for the current browser and origin.
@@ -96,7 +112,7 @@ The [generator](crates/world/src/terrain/climate.rs) blends these fields across 
 
 Voxel42 supports only the current save format, terrain generator and multiplayer protocol during development. Breaking changes can require a fresh world. We keep version checks and skip automatic migrations.
 
-**Biomes start fresh worlds with terrain generator 6, save format 7 and multiplayer protocol 13.** Deploy the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. Previous SQLite files and IndexedDB databases stay separate. If you set `VOXEL42_DB`, point it to a new file.
+**Combat requires multiplayer protocol 14.** Deploy the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. Existing worlds using terrain generator 6 and save format 7 work unchanged. When upgrading from an earlier save format, keep the old database and use a new file for `VOXEL42_DB`.
 
 ### Lighting a shelter
 
@@ -272,6 +288,7 @@ For offline play, run `python3 tools/standalone.py` after building. Open the res
 | Cycle through 45°, lower and upper slopes | V |
 | Turn a cube or slope | G |
 | Roll a cube 90° or flip a shallow slope | T |
+| Strike a monster under the crosshair | Left click or Q, hold X for repeated attacks |
 | Break, remove or harvest | Left click or Q |
 | Place a block or plant | Right click or E |
 | Visit a biome in single-player | M → Worlds |
@@ -286,7 +303,7 @@ For single-player, a local file and a hosted copy can have separate saves. If br
 
 ### Development
 
-- `crates/world` contains the browser-independent world, 16×16×16 chunks, player physics, and block targeting.
+- `crates/world` contains the browser-independent world, 16×16×16 chunks, player physics, block targeting and the shared combat simulation.
 - `crates/client` contains the Rust WebAssembly client, chunk meshing, pixel art, wgpu renderer, and WGSL shaders.
 - `crates/server` serves the client, checks proposed edits against the current world, and sends binary WebSocket updates to players watching the affected area.
 - `web` contains the browser controls, interface, audio, and local storage. The build generates `web/pkg`.
@@ -388,8 +405,8 @@ The prototype implements the goals for Phases 1–6. See [the hosting guide](doc
 | 5 | Editing and local saves | Place and remove blocks, close the browser, and reload the edited world from IndexedDB. |
 | 6 | Persistent multiplayer | Synchronize and save edits over secure WebSockets. Pass the [bridge test](#first-playable-milestone) on an isolated network with a dedicated Rust server running in a container. |
 | 7 | Environments | Explore distinct biomes with lighting, water, and vegetation. |
-| 8 | Crafting and survival | Gather resources, manage an inventory, craft tools, and build shelter to survive the first night. |
-| 9 | Creatures and gameplay | Introduce an original creature whose behavior changes how players explore or build. |
+| 8 | Crafting and survival | Hearts, damage and automatic respawn are playable. Resource gathering, inventory and crafting are planned. |
+| 9 | Creatures and gameplay | [Three original monsters and co-op combat](#fighting-monsters) are playable in solo and shared worlds. |
 | 10 | Modding and community tools | Let hosts install a mod, manage player permissions, and back up and restore a shared world. |
 
 ## Ideas to explore

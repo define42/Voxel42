@@ -1,4 +1,5 @@
 mod air;
+mod monsters;
 mod post;
 mod shadows;
 mod water;
@@ -16,6 +17,7 @@ use glam::{I64Vec2, I64Vec3, Mat4, Vec3, i64vec3};
 use std::collections::{HashMap, HashSet};
 use voxel42_world::{
     Block, SIDE, World, chunk_of,
+    combat::Monster,
     player::{Position, in_water},
 };
 use web_sys::HtmlCanvasElement;
@@ -177,6 +179,7 @@ pub struct Renderer {
     pub eye_light: Light,
     plants: Vec<PlantBatch>,
     players: HashMap<u32, Explorer>,
+    monsters: monsters::Monsters,
     radius: f32,
     stats: [u32; 3],
     pub backend: &'static str,
@@ -489,6 +492,7 @@ impl Renderer {
             lighting: Lighting::default(),
             eye_light: Light::SKY,
             players: HashMap::new(),
+            monsters: monsters::Monsters::default(),
             radius: (SIDE * 5) as f32,
             stats: [0; 3],
             backend,
@@ -610,6 +614,11 @@ impl Renderer {
         }
     }
 
+    pub fn set_monsters(&mut self, monsters: &[Monster]) {
+        self.monsters.current.clear();
+        self.monsters.current.extend_from_slice(monsters);
+    }
+
     pub fn set_players(&mut self, players: &[(u32, Position, f32)]) {
         let mut changed = self.players.len() != players.len();
         for &(id, feet, yaw) in players {
@@ -674,6 +683,16 @@ impl Renderer {
         let proj = Mat4::perspective_rh(fov, aspect, 0.04, 320.);
         let vp = proj * Mat4::look_to_rh(Vec3::ZERO, front, Vec3::Y);
         let frustum = View::new(eye, vp, self.radius);
+        if self.monsters.animate(
+            &self.device,
+            &self.queue,
+            eye,
+            self.radius,
+            time,
+            &self.columns,
+        ) {
+            self.revision = self.revision.wrapping_add(1);
+        }
         let right = front.cross(Vec3::Y).normalize();
         let up = right.cross(front);
         let target = selected.map_or(Vec3::splat(1.0e6), |p| {
@@ -752,6 +771,7 @@ impl Renderer {
                     revision: self.revision,
                     columns: &self.columns,
                     players: &self.players,
+                    monsters: &self.monsters,
                     indices: &self.indices,
                 },
             );
@@ -824,18 +844,11 @@ impl Renderer {
                     count += u32::from(drawn);
                 }
             }
-            for explorer in self.players.values() {
-                if let Some((distance, offset)) =
-                    frustum.visible(explorer.batch.bounds, explorer.feet)
-                {
-                    let light = self
-                        .lighting
-                        .sample(world, explorer.feet.block + I64Vec3::Y);
-                    visible.push((
-                        distance,
-                        &explorer.batch,
-                        Origin::new(offset, light, daylight),
-                    ));
+            let explorers = self.players.values().map(|p| (&p.batch, p.feet));
+            for (batch, feet) in explorers.chain(self.monsters.batches()) {
+                if let Some((distance, offset)) = frustum.visible(batch.bounds, feet) {
+                    let light = self.lighting.sample(world, feet.block + I64Vec3::Y);
+                    visible.push((distance, batch, Origin::new(offset, light, daylight)));
                 }
             }
             visible.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));

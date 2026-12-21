@@ -79,12 +79,12 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
     var out: VertexOut;
     out.uv = uv;
     out.exposure = vec2f((material.xy >> vec2u(4u)) & vec2i(15)) / 15.;
-    if mapping >= cutout || tile.y == -3. {
+    if mapping >= cutout || tile.y == -3. || tile.y == -5. {
         out.exposure = vec2f(instance_light.w, step(0.99, instance_light.w));
     }
     out.tile = vec3f(tile, f32(mapping));
     out.light = light.xyz * 1.275;
-    if mapping >= cutout || tile.y == -3. {
+    if mapping >= cutout || tile.y == -3. || tile.y == -5. {
         out.light *= instance_light.xyz * 1.275;
     } else {
         out.light = mix(night.xyz * 1.275, out.light, camera.cycle.w);
@@ -92,6 +92,12 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
     out.edge = vec3f(-1.);
     out.pattern = vec3f(uv, 0.);
     out.contact = select(0., f32(grain.x) * 0.001, mapping == 1);
+    if tile.y == -5. {
+        // Emissive markings keep their hue after dusk. Damage supplies
+        // a separate pulse, independent of the ambient light.
+        out.pattern = light.xyz * light.xyz * (2.1 * f32(grain.x));
+        out.contact = f32(grain.y) * 0.001;
+    }
     if tile.y > 0. {
         // Identify the owning cell, even where an exposed neighbor shares
         // part of its boundary. All vertices of a face agree on this ID.
@@ -549,12 +555,15 @@ fn fragment(in: VertexOut) -> OpaquePixel {
         let unit = area * inverseSqrt(area2);
         let face = select(unit, -unit, dot(unit, ray) > 0.);
         let direct = sunlight(in.ray, face, in.exposure) * direct_power();
-        if in.tile.y == -3. {
+        if in.tile.y == -3. || in.tile.y == -5. {
             // Use the stone grain for subtle shading on explorers' dyed fabric.
             let texel = vec2f(0.,32.) + clamp(in.uv*16.,vec2f(0.01),vec2f(15.99));
             let grain = textureSampleLevel(atlas,pixels,texel/vec2f(textureDimensions(atlas)),0.).r;
             color = pow(in.light * (0.73 + grain*0.50), vec3f(2.2))
                   * irradiance(face, face, in.exposure.x, direct);
+            if in.tile.y == -5. {
+                color = mix(color + in.pattern, vec3f(2.4,0.22,0.13), in.contact);
+            }
         } else {
             let plant = in.tile.z >= f32(cutout);
             let m = materials[u32(in.tile.y)];

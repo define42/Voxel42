@@ -1,5 +1,6 @@
 //! Browser-independent voxel storage, generation, and player simulation.
 mod block;
+pub mod combat;
 mod islands;
 mod material;
 pub mod player;

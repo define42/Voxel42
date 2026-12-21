@@ -13,6 +13,37 @@
   <canvas id="world" aria-label="Voxel42 game"></canvas>
   <div id="status" role="status"><img src="./mark.svg" alt="">Loading Sunfall Rift…</div>
   <main id="hud" hidden>
+    <div id="hurt" aria-hidden="true"></div>
+    <div id="vitals">
+      <div id="hearts" role="meter" aria-label="Health" aria-valuemin="0" aria-valuemax="10" aria-valuenow="10">
+        <svg viewBox="0 0 14 13" aria-hidden="true" shape-rendering="crispEdges">
+          <path fill="#291a32" d="M2 0h4v1h2V0h4v1h1v1h1v5h-1v1h-1v1h-1v1h-1v1H9v1H8v1H6v-1H5v-1H4v-1H3V9H2V8H1V7H0V2h1V1h1Z"/>
+          <path fill="#a02045" d="M2 1h4v1h2V1h4v1h1v5h-1v1h-1v1h-1v1H9v1H8v1H6v-1H5v-1H4V9H3V8H2V7H1V2h1Z"/>
+          <path fill="#f34155" d="M2 1h4v1h2V1h4v5h-1v1h-1v1H9v1H8v1H6V9H4V8H3V7H2V6H1V2h1Z"/>
+          <path fill="#ff7980" d="M2 1h4v1h1v1H4v3H2v1H1V2h1Zm6 1h1V1h3v2H8Z"/>
+          <path fill="#fff3dc" d="M2 3h1V2h2v1H4v1H2Z"/>
+        </svg>
+      </div>
+      <span id="tally" title="Monsters defeated">
+        <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+          <path id="blade" d="M1 1l4 1 10 11 2-2 2 2-2 2 3 3-2 2-3-3-2 2-2-2 2-2L2 5Z"/>
+          <use href="#blade" transform="translate(20) scale(-1 1)"/>
+        </svg>
+        <b id="kills">0</b>
+      </span>
+    </div>
+    <div id="enemy" hidden>
+      <div><strong></strong><span></span></div>
+      <div class="life"></div>
+      <small></small>
+    </div>
+    <svg id="slash" aria-hidden="true" viewBox="0 0 400 240" fill="none">
+      <path d="M4 230Q261 177 389 7Q289 184 4 230" fill="#ffad38" opacity=".8"/>
+      <path d="M21 226Q264 165 389 7Q287 169 21 226" fill="#fffbd3"/>
+      <path d="M235 161Q321 112 361 60Q313 128 235 161" fill="#ffd767"/>
+    </svg>
+    <div id="hit" aria-hidden="true"></div>
+    <div id="revival" role="status" hidden><b>You fell in battle</b><span>Back at spawn · 10 hearts</span></div>
     <div id="brand">
       <img src="./mark.svg" width="38" alt="">
       <svg viewBox="0 0 89 11" role="img" aria-label="Voxel42" fill="currentColor">
@@ -136,6 +167,8 @@
         <dt>Jump</dt><dd>Space</dd>
         <dt>Swim up / Dive</dt><dd>Hold Space / C</dd>
         <dt>Sprint</dt><dd>Hold Shift</dd>
+        <dt>Strike a monster</dt><dd>Left click / Q</dd>
+        <dt>Keep swinging</dt><dd>Hold X</dd>
         <dt>Break or harvest</dt><dd>Left click / Q</dd>
         <dt>Place or plant</dt><dd>Right click / E</dd>
         <dt>Choose block</dt><dd>1 – 6</dd>
@@ -154,7 +187,8 @@
         <dt>Stats and climate</dt><dd>F3</dd>
       </dl>
       <p>Click the world or drag to look around. Aim at a nearby block to edit it. For a gentle slope, place a lower piece followed by an upper piece facing the same way.</p>
-      <p id="touch-guide">Use the left stick to move and swipe to look. In water, hold ↑ to rise and ↓ to dive. Tap a material and choose a shape above the toolbar. Tap 45° to cycle through lower and upper pieces, then tap Flip to build an underside. Aim and tap Place or Break.</p>
+      <p id="touch-guide">Use the left stick to move and swipe to look. In water, hold ↑ to rise and ↓ to dive. Tap a material and choose a shape above the toolbar. Tap 45° to cycle through lower and upper pieces, then tap Flip to build an underside. Aim and tap Place or Break. When you face a monster, tap Attack.</p>
+      <p>You start with 10 hearts. Move close and aim at a monster’s body. A gold crosshair means you can hit it. Defeat a Mireling, Cinderhorn or Riftwing to add to your tally. Lose your last heart and you return to spawn with full health.</p>
       <p>Choose the water spring to pour onto a surface or scoop a source. Removing the spring drains its flow. With other tools you can build and mine through the water.</p>
       <p>Plant wildflowers, mushrooms, berry bushes, wheat or long grass on flat grass, dry grass, mud or soil. Seeds are unlimited. Plants grow one stage every 15 seconds and mature in 45 seconds. Aim at a mature plant and choose Harvest. Each clump of long grass can be cut separately, leaving the ground intact. The toolbar counts your harvests this session.</p>
       <button id="done">Back to game</button>

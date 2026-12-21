@@ -4,7 +4,7 @@ use super::{Edit, Peer, wire};
 use glam::{I64Vec2, I64Vec3};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc;
-use voxel42_world::{SIDE, World};
+use voxel42_world::{SIDE, World, combat::Monster};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct View {
@@ -27,6 +27,10 @@ impl View {
             center,
             radius: radius.into(),
         }
+    }
+
+    pub fn recentered(self, center: I64Vec2) -> Self {
+        Self { center, ..self }
     }
 
     // The client's terrain streamer also keeps a one-column border for
@@ -100,6 +104,7 @@ struct Observer {
     pending: Vec<u8>,
     known: HashMap<u32, Sent>,
     population: usize,
+    last_combat: Vec<u8>,
 }
 
 impl Observer {
@@ -126,7 +131,7 @@ impl Observer {
                 continue;
             }
             let distance = (view.center - other.view.center).abs().max_element();
-            let height = (viewer.feet.block.y - other.feet.block.y).abs();
+            let height = (viewer.fighter.feet.block.y - other.fighter.feet.block.y).abs();
             if distance > view.radius || height > (view.radius + 1) * SIDE {
                 continue;
             }
@@ -149,11 +154,17 @@ impl Observer {
             } else {
                 None
             };
-            wire::player(&mut self.pending, id, other.feet, other.yaw, previous);
+            wire::player(
+                &mut self.pending,
+                id,
+                other.fighter.feet,
+                other.yaw,
+                previous,
+            );
             self.known.insert(
                 id,
                 Sent {
-                    block: other.feet.block,
+                    block: other.fighter.feet.block,
                     revision: other.revision,
                     sent_tick: tick,
                     seen_tick: tick,
@@ -208,6 +219,7 @@ impl Interest {
                 pending: Vec::new(),
                 known: HashMap::new(),
                 population: self.observers.len() + 1,
+                last_combat: Vec::new(),
             },
         );
         self.dirty = true;
@@ -242,6 +254,44 @@ impl Interest {
                 } else {
                     wire::snapshot(out, &edit);
                 }
+            }
+        }
+    }
+
+    pub fn hit(&mut self, id: u32, kind: u8) {
+        if let Some(observer) = self.observers.get_mut(&id) {
+            wire::hit(&mut observer.pending, kind);
+        }
+    }
+
+    pub fn combat(&mut self, peers: &HashMap<u32, Peer>, monsters: &[Monster]) {
+        // The smallest view is two columns. Index the creatures once per
+        // broadcast so remote settlements don't scan each other's monsters.
+        let mut areas: HashMap<_, Vec<_>> = HashMap::new();
+        let area = |p: I64Vec3| column(p).div_euclid(I64Vec2::splat(2));
+        for monster in monsters {
+            areas
+                .entry(area(monster.feet.block))
+                .or_default()
+                .push(monster);
+        }
+        let mut state = Vec::new();
+        for (&id, observer) in &mut self.observers {
+            let viewer = &peers[&id];
+            if viewer.revision == 0 {
+                continue;
+            }
+            let center = viewer.fighter.feet.block;
+            let nearby = square(area(center), 1)
+                .filter_map(|cell| areas.get(&cell))
+                .flatten()
+                .copied()
+                .filter(|m| (m.feet.block - center).abs().max_element() <= SIDE * 2);
+            state.clear();
+            wire::combat(&mut state, &viewer.fighter, nearby);
+            if state != observer.last_combat {
+                observer.pending.extend_from_slice(&state);
+                std::mem::swap(&mut state, &mut observer.last_combat);
             }
         }
     }

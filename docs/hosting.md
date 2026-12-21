@@ -42,9 +42,17 @@ Every 50 ms the server batches changes for each viewer. A player moving several 
 
 The browser generates base terrain. On join it receives saved edits in its view plus one border column for terrain seams. Moving or increasing view distance brings in the latest values for newly visible columns, including mined cells. Those columns cover all heights. Live edits arrive in commit order and the builder receives an acknowledgement. SQLite commits each edit before the server publishes it. The server caches up to 64 generated terrain columns for edit checks and retains the latest change to every edited cell in memory. Long-lived worlds with many distinct changes need additional memory.
 
+### Multiplayer combat
+
+The server runs [combat](../README.md#fighting-monsters) at 20 Hz. Players in the same area share monsters. Each player sends their pose and aim to strike. The server checks reach, terrain and attack timing, assigns damage and kill credit, and handles respawn. Each action includes the player's death count so the server can discard inputs from a previous life. As with building, the server relies on client-reported movement.
+
+The server sends personal health, kills, deaths and nearby monsters within 32 blocks on each axis. A snapshot costs 12 bytes plus 48 per monster. Changes normally arrive at up to 10 Hz, with hits and damage sent on the next server tick. The server skips identical snapshots. Combat keeps the nine terrain columns around each active player loaded in addition to the edit cache. Players in the same area share these columns, so widely separated players use more memory.
+
+Health and scores reset on reconnect. Monster state stays in memory during play. Combat adds no SQLite tables or rows.
+
 ## Upgrading a shared world
 
-**Biomes require protocol 13, save format 7 and terrain generator 6.** Follow the [pre-production compatibility policy](../README.md#pre-production-compatibility-policy). The server rejects incompatible databases and clients. Deploy the server and browser files together and reload open tabs.
+**Combat requires protocol 14. Save format 7 and terrain generator 6 are unchanged.** Follow the [pre-production compatibility policy](../README.md#pre-production-compatibility-policy). The server rejects incompatible databases and clients. Deploy the server and browser files together and reload open tabs.
 
 - The native server opens `voxel42-v7.sqlite3`. Containers use `/data/world-v7.sqlite3`. If you already use a persistent volume, keep it mounted. Earlier files stay separate.
 - For a custom `VOXEL42_DB`, choose a new path when changing formats. Renaming a previous database does not convert it. Keep the same path for subsequent restarts of this build.

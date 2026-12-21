@@ -67,6 +67,11 @@ function receive(client, data) {
   for (const record of frame.records) {
     const { type, id } = record;
     if (type === "error") throw new Error("Server rejected request: " + record.message);
+    if (type === "combat") {
+      assert(record.deaths >= client.deaths);
+      client.deaths = record.deaths;
+      if (metrics) metrics.combatUpdates++;
+    }
     if (type === "leave") client.visible.delete(id);
     if (type === "player" || type === "delta") {
       if (type === "delta") assert(client.visible.has(id), "Missing initial position");
@@ -93,7 +98,7 @@ function join(index) {
   socket.binaryType = "arraybuffer";
   const group = index % groups;
   const [x,,z] = dispersed[group];
-  const client = { index, group, socket, visible: new Map() };
+  const client = { index, group, socket, deaths: 0, visible: new Map() };
   socket.onopen = () => socket.send(encodeHello(radius, [BigInt(x), BigInt(z)]));
   socket.onmessage = event => {
     try { receive(client, event.data); }
@@ -141,7 +146,7 @@ function step(client, frame) {
   const { index, socket, block } = client;
   const angle = frame * 0.21 + index;
   const dx = 0.17 * Math.sin(angle), dz = 0.17 * Math.cos(angle);
-  const pose = { block, feet: [0.5+dx, 0, 0.5+dz], yaw: Math.atan2(-dx, 2+dz) };
+  const pose = { block, feet: [0.5+dx, 0, 0.5+dz], yaw: Math.atan2(-dx, 2+dz), deaths: client.deaths };
   socket.send(encodeMove(pose, radius));
   if (index >= groups || frame % hz !== Math.floor(index * hz / groups)) return;
   const value = client.sent.length % 2 ? 0 : 3;
@@ -153,8 +158,8 @@ function step(client, frame) {
 // A marker facing distinguishes fresh visibility data from previous poses.
 // Only the latest pose needs to arrive. Every edit must arrive in order.
 async function settle(yaw) {
-  for (const { socket, block } of clients) {
-    socket.send(encodeMove({ block, feet: [0.5, 0, 0.5], yaw }, radius));
+  for (const { socket, block, deaths } of clients) {
+    socket.send(encodeMove({ block, feet: [0.5, 0, 0.5], yaw, deaths }, radius));
   }
   await until(() => clients.every(c => c.visible.size === c.expected.size &&
     [...c.expected].every(id => c.visible.get(id) === yaw)), "visible avatars");
@@ -171,7 +176,7 @@ async function measure(name, sites) {
   }
   await settle(1);
   await sleep(650);
-  metrics = { bytes: 0, frames: 0, poses: 0, deltas: 0, acks: [] };
+  metrics = { bytes: 0, frames: 0, poses: 0, deltas: 0, combatUpdates: 0, acks: [] };
   const start = stats();
   // Stagger players over each tick. Use a fixed clock to avoid timer drift.
   const moves = players * hz * seconds;
@@ -184,7 +189,7 @@ async function measure(name, sites) {
   await sleep(Math.max(0, start.time + 1000 * seconds - performance.now()));
   const end = stats();
   const elapsed = (end.time - start.time) / 1000;
-  const { bytes, frames, poses, deltas, acks } = metrics;
+  const { bytes, frames, poses, deltas, combatUpdates, acks } = metrics;
   await settle(2);
   await until(() => clients.every(c => [...c.edits.values()].every(e => e.count === seconds)),
     "all committed edits");
@@ -198,7 +203,7 @@ async function measure(name, sites) {
     serverCpuPctOfOneCore: +((end.cpu - start.cpu) * 100 / elapsed).toFixed(1),
     serverRssMiB: +end.rss.toFixed(1),
     outboundPayloadMbps: +(bytes * 8 / 1e6 / elapsed).toFixed(2),
-    frames, poses, deltas, editsAcknowledged: acks.length,
+    frames, poses, deltas, combatUpdates, editsAcknowledged: acks.length,
     editP95ms: +acks[Math.ceil(acks.length * 0.95) - 1].toFixed(1),
   });
 }

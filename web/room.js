@@ -1,4 +1,4 @@
-import { DAY_SECONDS, decodeFrame, encodeEdit, encodeHello, encodeMove } from "./wire.js";
+import { DAY_SECONDS, decodeFrame, encodeAttack, encodeEdit, encodeHello, encodeMove } from "./wire.js";
 
 // Account for time spent compiling WASM and warming up the GPU after the
 // welcome arrived. Use elapsed time only, independent of the device's date.
@@ -130,14 +130,61 @@ function play(socket, game, id, population, callbacks) {
     game.set_players(ids, blocks, poses);
   }
 
+  // Snap health, attacks and new creatures immediately. Blend just the
+  // movement between snapshots of the same creature in the same life.
+  let combat, deaths = 0;
+  function updateCombat(next, now) {
+    const previous = combat;
+    combat = next;
+    next.start = now;
+    next.display = next.poses;
+    if (deaths !== next.deaths) {
+      deaths = next.deaths;
+      lastPose = undefined;
+      callbacks.respawn?.();
+    } else if (previous) {
+      for (let i = 0; i < next.ids.length; i++) {
+        const old = previous.ids.indexOf(next.ids[i]);
+        if (old < 0) continue;
+        const k = 8 * i, l = 8 * old;
+        for (let j = 0; j < 4; j++) {
+          let delta = previous.display[l + j] - next.poses[k + j];
+          if (j === 3) delta = Math.atan2(Math.sin(delta), Math.cos(delta));
+          else delta += Number(previous.blocks[3 * old + j] - next.blocks[3 * i + j]);
+          if (delta === 0 || Math.abs(delta) > 4) continue;
+          if (!next.from) {
+            next.duration = Math.max(50, Math.min(150, now - previous.start));
+            next.from = next.poses.slice();
+            next.display = next.poses.slice();
+          }
+          next.from[k + j] += delta;
+        }
+      }
+    }
+    showCombat(now);
+  }
+
+  function showCombat(now) {
+    const { hearts, kills, ids, blocks, poses, from, display } = combat;
+    if (from) {
+      const t = Math.max(0, Math.min(1, (now - combat.start) / combat.duration));
+      for (let i = 0; i < poses.length; i += 8) {
+        for (let j = i; j < i + 4; j++) display[j] = from[j] + t * (poses[j] - from[j]);
+      }
+      if (t === 1) combat.from = null;
+    }
+    game.set_combat(hearts, kills, deaths, ids, blocks, display);
+  }
+
   function position() {
     const [x,y,z,yaw,pitch] = game.pose();
-    return { block: game.block(), feet: [x,y,z], yaw, pitch };
+    return { block: game.block(), feet: [x,y,z], yaw, pitch, deaths };
   }
   let lastPose, lastRadius, lastTime = 0;
   return {
     move(now, radius) {
       showPlayers(now);
+      if (combat?.from) showCombat(now);
       if (now - lastTime < 70 || socket.readyState !== WebSocket.OPEN) return;
       lastTime = now;
       const pose = position();
@@ -146,6 +193,13 @@ function play(socket, game, id, population, callbacks) {
       socket.send(encodeMove(pose, radius));
       lastPose = pose;
       lastRadius = radius;
+    },
+    attack(radius) {
+      if (socket.readyState === WebSocket.OPEN) {
+        lastPose = position();
+        lastRadius = radius;
+        socket.send(encodeAttack(lastPose, radius));
+      }
     },
     edit(cell, radius) {
       if (socket.readyState === WebSocket.OPEN) {
@@ -162,6 +216,7 @@ function play(socket, game, id, population, callbacks) {
       }
       const now = performance.now();
       const cells = [];
+      let encounter;
       for (const message of frame.records) {
         switch (message.type) {
           case "player":
@@ -180,6 +235,12 @@ function play(socket, game, id, population, callbacks) {
           case "harvest":
             callbacks.harvest(message.id);
             break;
+          case "combat":
+            encounter = message;
+            break;
+          case "hit":
+            callbacks.hit?.(message.kind);
+            break;
           case "clock":
             syncClock(game, message.clock, received);
             break;
@@ -189,6 +250,8 @@ function play(socket, game, id, population, callbacks) {
         }
       }
       if (cells.length) game.apply_batch(pack(cells));
+      // Respawning needs the terrain at spawn, including any edits above.
+      if (encounter) updateCombat(encounter, now);
     },
   };
 }

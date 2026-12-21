@@ -1,6 +1,11 @@
 // Voices are [wave, start Hz, end Hz, peak gain, duration, optional delay].
 // For noise, the pitches control the center of a moving band-pass filter.
 const effects = {
+  swing: [["noise", 640, 4500, 0.1, 0.13], ["noise", 2800, 320, 0.09, 0.16, 0.07]],
+  hit: [["noise", 2100, 310, 0.27, 0.11], ["triangle", 190, 46, 0.19, 0.16]],
+  hurt: [["triangle", 143, 42, 0.23, 0.22], ["noise", 500, 140, 0.22, 0.2]],
+  defeat: [["triangle", 520, 390, 0.09, 0.16], ["sine", 780, 1040, 0.07, 0.32, 0.09]],
+  respawn: [["sine", 196, 294, 0.1, 0.3], ["sine", 392, 588, 0.08, 0.55, 0.18]],
   place: [
     ["triangle", 240, 76, 0.17, 0.11],
     ["noise", 1500, 340, 0.22, 0.07],

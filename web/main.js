@@ -1,4 +1,5 @@
 import init, { start, atlas } from "./pkg/voxel42.js";
+import { combatHud } from "./combat.js";
 import { Sound } from "./sound.js";
 import { joinRoom } from "./room.js";
 import { inventory, heading, monitor, biomePicker } from "./hud.js";
@@ -102,13 +103,15 @@ async function boot() {
   if (seed !== undefined && visiting && (!coords || !game.visit(...coords))) {
     notify("Location unavailable · Back at spawn");
   }
+  game.enable_combat(multiplayer);
+  const combat = combatHud(game, sound, notify);
   let disconnected = false;
   function edited(value) {
     sound.play((value & 65535) === 106 || (value === 0 && bar.water) ? "splash" : value === 0 ? "break" : "place");
     el("message").textContent = "";
   }
   const room = session?.attach(game, {
-    notify, edited,
+    notify, edited, hit: combat.hit, respawn: resetInput,
     harvest(id) { notify(bar.harvest(id)); },
     count(n) {
       el("population").textContent = n + " online";
@@ -123,6 +126,9 @@ async function boot() {
   if (disconnected) return;
   function edit(place) {
     if (disconnected) return;
+    // A monster takes priority over a block behind it. The dedicated
+    // swing key never digs, even when the target moves or dies.
+    if (!place && game.combat_info()[3]) return combat.attack(room, distance.valueAsNumber);
     const slot = place ? bar.active : bar.water ? -2 : -1;
     const point = game.propose(slot, 0, bar.orientation, bar.shape);
     if (!point && bar.water) return notify(place ? "Pour onto a nearby surface" : "Aim at still water or a spring");
@@ -289,6 +295,7 @@ async function boot() {
     keys.add(key);
     bar.selectKey(event);
     if (key === "KeyQ" || key === "KeyE") edit(key === "KeyE");
+    if (key === "KeyX") combat.attack(room, distance.valueAsNumber);
     if (key === "KeyB") bar.changeShape();
     if (key === "KeyV") bar.changeRise();
     if (key === "KeyG") bar.face();
@@ -374,7 +381,7 @@ async function boot() {
   };
 
   let last = performance.now(), lastStep = 0, grounded = false;
-  let growthClock = last, plant = 0, wet = 0, waterTool = false;
+  let growthClock = last, plant = 0, wet = 0, waterTool = false, aiming = false;
   const axis = (plus, minus) => Number(keys.has(plus)) - Number(keys.has(minus));
   function frame(now) {
     if (disconnected) return;
@@ -397,6 +404,7 @@ async function boot() {
       game.swim(touchRise || keys.has("Space"), touchDive || keys.has("KeyC"));
       grounded = game.frame(elapsed, forward, strafe, jump, sprint);
       jump = false;
+      if (keys.has("KeyX")) combat.attack(room, distance.valueAsNumber);
       const level = game.water_level();
       if (wet !== level) {
         if (!wet || !level) sound.play("splash");
@@ -409,10 +417,12 @@ async function boot() {
         lastStep = now;
       }
       const target = game.target_plant();
-      if (plant !== target || waterTool !== bar.water) {
+      const enemy = combat.update(resetInput);
+      if (plant !== target || waterTool !== bar.water || aiming !== enemy) {
+        aiming = enemy;
         waterTool = bar.water;
         plant = target;
-        bar.target(plant & 0xffff, (plant >>> 16) & 31);
+        bar.target(plant & 0xffff, (plant >>> 16) & 31, aiming);
       }
       performancePanel.update(now);
       heading(game.heading());

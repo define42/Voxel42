@@ -50,6 +50,7 @@ fn run_room(mut room: Room, rx: mpsc::Receiver<Command>) {
                     eprintln!("Cannot save plant growth: {error}");
                 }
             }
+            room.advance_combat(TICK.as_secs_f32());
             room.flush();
             next += TICK;
             if next <= Instant::now() {

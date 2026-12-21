@@ -1,3 +1,5 @@
+mod battle;
+
 use crate::{
     lighting::affects_light,
     pbr,
@@ -20,6 +22,7 @@ pub struct Game {
     stream: Option<Stream>,
     radius: i32,
     player: Player,
+    battle: Option<battle::Battle>,
     side: bool,
     renderer: Renderer,
     clock: Performance,
@@ -83,6 +86,7 @@ pub async fn start(
         stream: seed.map(|_| Stream::default()),
         radius: 0,
         player: Player::new(Vec3::ZERO),
+        battle: None,
         side,
         yaw: 0.,
         pitch: 0.,
@@ -119,6 +123,9 @@ impl Game {
     }
 
     fn target(&self) -> Option<Hit> {
+        if self.aimed_monster().is_some() {
+            return None;
+        }
         if self.water_tool
             && let Some(water) = self.water_target()
         {
@@ -470,6 +477,7 @@ impl Game {
             self.respawn();
         }
         self.stream_terrain(false);
+        self.update_combat(seconds);
         let selected = self.target().map(|hit| hit.block);
         self.target_plant = selected
             .map(|p| self.world.get(p))

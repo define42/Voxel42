@@ -17,6 +17,7 @@ pub(super) struct Scene<'a> {
     pub revision: u64,
     pub columns: &'a HashMap<I64Vec2, Vec<Chunk>>,
     pub players: &'a HashMap<u32, Explorer>,
+    pub monsters: &'a super::monsters::Monsters,
     pub indices: &'a Buffer,
 }
 
@@ -181,6 +182,9 @@ impl Shadows {
             }
             for explorer in scene.players.values() {
                 add(&explorer.batch, explorer.feet);
+            }
+            for (batch, feet) in scene.monsters.batches() {
+                add(batch, feet);
             }
             ends[i] = batches.len();
         }

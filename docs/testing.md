@@ -16,7 +16,7 @@ make load-test PLAYERS=256 DURATION=15
 
 CPU measures the server process only, with 100% equal to one logical CPU. Memory is the server's resident size at the end of each run. Outbound Mbps counts binary application payload, excluding transport headers. Edit p95 is the time by which 95% of edit acknowledgements reached the sender. The test uses loopback WebSockets, a fresh world and repeated edits at the same sites. It excludes browser rendering, TLS, internet latency, and large save histories. A passing run establishes correct delivery under that workload. Check latency, CPU and bandwidth before increasing a public server's limit.
 
-On protocol 13, a 256-player run with 32 builders acknowledged 480 edits in each 15-second scenario. All visibility checks passed and no clients disconnected unexpectedly.
+On protocol 14 with monsters active, a 256-player run with 32 builders acknowledged 480 edits in each 15-second scenario. All visibility checks passed and no clients disconnected unexpectedly.
 
 ### Historical measurements on protocol 10
 
@@ -55,6 +55,25 @@ Two players also test water across a chunk boundary. One pours a spring from the
 The local test also keeps a multiplayer tab open across two deployments on the same address. It changes only the contents of `wire.js`, keeping its size and timestamp identical. With Chromium's cache enabled, a normal reload must load the changed module, fetch all client code from the same build and rejoin the world.
 
 The browser test above uses local HTTP and WS. To exercise HTTPS and WSS, run the server with the [certificate settings](hosting.md#configuration) and a disposable database.
+
+## Monster combat and respawn
+
+Use the [browser bridge test prerequisites](#browser-bridge-test). Start a fresh seed 42 server with an empty database. Leave that server running while you run the browser checks in a second terminal.
+
+```sh
+VOXEL42_DB="$(mktemp -d)/combat.sqlite3" make multiplayer
+```
+
+```sh
+node tools/combat.mjs http://localhost:8080 --multiplayer
+node tools/combat.mjs http://localhost:8080 --webgpu
+make standalone
+node tools/combat.mjs "file://$PWD/dist/Voxel42.html" --touch
+```
+
+The [test](../tools/combat.mjs) aims at the Mireling, checks the first hit and holds X to finish the fight. It then walks toward the Riftwing, takes damage, and waits for automatic respawn. It checks the spawn coordinates, all ten hearts and the retained kill. The two-browser run verifies that both players see the monster disappear and only the attacker earns the kill. The offline run disables networking and tests the touch Attack button.
+
+The [Rust tests](../crates/world/src/combat/tests.rs) exercise every monster, shared kills, cooldowns, charges, walls, spawn protection and distant coordinates. The server tests cover respawn subscriptions and delayed actions from a previous life.
 
 ## Coordinate and browser save tests
 

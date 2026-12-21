@@ -2,9 +2,13 @@
 //! of a header with the global population, then records up to the frame end.
 use super::{Action, Edit, Kind};
 use glam::{I64Vec2, I64Vec3};
-use voxel42_world::{in_bounds, player::Position};
+use voxel42_world::{
+    combat::{Fighter, Monster},
+    in_bounds,
+    player::Position,
+};
 
-const VERSION: u8 = 13;
+const VERSION: u8 = 14;
 const MIN_RADIUS: u8 = 2;
 pub const MAX_RADIUS: u8 = 8;
 
@@ -65,6 +69,7 @@ pub fn action(mut bytes: &[u8]) -> Option<Action> {
         f32::from_le_bytes(read(&mut bytes)?),
     ];
     let yaw = f32::from_le_bytes(read(&mut bytes)?);
+    let deaths = u32::from_le_bytes(read(&mut bytes)?);
     let kind = match tag {
         2 => Kind::Move,
         3 => Kind::Edit {
@@ -72,12 +77,16 @@ pub fn action(mut bytes: &[u8]) -> Option<Action> {
             cell: read_cell(&mut bytes)?,
             value: u32::from_le_bytes(read(&mut bytes)?),
         },
+        4 => Kind::Strike {
+            pitch: f32::from_le_bytes(read(&mut bytes)?),
+        },
         _ => return None,
     };
     bytes.is_empty().then_some(Action {
         block,
         feet,
         yaw,
+        deaths,
         radius,
         kind,
     })
@@ -155,6 +164,41 @@ pub fn harvest(out: &mut Vec<u8>, plant: u16) {
     out.extend(plant.to_le_bytes());
 }
 
+// A complete nearby roster allows despawns and out-of-view changes to
+// share the same record. Animation phases need only one byte each.
+pub(super) fn combat<'a>(
+    out: &mut Vec<u8>,
+    fighter: &Fighter,
+    monsters: impl Iterator<Item = &'a Monster>,
+) {
+    out.extend([11, fighter.hearts]);
+    out.extend(fighter.kills.to_le_bytes());
+    out.extend(fighter.deaths.to_le_bytes());
+    let start = out.len();
+    out.extend([0, 0]);
+    let mut count = 0u16;
+    for m in monsters.take(usize::from(u16::MAX)) {
+        out.extend(m.id.to_le_bytes());
+        out.extend([
+            m.kind,
+            m.health,
+            (m.hurt * 255.).round() as u8,
+            (m.attack * 255.).round() as u8,
+        ]);
+        write_cell(out, m.feet.block);
+        for f in m.feet.offset.to_array() {
+            out.extend(f.to_le_bytes());
+        }
+        out.extend(m.yaw.to_le_bytes());
+        count += 1;
+    }
+    out[start..start + 2].copy_from_slice(&count.to_le_bytes());
+}
+
+pub(super) fn hit(out: &mut Vec<u8>, kind: u8) {
+    out.extend([12, kind]);
+}
+
 pub fn clock(out: &mut Vec<u8>, ms: u32) {
     out.push(10);
     out.extend(ms.to_le_bytes());
@@ -205,7 +249,7 @@ mod tests {
     }
 
     #[test]
-    fn move_and_edit_keep_signed_cells_offsets_and_packed_value() {
+    fn actions_keep_signed_cells_offsets_life_and_packed_value() {
         let mut bytes = vec![2, 8];
         for n in [FAR, -32768, -FAR] {
             bytes.extend(n.to_le_bytes());
@@ -213,21 +257,28 @@ mod tests {
         for n in [0.25_f32, 0.75, 0.5, -1.75] {
             bytes.extend(n.to_le_bytes());
         }
-        assert_eq!(bytes.len(), 42);
+        bytes.extend(37_u32.to_le_bytes());
+        assert_eq!(bytes.len(), 46);
         let a = action(&bytes).unwrap();
         assert_eq!(a.radius, 8);
+        assert_eq!(a.deaths, 37);
         assert_eq!(a.block, I64Vec3::new(FAR, -32768, -FAR));
         assert_eq!(a.feet, [0.25, 0.75, 0.5]);
         assert_eq!(a.yaw, -1.75);
         assert!(matches!(a.kind, Kind::Move));
 
-        bytes[0] = 3;
+        bytes[0] = 4;
         bytes.extend(0.125_f32.to_le_bytes());
+        assert!(matches!(
+            action(&bytes).unwrap().kind,
+            Kind::Strike { pitch: 0.125 }
+        ));
+        bytes[0] = 3;
         for n in [FAR + 1, -32767, -FAR - 1] {
             bytes.extend(n.to_le_bytes());
         }
         bytes.extend(0x02ff_0003_u32.to_le_bytes());
-        assert_eq!(bytes.len(), 74);
+        assert_eq!(bytes.len(), 78);
         let Kind::Edit { pitch, cell, value } = action(&bytes).unwrap().kind else {
             panic!("expected edit")
         };
@@ -238,9 +289,9 @@ mod tests {
 
     #[test]
     fn rejects_truncated_extra_and_unrecognized_actions() {
-        let mut packet = [0; 75];
+        let mut packet = [0; 79];
         packet[1] = 4;
-        for (tag, len) in [(2, 42), (3, 74)] {
+        for (tag, len) in [(2, 46), (3, 78), (4, 50)] {
             packet[0] = tag;
             for n in 0..=packet.len() {
                 assert_eq!(action(&packet[..n]).is_some(), n == len);
@@ -248,7 +299,7 @@ mod tests {
             packet[1] = 9;
             assert!(action(&packet[..len]).is_none());
             packet[1] = 4;
-            packet[0] = 4;
+            packet[0] = 5;
             assert!(action(&packet[..len]).is_none());
         }
     }
@@ -282,6 +333,31 @@ mod tests {
     }
 
     #[test]
+    fn combat_retains_distant_coordinates_and_quantizes_animation() {
+        let feet = Position::new(I64Vec3::new(FAR, 6, -FAR), vec3(0.5, 0., 0.25));
+        let mut viewer = Fighter::new(1, feet);
+        viewer.kills = 257;
+        viewer.deaths = 7;
+        let flier = Monster {
+            id: 258,
+            kind: 2,
+            health: 4,
+            feet,
+            yaw: 1.25,
+            hurt: 0.5,
+            attack: 1.,
+        };
+        let mut out = vec![];
+        combat(&mut out, &viewer, [&flier].into_iter());
+        assert_eq!(out.len(), 12 + 48);
+        assert_eq!(out[..12], [11, 10, 1, 1, 0, 0, 7, 0, 0, 0, 1, 0]);
+        assert_eq!(out[12..20], [2, 1, 0, 0, 2, 4, 128, 255]);
+        assert_eq!(out[20..28], FAR.to_le_bytes());
+        assert_eq!(out[36..44], (-FAR).to_le_bytes());
+        assert_eq!(out[56..], flier.yaw.to_le_bytes());
+    }
+
+    #[test]
     fn server_headers_and_variable_record_boundaries_match_the_wire() {
         let change = Edit {
             cell: I64Vec3::new(-FAR, 1, FAR),
@@ -291,7 +367,7 @@ mod tests {
         let mut start = welcome(42, u32::MAX, true, 256, 0x010203);
         assert_eq!(
             start,
-            [17, 13, 42, 0, 0, 0, 255, 255, 255, 255, 1, 0, 1, 3, 2, 1, 0]
+            [17, 14, 42, 0, 0, 0, 255, 255, 255, 255, 1, 0, 1, 3, 2, 1, 0]
         );
         snapshot(&mut start, &change);
         assert_eq!(start.len(), 46);

@@ -1,6 +1,6 @@
-// Voxel42 protocol 13. Integer coordinates stay BigInt through the WASM
+// Voxel42 protocol 14. Integer coordinates stay BigInt through the WASM
 // boundary. Only offsets within a block and view angles are floating point.
-const VERSION = 13;
+const VERSION = 14;
 export const DAY_SECONDS = 20 * 60;
 
 export function encodeHello(radius, coords = null) {
@@ -24,18 +24,26 @@ function action(tag, length, pose, radius) {
     view.setFloat32(26 + 4*i, pose.feet[i], true);
   }
   view.setFloat32(38, pose.yaw, true);
+  // Echo the last life seen so a delayed move cannot undo a respawn.
+  view.setUint32(42, pose.deaths ?? 0, true);
   return view;
 }
 
 export function encodeMove(pose, radius) {
-  return action(2, 42, pose, radius).buffer;
+  return action(2, 46, pose, radius).buffer;
 }
 
 export function encodeEdit(pose, radius, cell, value) {
-  const view = action(3, 74, pose, radius);
-  view.setFloat32(42, pose.pitch, true);
-  for (let i = 0; i < 3; i++) view.setBigInt64(46 + 8*i, cell[i], true);
-  view.setUint32(70, value, true);
+  const view = action(3, 78, pose, radius);
+  view.setFloat32(46, pose.pitch, true);
+  for (let i = 0; i < 3; i++) view.setBigInt64(50 + 8*i, cell[i], true);
+  view.setUint32(74, value, true);
+  return view.buffer;
+}
+
+export function encodeAttack(pose, radius) {
+  const view = action(4, 50, pose, radius);
+  view.setFloat32(46, pose.pitch, true);
   return view.buffer;
 }
 
@@ -94,6 +102,28 @@ export function decodeFrame(bytes) {
       }
       case 9: records.push({ type: "harvest", id: u16() }); break;
       case 10: records.push({ type: "clock", clock: clock() }); break;
+      case 11: {
+        const hearts = u8(), kills = u32(), deaths = u32(), count = u16();
+        if (hearts < 1 || hearts > 10 || p + count * 48 > view.byteLength) {
+          throw new RangeError("Invalid combat snapshot");
+        }
+        const ids = new Uint32Array(count);
+        const blocks = new BigInt64Array(3 * count);
+        const poses = new Float32Array(8 * count);
+        for (let i = 0; i < count; i++) {
+          ids[i] = u32();
+          const k = i * 8;
+          poses[k + 4] = u8(); // species
+          poses[k + 5] = u8(); // health
+          poses[k + 6] = u8() / 255; // hurt
+          poses[k + 7] = u8() / 255; // attack
+          for (let j = 0; j < 3; j++) blocks[3 * i + j] = i64();
+          for (let j = 0; j < 4; j++) poses[k + j] = f32();
+        }
+        records.push({ type: "combat", hearts, kills, deaths, ids, blocks, poses });
+        break;
+      }
+      case 12: records.push({ type: "hit", kind: u8() }); break;
       default: throw new Error("Unknown server record");
     }
   }

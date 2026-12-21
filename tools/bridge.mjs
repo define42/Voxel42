@@ -51,7 +51,7 @@ async function join(browser, url, side, startupDelay = 0) {
   assert.ok(await page.locator("#sun-position").isDisabled(), "Online time controls must be locked");
   assert.ok(sent.every(Buffer.isBuffer));
   const radius = Number(new URL(url).searchParams.get("distance") || 4);
-  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 13, radius]);
+  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 14, radius]);
   const records = type => frames.flatMap(frame => frame.records.filter(r => r.type === type));
   const lastMove = () => sent.findLast(b => b[0] === 2);
   let dy = 0;
@@ -66,7 +66,7 @@ async function join(browser, url, side, startupDelay = 0) {
       await tick();
       await sleep(100);
       const pose = lastMove();
-      assert.equal(pose.length, 42);
+      assert.equal(pose.length, 46);
       return [0,1,2].map(i => Number(pose.readBigInt64LE(2 + 8*i)) + pose.readFloatLE(26 + 4*i));
     },
     async aim(length) {
@@ -111,6 +111,12 @@ export async function testBridge(url, restart, extraArgs = []) {
     assert.deepEqual(first.snapshot(), []);
     assert.equal(second.welcome.count, 2);
     await until(() => pair.every((p,i) => p.records("player").some(r => r.id === pair[1-i].welcome.id)), "both avatars");
+    await until(() => pair.every(p => p.records("combat").length), "both combat rosters");
+    const [left, right] = pair.map(p => p.records("combat")[0]);
+    assert.equal(left.hearts, 10);
+    assert.equal(right.hearts, 10);
+    assert.deepEqual([...left.ids].sort(), [...right.ids].sort());
+    assert.deepEqual([...left.ids].map((_, i) => left.poses[i*8 + 4]).sort(), [0, 1, 2]);
     await until(async () => await first.page.locator("#population").textContent() === "2 online", "population");
     for (const [i, client] of pair.entries()) {
       const [,y,z] = await client.walk(7);
