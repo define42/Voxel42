@@ -8,7 +8,7 @@ use voxel42_world::{
     player::Position,
 };
 
-const VERSION: u8 = 14;
+const VERSION: u8 = 15;
 const MIN_RADIUS: u8 = 2;
 pub const MAX_RADIUS: u8 = 8;
 
@@ -179,8 +179,9 @@ pub(super) fn combat<'a>(
     let mut count = 0u16;
     for m in monsters.take(usize::from(u16::MAX)) {
         out.extend(m.id.to_le_bytes());
+        // Two species bits, five appearance bits, and a projectile flag.
         out.extend([
-            m.kind,
+            m.kind | (m.variant << 2) | (u8::from(m.projectile) << 7),
             m.health,
             (m.hurt * 255.).round() as u8,
             (m.attack * 255.).round() as u8,
@@ -192,7 +193,7 @@ pub(super) fn combat<'a>(
         // A small head turn would otherwise resend the entire visible
         // roster. Snap regular headings to 128 directions. Positions,
         // attacks and damage still keep their full precision.
-        let yaw = if m.attack > 0. || m.hurt > 0. {
+        let yaw = if m.attack > 0. || m.hurt > 0. || m.health == 0 || m.projectile {
             m.yaw
         } else {
             const TURN: f32 = std::f32::consts::TAU / 128.;
@@ -351,6 +352,8 @@ mod tests {
         let flier = Monster {
             id: 258,
             kind: 2,
+            variant: 31,
+            projectile: false,
             health: 4,
             feet,
             yaw: 1.25,
@@ -361,10 +364,28 @@ mod tests {
         combat(&mut out, &viewer, [&flier].into_iter());
         assert_eq!(out.len(), 12 + 48);
         assert_eq!(out[..12], [11, 10, 1, 1, 0, 0, 7, 0, 0, 0, 1, 0]);
-        assert_eq!(out[12..20], [2, 1, 0, 0, 2, 4, 128, 255]);
+        assert_eq!(out[12..20], [2, 1, 0, 0, 126, 4, 128, 255]);
         assert_eq!(out[20..28], FAR.to_le_bytes());
         assert_eq!(out[36..44], (-FAR).to_le_bytes());
         assert_eq!(out[56..], flier.yaw.to_le_bytes());
+
+        let shot = Monster {
+            id: 259,
+            projectile: true,
+            ..flier
+        };
+        let body = Monster {
+            health: 0,
+            attack: 0.,
+            hurt: 0.,
+            ..flier
+        };
+        out.clear();
+        combat(&mut out, &viewer, [&body, &shot].into_iter());
+        assert_eq!(out.len(), 12 + 2 * 48);
+        assert_eq!(out[16..20], [126, 0, 0, 0]);
+        assert_eq!(out[56..60], flier.yaw.to_le_bytes());
+        assert_eq!(out[64..68], [254, 4, 128, 255]);
 
         let resting = |yaw| {
             let mut out = vec![];
@@ -391,7 +412,7 @@ mod tests {
         let mut start = welcome(42, u32::MAX, true, 256, 0x010203);
         assert_eq!(
             start,
-            [17, 14, 42, 0, 0, 0, 255, 255, 255, 255, 1, 0, 1, 3, 2, 1, 0]
+            [17, 15, 42, 0, 0, 0, 255, 255, 255, 255, 1, 0, 1, 3, 2, 1, 0]
         );
         snapshot(&mut start, &change);
         assert_eq!(start.len(), 46);

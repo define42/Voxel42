@@ -1,6 +1,7 @@
 // Combat effects only follow confirmed results. The swing itself starts
 // immediately, even while the next room snapshot is in flight.
 const names = ["Mireling", "Cinderhorn", "Riftwing"];
+const sizes = ["", "Small ", "Large ", "Giant "];
 const el = id => document.getElementById(id);
 
 export function combatHud(game, sound, notify, saveRespawn) {
@@ -11,7 +12,7 @@ export function combatHud(game, sound, notify, saveRespawn) {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const touch = matchMedia("(pointer: coarse)");
   let health = 10, kills = 0, deaths = 0, lastHit;
-  let previous = 0, previousHp = 0, inReach = false;
+  let previous = 0, previousHp = 0, previousSize = 0, inReach = false;
   let revivalTimer, nextSwing = 0, reverse = false;
 
   function hit(kind) {
@@ -45,7 +46,7 @@ export function combatHud(game, sound, notify, saveRespawn) {
       }
     },
     update(resetInput) {
-      const [hp, count, falls, species, lifeLeft, maximum, near] = game.combat_info();
+      const [hp, count, falls, species, lifeLeft, maximum, near, size] = game.combat_info();
       if (hp !== health || falls !== deaths) {
         meter.setAttribute("aria-valuenow", hp);
         for (let i = 0; i < hearts.length; i++) hearts[i].classList.toggle("empty", i >= hp);
@@ -69,11 +70,11 @@ export function combatHud(game, sound, notify, saveRespawn) {
         el("kills").textContent = count;
         notify((names[lastHit] || "Monster") + " defeated");
       }
-      if (species !== previous || lifeLeft !== previousHp || near !== inReach) {
+      if (species !== previous || lifeLeft !== previousHp || size !== previousSize || near !== inReach) {
         enemy.hidden = !species;
         el("crosshair").classList.toggle("hostile", !!near);
         if (species) {
-          enemy.querySelector("strong").textContent = names[species - 1];
+          enemy.querySelector("strong").textContent = sizes[size] + names[species - 1];
           enemy.querySelector("span").textContent = lifeLeft + " / " + maximum;
           if (life.childElementCount !== maximum) {
             life.replaceChildren(...Array.from({length: maximum}, () => document.createElement("i")));
@@ -85,6 +86,7 @@ export function combatHud(game, sound, notify, saveRespawn) {
         }
         previous = species;
         previousHp = lifeLeft;
+        previousSize = size;
         inReach = near;
       }
       return !!species;

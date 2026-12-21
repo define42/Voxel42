@@ -1,6 +1,7 @@
-// Voxel42 protocol 14. Integer coordinates stay BigInt through the WASM
+// Voxel42 protocol 15. Integer coordinates stay BigInt through the WASM
 // boundary. Only offsets within a block and view angles are floating point.
-const VERSION = 14;
+const VERSION = 15;
+export const MONSTER_STRIDE = 9;
 export const DAY_SECONDS = 20 * 60;
 
 export function encodeHello(radius, coords = null) {
@@ -109,12 +110,14 @@ export function decodeFrame(bytes) {
         }
         const ids = new Uint32Array(count);
         const blocks = new BigInt64Array(3 * count);
-        const poses = new Float32Array(8 * count);
+        const poses = new Float32Array(MONSTER_STRIDE * count);
         for (let i = 0; i < count; i++) {
           ids[i] = u32();
-          const k = i * 8;
-          poses[k + 4] = u8(); // species
-          poses[k + 5] = u8(); // health
+          const k = i * MONSTER_STRIDE;
+          const flags = u8();
+          poses[k + 4] = flags & 3; // species
+          poses[k + 8] = flags >> 2; // five appearance bits and a projectile flag
+          poses[k + 5] = u8(); // zero for dead monsters
           poses[k + 6] = u8() / 255; // hurt
           poses[k + 7] = u8() / 255; // attack
           for (let j = 0; j < 3; j++) blocks[3 * i + j] = i64();

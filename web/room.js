@@ -1,4 +1,4 @@
-import { DAY_SECONDS, decodeFrame, encodeAttack, encodeEdit, encodeHello, encodeMove } from "./wire.js";
+import { DAY_SECONDS, MONSTER_STRIDE, decodeFrame, encodeAttack, encodeEdit, encodeHello, encodeMove } from "./wire.js";
 
 // Account for time spent compiling WASM and warming up the GPU after the
 // welcome arrived. Use elapsed time only, independent of the device's date.
@@ -130,8 +130,7 @@ function play(socket, game, id, population, callbacks) {
     game.set_players(ids, blocks, poses);
   }
 
-  // Snap health, attacks and new creatures immediately. Blend just the
-  // movement between snapshots of the same creature in the same life.
+  // Only blend living monsters. Shots and bodies follow the server's timing.
   let combat, deaths = 0;
   function updateCombat(next, now) {
     const previous = combat;
@@ -144,9 +143,11 @@ function play(socket, game, id, population, callbacks) {
       callbacks.respawn?.();
     } else if (previous) {
       for (let i = 0; i < next.ids.length; i++) {
+        const k = MONSTER_STRIDE * i;
+        if (!next.poses[k + 5] || (next.poses[k + 8] & 32)) continue;
         const old = previous.ids.indexOf(next.ids[i]);
         if (old < 0) continue;
-        const k = 8 * i, l = 8 * old;
+        const l = MONSTER_STRIDE * old;
         for (let j = 0; j < 4; j++) {
           let delta = previous.display[l + j] - next.poses[k + j];
           if (j === 3) delta = Math.atan2(Math.sin(delta), Math.cos(delta));
@@ -168,7 +169,7 @@ function play(socket, game, id, population, callbacks) {
     const { hearts, kills, ids, blocks, poses, from, display } = combat;
     if (from) {
       const t = Math.max(0, Math.min(1, (now - combat.start) / combat.duration));
-      for (let i = 0; i < poses.length; i += 8) {
+      for (let i = 0; i < poses.length; i += MONSTER_STRIDE) {
         for (let j = i; j < i + 4; j++) display[j] = from[j] + t * (poses[j] - from[j]);
       }
       if (t === 1) combat.from = null;

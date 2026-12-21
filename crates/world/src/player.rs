@@ -44,7 +44,6 @@ impl Position {
 }
 
 // Body extents relative to the center of the player's feet, in blocks.
-const MIN: Vec3 = Vec3::new(-0.3, 0.0, -0.3);
 const MAX: Vec3 = Vec3::new(0.3, 1.8, 0.3);
 
 const EPS: f32 = 1e-5;
@@ -64,31 +63,39 @@ pub fn in_water(world: &World, p: Position) -> bool {
     water_interval(world, p.block, p.offset).contains(&p.offset.y)
 }
 
-/// Columns touched by the body, excluding mere contact along a grid line.
-fn footprint(feet: Vec3) -> impl Iterator<Item = I64Vec3> {
-    let lo = (feet + MIN + EPS).floor().as_i64vec3();
-    let hi = (feet + MAX - EPS).floor().as_i64vec3();
-    (lo.x..=hi.x).flat_map(move |x| (lo.z..=hi.z).map(move |z| I64Vec3::new(x, 0, z)))
+#[derive(Clone, Copy)]
+struct Bounds {
+    min: Vec3,
+    max: Vec3,
 }
 
-/// Solid vertical interval over the part of this nonempty cell covered by
-/// the player. Thickness is monotone in X and Z even on folded corners, so
-/// its maximum lies at one corner of the clipped footprint.
-fn interval(block: Block, feet: Vec3) -> [f32; 2] {
-    if block.shape() == Shape::Cube {
-        return [0., 1.];
+impl Bounds {
+    /// Columns touched by the body, excluding mere contact along a grid line.
+    fn footprint(self, feet: Vec3) -> impl Iterator<Item = I64Vec3> {
+        let lo = (feet + self.min + EPS).floor().as_i64vec3();
+        let hi = (feet + self.max - EPS).floor().as_i64vec3();
+        (lo.x..=hi.x).flat_map(move |x| (lo.z..=hi.z).map(move |z| I64Vec3::new(x, 0, z)))
     }
-    let lo = (feet + MIN).clamp(Vec3::ZERO, Vec3::ONE);
-    let hi = (feet + MAX).clamp(Vec3::ZERO, Vec3::ONE);
-    let thickness = block
-        .thickness(lo.x, lo.z)
-        .max(block.thickness(hi.x, lo.z))
-        .max(block.thickness(lo.x, hi.z))
-        .max(block.thickness(hi.x, hi.z));
-    if block.inverted() {
-        [1. - thickness, 1.]
-    } else {
-        [0., thickness]
+
+    /// Solid vertical interval over the part of this nonempty cell covered by
+    /// the player. Thickness is monotone in X and Z even on folded corners, so
+    /// its maximum lies at one corner of the clipped footprint.
+    fn interval(self, block: Block, feet: Vec3) -> [f32; 2] {
+        if block.shape() == Shape::Cube {
+            return [0., 1.];
+        }
+        let lo = (feet + self.min).clamp(Vec3::ZERO, Vec3::ONE);
+        let hi = (feet + self.max).clamp(Vec3::ZERO, Vec3::ONE);
+        let thickness = block
+            .thickness(lo.x, lo.z)
+            .max(block.thickness(hi.x, lo.z))
+            .max(block.thickness(lo.x, hi.z))
+            .max(block.thickness(hi.x, hi.z));
+        if block.inverted() {
+            [1. - thickness, 1.]
+        } else {
+            [0., thickness]
+        }
     }
 }
 
@@ -96,12 +103,22 @@ pub struct Player {
     pub feet: Position,
     pub grounded: bool,
     vertical_speed: f32,
+    bounds: Bounds,
 }
 
 impl Player {
     pub fn new(feet: impl Into<Position>) -> Self {
+        Self::with_dimensions(feet.into(), MAX.x, MAX.y)
+    }
+
+    /// The same swept ramp and wall collision serves every grounded creature.
+    pub(crate) fn with_dimensions(feet: Position, radius: f32, height: f32) -> Self {
         Self {
-            feet: feet.into(),
+            feet,
+            bounds: Bounds {
+                min: Vec3::new(-radius, 0., -radius),
+                max: Vec3::new(radius, height, radius),
+            },
             grounded: false,
             vertical_speed: 0.0,
         }
@@ -114,7 +131,7 @@ impl Player {
     /// Blocks touching the outside of the body are safe to place.
     pub fn overlaps(&self, block: I64Vec3) -> bool {
         let feet = self.feet.relative_to(block);
-        feet.cmpgt(-MAX).all() && feet.cmplt(Vec3::ONE - MIN).all()
+        feet.cmpgt(-self.bounds.max).all() && feet.cmplt(Vec3::ONE - self.bounds.min).all()
     }
 
     pub fn overlaps_block(&self, cell: I64Vec3, block: Block) -> bool {
@@ -122,8 +139,8 @@ impl Player {
             return false;
         }
         let feet = self.feet.relative_to(cell);
-        let [bottom, top] = interval(block, feet);
-        feet.y < top - EPS && feet.y + MAX.y > bottom + EPS
+        let [bottom, top] = self.bounds.interval(block, feet);
+        feet.y < top - EPS && feet.y + self.bounds.max.y > bottom + EPS
     }
 
     /// Advance by `dt` seconds with a world-space movement input of length 0..1.
@@ -135,7 +152,7 @@ impl Player {
     // flows. Using the feet's block as the origin keeps this exact far away.
     fn immersion(&self, world: &World) -> f32 {
         let feet = self.feet.offset.y;
-        let head = feet + MAX.y;
+        let head = feet + self.bounds.max.y;
         let mut depth = 0.;
         for layer in 0..head.ceil() as i64 {
             let cell = self.feet.block + I64Vec3::Y * layer;
@@ -218,7 +235,12 @@ impl Player {
         // Split at the leading edge's next grid plane. We must finish climbing
         // a slope before testing the vertical face of the next cell, even when
         // both contacts happen in the same substep.
-        let edge = self.feet.offset[axis] + if delta > 0. { MAX[axis] } else { MIN[axis] };
+        let edge = self.feet.offset[axis]
+            + if delta > 0. {
+                self.bounds.max[axis]
+            } else {
+                self.bounds.min[axis]
+            };
         let to_edge = if delta > 0. {
             edge.ceil()
         } else {
@@ -245,8 +267,8 @@ impl Player {
         let mut floor = f32::NEG_INFINITY;
         let mut ceiling = f32::INFINITY;
         let lo = (start.y - drop - EPS).floor() as i64;
-        let hi = (start.y + MAX.y + rise - EPS).floor() as i64;
-        for column in footprint(end) {
+        let hi = (start.y + self.bounds.max.y + rise - EPS).floor() as i64;
+        for column in self.bounds.footprint(end) {
             for y in lo..=hi {
                 let cell = column.with_y(y);
                 let block = world.get(self.feet.block + cell);
@@ -254,12 +276,13 @@ impl Player {
                     continue;
                 }
                 let base = cell.as_vec3();
-                let [bottom, top] = interval(block, end - base);
-                let head = start.y + MAX.y - EPS;
+                let [bottom, top] = self.bounds.interval(block, end - base);
+                let head = start.y + self.bounds.max.y - EPS;
                 // Compare against the final head height after following the
                 // floor. The ceiling and floor can descend together.
                 if base.y + bottom >= head
-                    || (block.inverted() && base.y + interval(block, start - base)[0] >= head)
+                    || (block.inverted()
+                        && base.y + self.bounds.interval(block, start - base)[0] >= head)
                 {
                     ceiling = ceiling.min(base.y + bottom);
                     continue;
@@ -271,7 +294,7 @@ impl Player {
                 if top > start.y + EPS
                     && (self.vertical_speed > 0.
                         || top > start.y + rise + EPS
-                        || base.y + interval(block, start - base)[1] > start.y + EPS)
+                        || base.y + self.bounds.interval(block, start - base)[1] > start.y + EPS)
                 {
                     return false;
                 }
@@ -281,7 +304,7 @@ impl Player {
         if floor >= start.y - drop - EPS {
             end.y = floor;
         }
-        if end.y + MAX.y > ceiling + EPS {
+        if end.y + self.bounds.max.y > ceiling + EPS {
             return false;
         }
         self.feet = Position::new(self.feet.block, end);
@@ -295,17 +318,17 @@ impl Player {
         // Sweep every layer crossed by the leading face. A thin wedge may
         // be crossed entirely before the head or feet reach the next cell.
         let rising = delta > 0.;
-        let edge = if rising { MAX.y } else { 0. };
+        let edge = if rising { self.bounds.max.y } else { 0. };
         let lo = (start.y.min(end.y) + edge).floor() as i64;
         let hi = (start.y.max(end.y) + edge).floor() as i64;
-        for column in footprint(start) {
+        for column in self.bounds.footprint(start) {
             for y in lo..=hi {
                 let cell = column.with_y(y);
                 let block = world.get(self.feet.block + cell);
                 if !block.is_solid() {
                     continue;
                 }
-                let [bottom, top] = interval(block, start - cell.as_vec3());
+                let [bottom, top] = self.bounds.interval(block, start - cell.as_vec3());
                 if rising {
                     let limit = y as f32 + bottom - edge;
                     if limit <= end.y && limit >= start.y - EPS {

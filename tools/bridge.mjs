@@ -8,7 +8,7 @@ import { createServer } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
-import { DAY_SECONDS, decodeFrame } from "../web/wire.js";
+import { DAY_SECONDS, MONSTER_STRIDE, decodeFrame } from "../web/wire.js";
 
 async function until(check, label, attempts = 200) {
   for (let i = 0; i < attempts; i++) {
@@ -51,7 +51,7 @@ async function join(browser, url, side, startupDelay = 0) {
   assert.ok(await page.locator("#sun-position").isDisabled(), "Online time controls must be locked");
   assert.ok(sent.every(Buffer.isBuffer));
   const radius = Number(new URL(url).searchParams.get("distance") || 4);
-  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 14, radius]);
+  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 15, radius]);
   const records = type => frames.flatMap(frame => frame.records.filter(r => r.type === type));
   const lastMove = () => sent.findLast(b => b[0] === 2);
   let dy = 0;
@@ -119,7 +119,9 @@ export async function testBridge(url, restart, extraArgs = []) {
     // must see the very same three monsters at the crossing.
     const crossing = r => [...r.ids].flatMap((id, i) => {
       const [x, ,z] = r.blocks.subarray(i * 3, i * 3 + 3);
-      return x >= -12n && x < 12n && z >= -8n && z < 16n ? [[r.poses[i * 8 + 4], id]] : [];
+      const k = i * MONSTER_STRIDE;
+      if (r.poses[k + 8] & 32) return [];
+      return x >= -12n && x < 12n && z >= -8n && z < 16n ? [[r.poses[k + 4], id, r.poses[k + 8]]] : [];
     }).sort();
     assert.deepEqual(crossing(left), crossing(right));
     assert.deepEqual(crossing(left).map(([kind]) => kind), [0, 1, 2]);

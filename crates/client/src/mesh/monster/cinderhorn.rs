@@ -22,9 +22,9 @@ pub(super) fn cinderhorn(m: &mut Model<'_>, t: f32, distance: f32, pace: f32, st
             let stance = if front { 6.5 + brace } else { 5.2 };
             let swing = s * end * pace;
             let hoof = vec3(
-                s * stance,
-                1.6 + (swing * gait.cos()).max(0.) * 2.4,
-                1.2 + end * 5.9 + swing * gait.sin() * 2.4,
+                s * stance + m.fall * 1.1,
+                1.6 + (swing * gait.cos()).max(0.) * 2.4 + (2. + s) * m.fall,
+                1.2 + end * 5.9 + swing * gait.sin() * 2.4 + end * (4.4 + 1.5 * s) * m.fall,
             );
             let hip = vec3(s * (stance - 0.5), 12. + heave - brace, 1.2 + end * 5.);
             let knee = hip.lerp(hoof, 0.56) + Vec3::Z * end * 1.4;
@@ -74,10 +74,10 @@ pub(super) fn cinderhorn(m: &mut Model<'_>, t: f32, distance: f32, pace: f32, st
     // Lower the skull to bring the swept horns level with the target.
     let lunge = strike * strike;
     m.origin += m.rotation * vec3(0., 14.2 - strike * 1.4, -2.8 - lunge * 1.7);
-    let pitch = 0.1 + breath * 0.035 - strike * 0.38 + m.flinch * 0.2;
+    let pitch = 0.1 + breath * 0.035 - strike * 0.38 + m.flinch * 0.2 - m.fall * 0.43;
     m.joint(Vec3::ZERO, Quat::from_rotation_x(pitch), |m| {
         skull(m);
-        jaw(m, 0.045 + breath * 0.04 + 0.35 * strike);
+        jaw(m, 0.045 + breath * 0.04 + 0.35 * strike + 0.24 * m.fall);
     });
 }
 

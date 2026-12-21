@@ -8,6 +8,8 @@ struct Creature {
     batch: Batch,
     feet: Position,
     kind: u8,
+    variant: u8,
+    projectile: bool,
     pose: [f32; 5],
     distance: f32,
     pace: f32,
@@ -56,10 +58,7 @@ impl Monsters {
             let delta = m.feet.relative_to(eye.block) - eye.offset;
             // Terrain and atmospheric fade use horizontal distance. Keep
             // space for a wing intersecting the edge of the visible area.
-            if m.health == 0
-                || m.kind > 2
-                || delta.with_y(0.).length_squared() > (radius + 2.).powi(2)
-            {
+            if m.kind > 2 || delta.with_y(0.).length_squared() > (radius + 2.).powi(2) {
                 continue;
             }
             let key = chunk_of(m.feet.block);
@@ -68,13 +67,19 @@ impl Monsters {
             }
             if let Some(rig) = self.live.get_mut(&m.id)
                 && rig.kind == m.kind
+                && rig.variant == m.variant
+                && rig.projectile == m.projectile
             {
                 rig.seen = true;
                 let step = m.feet.relative_to(rig.feet.block) - rig.feet.offset;
                 rig.feet = m.feet;
-                let distance = step.with_y(0.).length().min(1.);
-                rig.distance = (rig.distance + distance) % (std::f32::consts::TAU * 10.);
-                rig.pace = rig.pace.max((distance * 24.).min(1.));
+                if !m.projectile && m.health > 0 {
+                    let distance = step.with_y(0.).length().min(1.);
+                    rig.distance = (rig.distance + distance) % (std::f32::consts::TAU * 10.);
+                    rig.pace = rig.pace.max((distance * 24.).min(1.));
+                } else {
+                    rig.pace = 0.;
+                }
                 let close = delta.length_squared() <= 24. * 24.;
                 rig.moved |= step != Vec3::ZERO;
                 if close || far_tick.is_some() {
@@ -83,10 +88,15 @@ impl Monsters {
                 let Some(dt) = (if close { close_tick } else { far_tick }) else {
                     continue;
                 };
-                // Skip distant breathing. Preserve wingbeats and capture
-                // the final rest pose after walking, attacking or taking damage.
+                // Skip distant breathing and all idle motion on corpses.
+                // Distant shots keep the same trail while their origin moves.
                 let pose = [m.yaw, m.attack, m.hurt, rig.pace, f32::from(m.health)];
-                if !close && m.kind != 2 && rig.pace == 0. && rig.pose == pose {
+                let moving = if m.projectile {
+                    close
+                } else {
+                    m.health > 0 && (close || m.kind == 2 || rig.pace > 0.)
+                };
+                if !moving && rig.pose == pose {
                     continue;
                 }
                 rig.pose = pose;
@@ -103,6 +113,8 @@ impl Monsters {
                         batch: Batch::upload(device, &self.scratch),
                         feet: m.feet,
                         kind: m.kind,
+                        variant: m.variant,
+                        projectile: m.projectile,
                         pose: [m.yaw, m.attack, m.hurt, 0., f32::from(m.health)],
                         distance: 0.,
                         pace: 0.,

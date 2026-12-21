@@ -1,8 +1,11 @@
+mod behavior;
 use super::*;
 use crate::{
     SIDE, chunk_of, in_bounds, noise, spawn,
     terrain::habitat::{REGION_OFFSET, REGION_SIZE, wild_home},
 };
+use behavior::Mind;
+pub(super) use behavior::Shot;
 use glam::{I64Vec2, I64Vec3, Vec3Swizzles, i64vec3};
 
 pub(super) type Region = [i64; 2];
@@ -20,7 +23,7 @@ pub(super) struct Pack {
 
 pub(super) struct Slot {
     pub id: HomeId,
-    home: Position,
+    resident: Monster,
     pub live: Option<Actor>,
 }
 
@@ -28,10 +31,23 @@ impl Pack {
     fn new(world: &World, key: Region) -> Self {
         let [x, z] = key;
         let mut slots = Vec::new();
-        let mut add = |kind, home| {
+        let mut add = |kind: u8, home: Position| {
+            let id = HomeId { x, z, kind };
+            let mut resident = Monster {
+                id: 0,
+                kind,
+                feet: home,
+                variant: appearance(world.seed(), id),
+                projectile: false,
+                yaw: (noise(home.block) % 360) as f32 * std::f32::consts::PI / 180.,
+                health: 0,
+                hurt: 0.,
+                attack: 0.,
+            };
+            resident.health = resident.max_health();
             slots.push(Slot {
-                id: HomeId { x, z, kind },
-                home,
+                id,
+                resident,
                 live: None,
             })
         };
@@ -80,7 +96,25 @@ impl Pack {
     }
 }
 
+// A home always produces the same creature, even if visited in a different
+// order. The three residents at the crossing are deliberately different.
+fn appearance(seed: Option<u32>, id: HomeId) -> u8 {
+    if [id.x, id.z] == [0, 0] {
+        return [0, 2, 5][id.kind as usize];
+    }
+    let salt = i64::from(seed.unwrap_or(0)) * 4 + i64::from(id.kind);
+    let roll = noise(i64vec3(id.x, salt, id.z));
+    let size = match roll % 10 {
+        0..=1 => 1,
+        2..=5 => 0,
+        6..=8 => 2,
+        _ => 3,
+    };
+    size | (((roll >> 8) as u8 & 7) << 2)
+}
+
 pub(super) struct Actor {
+    mind: Mind,
     pub body: Monster,
     home: Position,
     walker: Player,
@@ -142,6 +176,12 @@ impl Combat {
         }
         self.stream(world, views);
         self.monsters.clear();
+        self.shots.retain_mut(|shot| {
+            let key = region(shot.body.feet.block);
+            nearby
+                .get(&key)
+                .is_some_and(|observers| shot.step(world, players, observers, dt))
+        });
         for (key, pack) in &mut self.packs {
             let observers = nearby.get(key).map_or(&[][..], Vec::as_slice);
             for slot in &mut pack.slots {
@@ -154,7 +194,18 @@ impl Combat {
                     self.serial = self.serial.wrapping_add(1);
                     // Publish the exact home first, even if a player is
                     // already close enough for a chase on the next tick.
-                    let actor = Actor::new(self.serial, slot.id.kind as usize, slot.home);
+                    let body = Monster {
+                        id: self.serial,
+                        ..slot.resident
+                    };
+                    let seed = self.now_ms
+                        ^ (u64::from(noise(body.feet.block)) << 32)
+                        ^ u64::from(self.serial);
+                    // Let a new player learn to strike on the first nearby
+                    // Mireling. Subsequent encounters use the full set of tactics.
+                    let starter = slot.id == FIRST_MIRELING && !self.met_mireling;
+                    self.met_mireling |= starter;
+                    let actor = Actor::new(body, seed, starter);
                     self.monsters.push(actor.body);
                     slot.live = Some(actor);
                     continue;
@@ -162,7 +213,14 @@ impl Combat {
                 let actor = slot.live.as_mut().unwrap();
                 if !observers.is_empty()
                     && resident(world, actor.body.feet.block)
-                    && !actor.tick(world, players, observers, dt)
+                    && !actor.tick(
+                        world,
+                        players,
+                        observers,
+                        dt,
+                        &mut self.shots,
+                        &mut self.serial,
+                    )
                 {
                     self.cooldowns
                         .insert(slot.id, self.now_ms.saturating_add(RESPAWN_MS));
@@ -172,6 +230,9 @@ impl Combat {
                 self.monsters.push(actor.body);
             }
         }
+        self.monsters
+            .extend(self.shots.iter().map(|shot| shot.body));
+        self.show_corpses();
     }
 }
 
@@ -182,11 +243,11 @@ fn resident(world: &World, p: I64Vec3) -> bool {
 // Sites are immutable. If a builder blocks the spawn or removes the floor,
 // try the very same site later. Saved edits are available after eviction.
 fn can_spawn(world: &World, slot: &Slot, players: &[Fighter], observers: &[usize]) -> bool {
-    let p = slot.home.block;
-    let kind = slot.id.kind as usize;
+    let body = slot.resident;
+    let p = body.feet.block;
     if observers.iter().any(|&i| {
-        let d = players[i].feet.relative_to(p) - slot.home.offset;
-        d.xz().abs().max_element() < RADIUS[kind] + 0.3 && d.y < HEIGHT[kind] && d.y > -1.8
+        let d = players[i].feet.relative_to(p) - body.feet.offset;
+        d.xz().abs().max_element() < body.radius() + 0.3 && d.y < body.height() && d.y > -1.8
     }) {
         return false;
     }
@@ -203,7 +264,7 @@ fn can_spawn(world: &World, slot: &Slot, players: &[Fighter], observers: &[usize
     if slot.id.kind != 2 && block(p - I64Vec3::Y).is_some_and(|b| !b.is_solid()) {
         return false;
     }
-    clear_body(slot.home, kind, |cell| {
+    clear_body(body.feet, body.radius(), body.height(), |cell| {
         !block(cell).is_some_and(|b| b.is_solid() || b.is_water())
     })
 }
@@ -216,150 +277,39 @@ fn sanctuary(feet: Position) -> bool {
 }
 
 impl Actor {
-    fn new(id: u32, kind: usize, feet: Position) -> Self {
+    fn new(body: Monster, seed: u64, starter: bool) -> Self {
         Self {
-            body: Monster {
-                id,
-                kind: kind as u8,
-                feet,
-                yaw: (noise(feet.block) % 360) as f32 * std::f32::consts::PI / 180.,
-                health: MAX_HEALTH[kind],
-                hurt: 0.,
-                attack: 0.,
-            },
-            home: feet,
-            walker: Player::new(feet),
+            mind: Mind::new(seed, starter),
+            body,
+            home: body.feet,
+            walker: Player::with_dimensions(body.feet, body.radius(), body.height()),
             recovery: 0.75,
             charge: None,
         }
     }
-
-    fn tick(
-        &mut self,
-        world: &World,
-        players: &mut [Fighter],
-        observers: &[usize],
-        dt: f32,
-    ) -> bool {
-        let kind = self.body.kind as usize;
-        let feet = self.body.feet;
-        self.body.attack = (self.body.attack - dt * 3.).max(0.);
-        self.body.hurt = (self.body.hurt - dt * 4.).max(0.);
-        self.recovery = (self.recovery - dt).max(0.);
-        let chest = Position::new(feet.block, feet.offset + Vec3::Y * HEIGHT[kind] * 0.6);
-        let mut look = None;
-        let mut focus = None;
-        let mut nearest = 16. * 16.;
-        let mut best = f32::INFINITY;
-        for &i in observers {
-            let player = players[i];
-            let delta = player.feet.relative_to(feet.block) - feet.offset;
-            let dist = delta.length_squared();
-            if dist < nearest {
-                nearest = dist;
-                look = Some(delta);
-            }
-            let range = [5., 6., 7.][kind];
-            let angry = player.provoked > 0. && player.opponent == self.body.id;
-            // Break pursuit before a monster can be dragged away from
-            // its home indefinitely and disappear in front of the player.
-            let from_home = player.feet.relative_to(self.home.block) - self.home.offset;
-            if dist >= best
-                || from_home.length_squared() > 14. * 14.
-                || dist > range * range
-                || player.immunity > 1.
-                || (!angry && sanctuary(player.feet))
-            {
-                continue;
-            }
-            best = dist;
-            focus = Some(i);
-        }
-        let mut delta = self.home.relative_to(feet.block) - feet.offset;
-        let mut stop = 0.;
-        if let Some(i) = focus {
-            let torso = players[i].feet.relative_to(chest.block) + Vec3::Y * 0.9 - chest.offset;
-            if raycast_solid(world, chest, torso, torso.length()).is_none() {
-                delta = players[i].feet.relative_to(feet.block) - feet.offset;
-                look = Some(delta);
-                stop = [1.8, 1.9, 1.8][kind];
-                let distance = delta.xz().length();
-                if distance < stop + 0.3 && torso.y.abs() <= 1.45 {
-                    self.charge = None;
-                    if self.recovery == 0. && players[i].immunity == 0. {
-                        players[i].wound([1, 2, 1][kind]);
-                        self.body.attack = 1.;
-                        self.recovery = [1.2, 1.65, 1.05][kind];
-                    }
-                } else if kind == 1 && distance > 3. && self.charge.is_none() && self.recovery == 0.
-                {
-                    self.charge = Some((delta.with_y(0.).normalize(), 1.1));
-                }
-                if kind == 2 {
-                    delta.y += 0.95;
-                }
-            }
-        }
-        let horizontal = delta.with_y(0.);
-        // Back away if a player ran into us, even at exactly coincident feet.
-        let mut walk =
-            horizontal.try_normalize().unwrap_or(Vec3::NEG_Z) * (horizontal.length() - stop);
-        let mut sprint = false;
-        // Cinderhorn lowers its head for half a second, then rushes straight
-        // ahead. Locking its course gives a sidestep time to work.
-        if let Some((heading, remaining)) = self.charge {
-            look = Some(heading);
-            sprint = remaining <= 0.6;
-            self.body.attack = ((1.1 - remaining) * 2.).clamp(0., 1.);
-            walk = if sprint { heading } else { Vec3::ZERO };
-            if remaining <= dt {
-                self.charge = None;
-                self.recovery = 0.8;
-            } else {
-                self.charge = Some((heading, remaining - dt));
-            }
-        }
-        if let Some(dir) = look {
-            self.body.yaw = dir.x.atan2(-dir.z);
-        }
-        let next = self.advance(world, walk.with_y(delta.y), sprint, dt);
-        self.body.feet = next;
-        next.is_valid()
-            && (next.relative_to(self.home.block) - self.home.offset).length_squared() < 24. * 24.
-    }
-
-    fn advance(&mut self, world: &World, direction: Vec3, sprint: bool, dt: f32) -> Position {
-        let feet = self.body.feet;
-        if self.body.kind == 2 {
-            let motion = direction.clamp_length_max(2.65 * dt);
-            let next = Position::new(feet.block, feet.offset + motion);
-            if next != feet
-                && resident(world, next.block)
-                && clear_body(next, 2, |p| !world.solid(p))
-            {
-                return next;
-            }
-            return feet;
-        }
-        let walk = direction.with_y(0.);
-        let frog = self.body.kind == 0;
-        let hop = frog && self.walker.grounded && walk.length() > 2.25;
-        let speed = if frog { 2.45 } else { 3.6 };
-        let motion = if sprint {
-            walk
-        } else {
-            (walk / dt.max(1e-4)).clamp_length_max(speed) / 4.5
-        };
-        self.walker.step(world, motion, hop, sprint, dt);
-        self.walker.feet
-    }
 }
 
 // Check the central body against walls and ceilings, leaving wings free.
-fn clear_body(feet: Position, kind: usize, clear: impl Fn(I64Vec3) -> bool) -> bool {
-    let r = RADIUS[kind];
+fn clear_body(feet: Position, r: f32, height: f32, clear: impl Fn(I64Vec3) -> bool) -> bool {
     let lo = (feet.offset - vec3(r, 0., r)).floor().as_i64vec3();
-    let hi = (feet.offset + vec3(r, HEIGHT[kind], r)).ceil().as_i64vec3();
+    let hi = (feet.offset + vec3(r, height, r)).ceil().as_i64vec3();
     (lo.x..hi.x)
         .all(|x| (lo.z..hi.z).all(|z| (lo.y..hi.y).all(|y| clear(feet.block + i64vec3(x, y, z)))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn every_species_can_have_all_sizes_and_colors() {
+        for kind in 0..3 {
+            let mut found = [false; 32];
+            for x in -512..512 {
+                let id = HomeId { x, z: 23, kind };
+                let variant = appearance(Some(42), id);
+                found[variant as usize] = true;
+            }
+            assert!(found.into_iter().all(|v| v));
+        }
+    }
 }

@@ -24,17 +24,20 @@ export async function openSave(seed) {
     req.onsuccess = () => {
       const cursor = req.result;
       if (!cursor) return;
-      if (cursor.value <= now) cursor.delete();
-      else records.push(...cursor.key.slice(2).map(BigInt), cursor.value);
+      // Old deadlines have no death pose. Use an invalid variant for those.
+      const saved = Array.isArray(cursor.value) ? cursor.value
+        : [cursor.value, 0n, 0n, 0n, 0n, 0n, 0n, 0n, -1n];
+      if (saved[0] <= now) cursor.delete();
+      else if (saved.length === 9) records.push(...cursor.key.slice(2).map(BigInt), ...saved);
       cursor.continue();
     };
     tx.oncomplete = () => resolve(BigInt64Array.from(records));
     tx.onabort = () => reject(tx.error);
   });
-  function putRespawn([x, z, kind, ready]) {
+  function putRespawn([x, z, kind, ...saved]) {
     return new Promise((resolve, reject) => {
       const tx = db.transaction(store, "readwrite");
-      tx.objectStore(store).put(ready, ["respawn", world, String(x), String(z), String(kind)]);
+      tx.objectStore(store).put(saved, ["respawn", world, String(x), String(z), String(kind)]);
       tx.oncomplete = resolve;
       tx.onabort = () => reject(tx.error);
     });

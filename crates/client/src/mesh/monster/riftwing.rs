@@ -17,11 +17,25 @@ pub(super) fn riftwing(m: &mut Model<'_>, t: f32, strike: f32) {
     for (y, z) in [(12., 1.), (10.4, 4.)] {
         m.limb(vec3(0., y, z), vec3(0., y + 3., z + 4.2), 2.8, 0.15, IVORY);
     }
-    let tail = vec3((t * 4.).sin() * 2.2, 4.7 + beat.sin(), 10.);
+    let tail = vec3(
+        (t * 4.).sin() * 2.2,
+        4.7 + beat.sin() - m.fall * 5.,
+        10. - m.fall * 3.,
+    );
     m.limb(vec3(0., 7., 3.), tail, 3.4, 1.1, DARK);
-    m.limb(tail, tail + vec3(0., 1.8, 3.3), 2.1, 0.14, IVORY);
+    m.limb(
+        tail,
+        tail + vec3(2. * m.fall, 1.8 - 4. * m.fall, 3.3 - 2.5 * m.fall),
+        2.1,
+        0.14,
+        IVORY,
+    );
     for s in [-1., 1.] {
-        let ankle = vec3(s * (3.3 + strike), 2.5 + strike, -1. - strike * 3.7);
+        let ankle = vec3(
+            s * (3.3 + strike + m.fall * 2.3),
+            2.5 + strike - m.fall,
+            -1. - strike * 3.7 + 4. * m.fall,
+        );
         m.limb(vec3(s * 2.4, 6., 1.), ankle, 2.9, 1.65, DARK);
         for toe in [-0.8, 0.8] {
             let hook = ankle + vec3(toe, -0.5, -1.8);
@@ -34,7 +48,7 @@ pub(super) fn riftwing(m: &mut Model<'_>, t: f32, strike: f32) {
     // Counter the rise of the shoulders to keep the gaze steady. Tuck the
     // wings behind the head as the neck shoots forward for a bite.
     m.origin += m.rotation * vec3(0., 10.1 - lift * 0.42, -2.45 - strike * 1.6);
-    let snarl = (t * 3.3).sin() * 0.045 + m.flinch * 0.25;
+    let snarl = (t * 3.3).sin() * 0.045 + m.flinch * 0.25 - 0.19 * m.fall;
     m.joint(
         Vec3::ZERO,
         Quat::from_rotation_x(snarl + strike * 0.16),
@@ -48,7 +62,7 @@ fn wing(m: &mut Model<'_>, s: f32, beat: f32, strike: f32) {
     let shoulder = vec3(s * 3., 9., 1.7);
     let wrist = vec3(s * 11.5, 14.4, 1.);
     // Narrow the stroke during a dive to keep the spurs clear of the legs.
-    let stroke = beat.sin() * (0.43 - strike * 0.17) - strike * 0.08;
+    let stroke = beat.sin() * (0.43 - strike * 0.17) - strike * 0.08 - (0.67 + 0.17 * s) * m.fall;
     let wing = Quat::from_rotation_y(-s * strike * 0.48) * Quat::from_rotation_z(s * stroke);
     m.joint(shoulder, wing, |m| {
         let root = vec3(s * 2.8, 5.2, 3.7);
@@ -63,7 +77,7 @@ fn wing(m: &mut Model<'_>, s: f32, beat: f32, strike: f32) {
         // The elbow is the seam shared by the two webs. Rotate around it
         // so the hand can lag the shoulder without tearing that seam.
         let axis = (elbow - wrist).normalize();
-        let fold = s * ((beat - 1.1).sin() * 0.42 + strike * 0.35);
+        let fold = s * ((beat - 1.1).sin() * 0.42 + strike * 0.35 - (1.26 + 0.18 * s) * m.fall);
         m.joint(wrist, Quat::from_axis_angle(axis, fold), |m| {
             let middle = vec3(s * 14.4, 2.5, 6.4);
             let outer = vec3(s * 20.8, 5.2, 5.);

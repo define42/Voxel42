@@ -1,7 +1,7 @@
 //! Solo runs the same 20 Hz simulation as a room. Remote clients only
 //! present snapshots, so an interpolated pose never awards damage or kills.
 use super::{Game, I64Vec3, Position, vec3, wasm_bindgen};
-use voxel42_world::combat::{self, Combat, Fighter, HomeId, MAX_HEALTH, Monster};
+use voxel42_world::combat::{self, BASE_HEALTH, Combat, Death, Fighter, HomeId, Monster};
 use web_sys::js_sys::Date;
 
 pub(super) struct Battle {
@@ -9,7 +9,7 @@ pub(super) struct Battle {
     fighter: Fighter,
     online: bool,
     elapsed: f32,
-    killed: Option<(HomeId, u64)>,
+    killed: Option<Death>,
 }
 
 impl Game {
@@ -77,8 +77,13 @@ impl Game {
         };
         let now = Date::now() as u64;
         battle.simulation.set_time_ms(now);
-        for &[x, z, kind, ready] in records.as_chunks::<4>().0 {
-            if let (Ok(kind), Ok(ready)) = (u8::try_from(kind), u64::try_from(ready)) {
+        for &record in records.as_chunks::<12>().0 {
+            if let Some(death) = Death::unpack(record) {
+                battle.simulation.restore_death(death);
+            } else if let [x, z, kind, ready, .., -1] = record
+                && let (Ok(kind), Ok(ready)) = (u8::try_from(kind), u64::try_from(ready))
+            {
+                // Older saves only recorded the home and its deadline.
                 battle
                     .simulation
                     .restore_cooldown(HomeId { x, z, kind }, ready.saturating_sub(now));
@@ -87,8 +92,7 @@ impl Game {
     }
 
     pub fn take_respawn(&mut self) -> Option<Vec<i64>> {
-        let (home, ready) = self.battle.as_mut()?.killed.take()?;
-        Some(vec![home.x, home.z, i64::from(home.kind), ready as i64])
+        Some(self.battle.as_mut()?.killed.take()?.pack().to_vec())
     }
 
     /// The room supplies the full nearby set. Keep block addresses out of
@@ -114,17 +118,19 @@ impl Game {
         battle.fighter.deaths = deaths;
         let monsters = &mut battle.simulation.monsters;
         monsters.clear();
-        for ((&id, &block), &[x, y, z, yaw, kind, health, hurt, attack]) in ids
+        for ((&id, &block), &[x, y, z, yaw, kind, health, hurt, attack, flags]) in ids
             .iter()
             .zip(blocks.as_chunks::<3>().0)
-            .zip(poses.as_chunks::<8>().0)
+            .zip(poses.as_chunks::<9>().0)
         {
             let kind = kind as u8;
             let feet = Position::new(I64Vec3::from_array(block), vec3(x, y, z));
-            if feet.is_valid() && (kind as usize) < MAX_HEALTH.len() && health > 0. {
+            if feet.is_valid() && (kind as usize) < BASE_HEALTH.len() && health >= 0. {
                 monsters.push(Monster {
                     id,
                     kind,
+                    variant: flags as u8 & 31,
+                    projectile: flags as u8 & 32 != 0,
                     feet,
                     yaw,
                     health: health as u8,
@@ -154,7 +160,7 @@ impl Game {
         for m in &battle.simulation.monsters {
             let d = m.feet.relative_to(feet.block) - feet.offset;
             let squared = d.length_squared();
-            if m.health == 0 || squared > 18. * 18. {
+            if m.projectile || m.health == 0 || squared > 18. * 18. {
                 continue;
             }
             let pan = (d.x * c + d.z * s) / d.with_y(0.).length().max(0.5);
@@ -189,18 +195,19 @@ impl Game {
     }
 
     /// Personal stats followed by the target's species, health, maximum
-    /// health and reach flag. Species zero in this array means no target.
+    /// health, reach flag and size. Species zero in this array means no target.
     pub fn combat_info(&self) -> Vec<u32> {
         let Some(battle) = &self.battle else {
             return Vec::new();
         };
         let f = &battle.fighter;
-        let mut values = vec![u32::from(f.hearts), f.kills, f.deaths, 0, 0, 0, 0];
+        let mut values = vec![u32::from(f.hearts), f.kills, f.deaths, 0, 0, 0, 0, 0];
         if let Some((m, distance)) = self.aimed_monster() {
             values[3] = 1 + u32::from(m.kind);
             values[4] = u32::from(m.health);
-            values[5] = u32::from(MAX_HEALTH[m.kind as usize]);
+            values[5] = u32::from(m.max_health());
             values[6] = u32::from(distance <= combat::REACH);
+            values[7] = u32::from(m.variant & 3);
         }
         values
     }

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
-import { decodeFrame } from "../web/wire.js";
+import { decodeFrame, MONSTER_STRIDE } from "../web/wire.js";
 
 const origin = process.argv[2] || "http://localhost:8080";
 const webgpu = process.argv.includes("--webgpu");
@@ -89,6 +89,9 @@ try {
   assert.equal(await page.textContent("#kills"), "1");
   assert.equal(await page.locator("#enemy").isVisible(), false);
   assert.match(await page.textContent("#message"), /Mireling defeated/);
+  if (online) await sleep(700);
+  await tick(700);
+  await shot("fallen");
   if (online) {
     const first = updates[0];
     // The local view includes distant homes as well as the starter trio.
@@ -97,11 +100,19 @@ try {
     assert.ok(first.ids.some((_, i) => Math.abs(Number(first.blocks[3*i])) > 32));
     for (const records of [updates, witness.updates]) {
       assert.ok(records[0].ids.includes(frog));
-      assert.ok(!records.at(-1).ids.includes(frog));
+      const last = records.at(-1);
+      const index = last.ids.indexOf(frog);
+      assert.ok(index >= 0);
+      assert.equal(last.poses[index * MONSTER_STRIDE + 5], 0);
+      assert.equal(last.poses[index * MONSTER_STRIDE + 8], first.poses[first.ids.indexOf(frog) * MONSTER_STRIDE + 8]);
     }
     assert.equal(witness.updates.at(-1).kills, 0);
   } else if (url.protocol !== "file:") {
-    assert.equal(await page.evaluate(async () => (await (await import("./save.js")).openSave(42)).edits.length), 0);
+    const sizes = await page.evaluate(async () => {
+      const save = await (await import("./save.js")).openSave(42);
+      return [save.edits.length, save.respawns.length];
+    });
+    assert.deepEqual(sizes, [0, 12]);
   }
   // Turn north and approach the Riftwing to the west. Stay in its reach
   // without fighting back, then verify both health and location after death.
@@ -141,7 +152,10 @@ try {
     await page.mouse.up();
     await tick();
     assert.equal(await page.locator("#enemy").isVisible(), false);
-    await tick(270_000);
+    await shot("fallen-reloaded");
+    await tick(120_000);
+    await shot("cleared");
+    await tick(150_000);
     assert.equal(await page.locator("#enemy").isVisible(), false);
     await tick(30_000);
     assert.equal(await page.locator("#enemy").isVisible(), true);

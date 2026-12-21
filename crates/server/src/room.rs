@@ -1,5 +1,5 @@
 //! One serialized room per SQLite file. The database is the source of truth
-//! for the seed, changed cells and monster respawn deadlines.
+//! for the seed, changed cells, fallen monsters and respawn deadlines.
 mod battle;
 mod interest;
 pub mod wire;
@@ -264,7 +264,7 @@ impl Room {
         let clock = (self.last_sync.elapsed() >= CLOCK_INTERVAL).then(|| {
             self.last_sync = Instant::now();
             if let Err(error) = self.battle.maintain(&self.db, unix_ms()) {
-                eprintln!("Cannot maintain monster respawn timers: {error}");
+                eprintln!("Cannot maintain monster death records: {error}");
             }
             clock_ms()
         });
@@ -359,8 +359,8 @@ impl Room {
                 self.interest.hit(id, kind);
                 self.battle.immediate = true;
                 if let Err(error) = self.battle.save_kill(&self.db) {
-                    eprintln!("Cannot save monster respawn timer: {error}");
-                    return Err("Monster defeated. Retrying save of respawn timer.");
+                    eprintln!("Cannot save monster death record: {error}");
+                    return Err("Monster defeated. Retrying save of body and respawn timer.");
                 }
             }
             return Ok(());

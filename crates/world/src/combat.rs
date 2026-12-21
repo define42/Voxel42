@@ -8,6 +8,9 @@ use glam::{Vec3, vec3};
 use std::collections::BTreeMap;
 
 mod encounters;
+mod remains;
+use remains::Corpse;
+pub use remains::{CORPSE_MS, Death};
 #[cfg(test)]
 mod tests;
 use encounters::{Pack, Region};
@@ -15,7 +18,8 @@ use encounters::{Pack, Region};
 pub const HEARTS: u8 = 10;
 pub const SWING: f32 = 0.45;
 pub const REACH: f32 = 3.5;
-pub const MAX_HEALTH: [u8; 3] = [3, 5, 4];
+/// Health of a regular-sized monster, before applying its size.
+pub const BASE_HEALTH: [u8; 3] = [3, 5, 4];
 pub const RESPAWN_MS: u64 = 5 * 60 * 1000;
 
 /// Persistent identity of a home in a world. A monster's transient render
@@ -27,6 +31,12 @@ pub struct HomeId {
     pub kind: u8,
 }
 
+const FIRST_MIRELING: HomeId = HomeId {
+    x: 0,
+    z: 0,
+    kind: 0,
+};
+
 // Mireling, Cinderhorn, Riftwing. The flier's wings are outside its body.
 const HEIGHT: [f32; 3] = [1., 1.65, 1.15];
 const RADIUS: [f32; 3] = [0.6, 0.775, 0.575];
@@ -35,11 +45,38 @@ const RADIUS: [f32; 3] = [0.6, 0.775, 0.575];
 pub struct Monster {
     pub id: u32,
     pub kind: u8,
+    /// Two size bits followed by three palette bits.
+    pub variant: u8,
+    pub projectile: bool,
     pub feet: Position,
     pub yaw: f32,
     pub health: u8,
     pub hurt: f32,
     pub attack: f32,
+}
+
+impl Monster {
+    pub fn scale(self) -> f32 {
+        [1., 0.78, 1.2, 1.4][(self.variant & 3) as usize]
+    }
+
+    pub fn height(self) -> f32 {
+        HEIGHT[self.kind as usize] * self.scale()
+    }
+
+    pub fn radius(self) -> f32 {
+        RADIUS[self.kind as usize] * self.scale()
+    }
+
+    pub fn max_health(self) -> u8 {
+        let base = BASE_HEALTH[self.kind as usize];
+        match self.variant & 3 {
+            1 => base - 1,
+            2 => (3 * base).div_ceil(2),
+            3 => 2 * base,
+            _ => base,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -94,10 +131,13 @@ pub struct Combat {
     packs: BTreeMap<Region, Pack>,
     views: BTreeMap<Region, u8>,
     cooldowns: BTreeMap<HomeId, u64>,
-    last_kill: Option<(HomeId, u64)>,
+    corpses: BTreeMap<HomeId, Corpse>,
+    shots: Vec<encounters::Shot>,
+    last_kill: Option<Death>,
     now_ms: u64,
     external_clock: bool,
     serial: u32,
+    met_mireling: bool,
 }
 
 impl Combat {
@@ -109,7 +149,8 @@ impl Combat {
     }
 
     pub fn restore_cooldown(&mut self, home: HomeId, remaining_ms: u64) {
-        if remaining_ms > 0 && (home.kind as usize) < MAX_HEALTH.len() {
+        if remaining_ms > 0 && (home.kind as usize) < BASE_HEALTH.len() {
+            self.met_mireling |= home == FIRST_MIRELING;
             self.cooldowns.insert(
                 home,
                 self.now_ms.saturating_add(remaining_ms.min(RESPAWN_MS)),
@@ -117,8 +158,8 @@ impl Combat {
         }
     }
 
-    /// Consume immediately after a successful strike to persist the deadline.
-    pub fn take_kill(&mut self) -> Option<(HomeId, u64)> {
+    /// Consume immediately after a successful strike to save the body and deadline.
+    pub fn take_kill(&mut self) -> Option<Death> {
         self.last_kill.take()
     }
 
@@ -150,11 +191,14 @@ impl Combat {
         actor.body.hurt = 1.;
         actor.body.health -= 1;
         if actor.body.health == 0 {
-            self.monsters.retain(|m| m.id != hit.id);
+            let corpse = Corpse::fall(world, actor.body, slot.id, self.now_ms);
             slot.live = None;
-            let ready = self.now_ms.saturating_add(RESPAWN_MS);
-            self.cooldowns.insert(slot.id, ready);
-            self.last_kill = Some((slot.id, ready));
+            self.cooldowns.insert(slot.id, corpse.death.ready_ms);
+            self.last_kill = Some(corpse.death);
+            if let Some(view) = self.monsters.iter_mut().find(|m| m.id == hit.id) {
+                *view = corpse.pose(self.now_ms);
+            }
+            self.corpses.insert(slot.id, corpse);
             player.kills = player.kills.saturating_add(1);
         } else if let Some(view) = self.monsters.iter_mut().find(|m| m.id == hit.id) {
             *view = actor.body;
@@ -187,32 +231,41 @@ pub fn aim<'a>(
     }
     let mut best = None;
     let mut limit = reach;
-    'candidate: for monster in monsters {
-        if monster.health == 0 || monster.kind as usize >= HEIGHT.len() {
+    for monster in monsters {
+        if monster.projectile || monster.health == 0 || monster.kind as usize >= HEIGHT.len() {
             continue;
         }
         let delta = monster.feet.relative_to(eye.block) - eye.offset;
-        let r = RADIUS[monster.kind as usize];
+        let r = monster.radius();
         let lo = delta - vec3(r, 0., r);
-        let hi = delta + vec3(r, HEIGHT[monster.kind as usize], r);
-        let (mut enter, mut exit) = (0.0_f32, limit);
-        for axis in 0..3 {
-            let d = dir[axis];
-            if d.abs() < 1e-6 {
-                if lo[axis] > 0. || hi[axis] < 0. {
-                    continue 'candidate;
-                }
-            } else {
-                let (a, b) = (lo[axis] / d, hi[axis] / d);
-                enter = enter.max(a.min(b));
-                exit = exit.min(a.max(b));
-                if enter > exit {
-                    continue 'candidate;
-                }
-            }
-        }
+        let hi = delta + vec3(r, monster.height(), r);
+        let Some(enter) = ray_box(dir, limit, lo, hi) else {
+            continue;
+        };
         limit = enter;
         best = Some((monster, enter));
     }
     best.filter(|_| raycast_solid(world, eye, dir, limit).is_none())
+}
+
+// Ray starts at the origin. Express the box relative to it to preserve
+// sub-block precision even at distant world coordinates.
+fn ray_box(dir: Vec3, limit: f32, lo: Vec3, hi: Vec3) -> Option<f32> {
+    let (mut enter, mut exit) = (0.0_f32, limit);
+    for axis in 0..3 {
+        let d = dir[axis];
+        if d.abs() < 1e-6 {
+            if lo[axis] > 0. || hi[axis] < 0. {
+                return None;
+            }
+        } else {
+            let (a, b) = (lo[axis] / d, hi[axis] / d);
+            enter = enter.max(a.min(b));
+            exit = exit.min(a.max(b));
+            if enter > exit {
+                return None;
+            }
+        }
+    }
+    Some(enter)
 }

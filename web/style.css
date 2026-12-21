@@ -206,7 +206,7 @@ dialog input[type=checkbox] { width: 17px; height: 17px; margin-right: 0 }
   background: #1d192deb; border: var(--line); border-radius: 11px;
   box-shadow: 0 4px 16px #21132b2e;
 }
-#enemy { top: calc(var(--pad) + 59px); width: 194px }
+#enemy { top: calc(var(--pad) + 59px); width: 224px }
 #enemy div { display: flex; justify-content: space-between; align-items: center }
 #enemy span { font-size: 12px; color: #eee2e9; font-variant-numeric: tabular-nums }
 #enemy .life { gap: 3px; margin: 6px 0 4px }
@@ -233,7 +233,7 @@ dialog input[type=checkbox] { width: 17px; height: 17px; margin-right: 0 }
   #tally svg { width: 13px }
   #stats { top: calc(var(--pad) + 73px); font-size: 10px; line-height: 1.3 }
   #online { top: calc(var(--pad) + 42px); padding: 4px 6px; font-size: 11px }
-  #enemy { top: calc(var(--pad) + 82px); width: 158px; font-size: 12px; padding: 6px 10px }
+  #enemy { top: calc(var(--pad) + 82px); width: 186px; font-size: 12px; padding: 6px 10px }
   #enemy .life { margin: 3px 0; height: 5px }
 }
 @media (max-height: 500px) and (min-width: 500px) {

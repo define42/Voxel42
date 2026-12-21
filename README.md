@@ -68,13 +68,25 @@ For your first fight in single-player, look down and to the right for the green 
 
 **Turn on the speaker in the upper right** to hear nearby monsters, even behind you. Each species has its own warning, attack, pain and death calls. Stereo follows your view, and distant calls fade as you move away. Sound starts muted.
 
-| Monster | Hits to defeat | Hearts lost per hit | What to watch and listen for |
-| --- | ---: | ---: | --- |
-| Mireling | 3 | 1 | A wet growl gives away the green hide in the grass. Watch for the jaws to open and the forked tongue to lash out. |
-| Cinderhorn | 5 | 2 | Molten cracks light up its armor. When it bellows and lowers its horns, sidestep the charge. |
-| Riftwing | 4 | 1 | A high, broken shriek carries across the river. Aim between the veined wings as it dives. |
+**Bigger monsters take more hits.** Each species has four sizes and eight color palettes. Aim at a monster to check its size and remaining health. Its size also determines which gaps it can fit through. A monster keeps the same size and colors when it returns home.
 
-Combat includes bloodstained fangs and visible wounds. Monsters flinch on impact, and cuts deepen as they lose health. Their eyes and markings glow after dark.
+| Hits to defeat | Small | Regular | Large | Giant | Hearts lost to a melee hit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mireling | 2 | 3 | 5 | 6 | 1 |
+| Cinderhorn | 4 | 5 | 8 | 10 | 2 |
+| Riftwing | 3 | 4 | 6 | 8 | 1 |
+
+| Mirelings from small to giant | Cinderhorns from small to giant |
+| --- | --- |
+| ![Four Mirelings in gold, green, blue and red at sunset](docs/mireling-sizes.jpg) | ![Four Cinderhorns in blue, teal, red and gold](docs/cinderhorn-sizes.jpg) |
+
+**Watch how they approach.** Some rush you, others hesitate or take aim from up to 12 blocks away. Once a monster starts aiming, sidestep or duck behind a solid block. Each projectile costs one heart. Wounded monsters are more likely to flee after a strike. They can turn around and attack again.
+
+- **Mirelings** growl, snap their jaws and spit green venom. The first green Mireling by the crossing sticks to close combat while you learn to strike.
+- **Cinderhorns** bellow and lower their horns before charging. At range they hurl burning coals.
+- **Riftwings** shriek before diving or firing a bright crystal. Aim between the wings.
+
+Monsters flinch on impact, and cuts deepen as they lose health. Their eyes and markings glow after dark.
 
 **Every monster has a home.** You can spot monsters out to your terrain view distance (2–8 chunks, or 32–128 blocks), with fog at the horizon. To find the Riftwing below, start the game locally and open either view on seed 42. Look slightly up toward the north.
 
@@ -94,7 +106,9 @@ Each swing can hit one monster within **3.5 blocks**. Solid walls block attacks 
 
 **Players return immediately.** Lose your last heart and you reappear on your bank with **10 hearts** and **four seconds of protection**. If someone built over your starting spot, the game looks for a clear spot nearby. Your kill count survives death. Pressing **R** returns you to spawn without healing.
 
-**Monsters return to their own homes after five real minutes** with full health. The timer keeps running when you leave the area. A player standing there, a new wall or a missing floor can delay the return until the same spot is clear again. Solo saves remember the timer across reloads. In multiplayer everyone shares the timer, which survives restarts when the server keeps its SQLite database.
+**Fallen monsters stay visible for two minutes.** A defeated monster collapses where it fell. A flying Riftwing drops to the ground. [The bodies](docs/fallen-monsters.jpg) stay silent and harmless. You can aim through them.
+
+**Monsters return home five minutes after death** with full health. The two minutes on the ground count toward those five minutes. A player standing at the home, a new wall or a missing floor can delay the return until the same spot is clear again. The clock keeps running while you're away. Solo saves remember the body and timer across reloads. Multiplayer shares both across players and server restarts when the server keeps its SQLite database.
 
 | The player respawns with ten hearts | The Mireling respawns at full health |
 | --- | --- |
@@ -140,7 +154,7 @@ The [generator](crates/world/src/terrain/climate.rs) blends these fields across 
 
 Voxel42 supports only the current save format, terrain generator and multiplayer protocol during development. Breaking changes can require a fresh world. We keep version checks and skip automatic migrations.
 
-**Combat requires multiplayer protocol 14.** Deploy the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. Existing worlds using terrain generator 6 and save format 7 work unchanged. When upgrading from an earlier save format, keep the old database and use a new file for `VOXEL42_DB`.
+**Combat requires multiplayer protocol 15.** Deploy the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. Existing worlds using terrain generator 6 and save format 7 work unchanged. When upgrading from an earlier save format, keep the old database and use a new file for `VOXEL42_DB`.
 
 ### Lighting a shelter
 

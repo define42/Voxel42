@@ -1223,28 +1223,29 @@ fn roster(record: &[u8]) -> &[u8] {
     &record[12..12 + usize::from(count) * 48]
 }
 
-fn roster_includes(record: &[u8], id: u32) -> bool {
+fn roster_entry(record: &[u8], id: u32) -> Option<&[u8; 48]> {
     roster(record)
         .as_chunks::<48>()
         .0
         .iter()
-        .any(|m| m[..4] == id.to_le_bytes())
+        .find(|m| m[..4] == id.to_le_bytes())
+}
+
+fn roster_includes(record: &[u8], id: u32) -> bool {
+    roster_entry(record, id).is_some()
 }
 
 fn starter_mireling(room: &Room) -> Option<voxel42_world::combat::Monster> {
     let spawn = Position::from(spawn(false));
-    room.battle
-        .sim
-        .monsters
-        .iter()
-        .copied()
-        .find(|m| m.kind == 0 && m.feet.relative_to(spawn.block).distance(spawn.offset) < 5.)
+    room.battle.sim.monsters.iter().copied().find(|m| {
+        !m.projectile && m.kind == 0 && m.feet.relative_to(spawn.block).distance(spawn.offset) < 5.
+    })
 }
 
 fn swing_at(m: voxel42_world::combat::Monster) -> Action {
     let spawn = Position::from(spawn(false));
     let eye = Player::new(spawn).eye();
-    let dir = m.feet.relative_to(eye.block) - eye.offset + Vec3::Y * 0.5;
+    let dir = m.feet.relative_to(eye.block) - eye.offset + Vec3::Y * (0.5 * m.height());
     Action {
         yaw: dir.x.atan2(-dir.z),
         kind: Kind::Strike {
@@ -1270,7 +1271,8 @@ fn shared_strikes_are_aimed_rate_limited_and_credited_once() {
     }
     room.flush();
     assert_eq!(room.battle.terrain.len(), 9);
-    let id = starter_mireling(&room).unwrap().id;
+    let starter = starter_mireling(&room).unwrap();
+    let id = starter.id;
     for session in [&mut a, &mut b] {
         let first = batch(session);
         assert_eq!(&first[3..13], &[11, 10, 0, 0, 0, 0, 0, 0, 0, 0]);
@@ -1282,7 +1284,7 @@ fn shared_strikes_are_aimed_rate_limited_and_credited_once() {
     };
     assert!(room.apply(a.id, strike(f32::NAN)).is_err());
     room.apply(a.id, strike(1.)).unwrap(); // Miss.
-    for expected in [2, 1, 0] {
+    for expected in (0..starter.health).rev() {
         // Both players see the same monster. A second instantaneous input
         // should neither deal an extra point nor give the attacker a hit.
         let m = starter_mireling(&room).unwrap();
@@ -1295,9 +1297,11 @@ fn shared_strikes_are_aimed_rate_limited_and_credited_once() {
         assert_eq!(&local[3..6], &[12, 0, 11]);
         assert_eq!(remote[3], 11);
         assert_eq!(roster(&local[5..]), roster(&remote[3..]));
-        assert_eq!(roster_includes(&remote[3..], id), expected != 0);
-        let remaining = starter_mireling(&room);
-        assert_eq!(remaining.map_or(0, |m| m.health), expected);
+        // The fatal hit changes health, preserving appearance and identity.
+        let seen = roster_entry(&remote[3..], id).unwrap();
+        assert_eq!(seen[4], starter.kind | starter.variant << 2);
+        assert_eq!(seen[5], expected);
+        assert_eq!(starter_mireling(&room).unwrap().health, expected);
         for _ in 0..9 {
             room.advance_combat(0.05);
             room.flush();
@@ -1305,6 +1309,8 @@ fn shared_strikes_are_aimed_rate_limited_and_credited_once() {
             while b.events.try_recv().is_ok() {}
         }
     }
+    let body = starter_mireling(&room).unwrap();
+    room.apply(b.id, swing_at(body)).unwrap();
     assert_eq!(room.peers[&a.id].fighter.kills, 1);
     assert_eq!(room.peers[&b.id].fighter.kills, 0);
 }
@@ -1361,10 +1367,10 @@ fn distant_homes_follow_each_view_without_loading_their_terrain() {
 }
 
 #[test]
-fn defeated_monsters_wait_five_minutes_across_disconnects_and_restarts() {
+fn bodies_last_two_minutes_and_respawns_take_five_across_disconnects_and_restarts() {
     let path = std::env::temp_dir().join(format!("voxel42-respawn-{}.sqlite3", std::process::id()));
     let start = Position::from(spawn(false));
-    let (home, ready) = {
+    let (living, body, ready) = {
         // Emulate an existing version 7 world before the timer table existed.
         let room = Room::open(&path, 42).unwrap();
         room.db
@@ -1383,12 +1389,12 @@ fn defeated_monsters_wait_five_minutes_across_disconnects_and_restarts() {
         let m = starter_mireling(&room).unwrap();
         let before = unix_ms();
         for _ in 0..m.health {
-            room.apply(a.id, swing_at(m)).unwrap();
+            let target = starter_mireling(&room).unwrap();
+            room.apply(a.id, swing_at(target)).unwrap();
             for _ in 0..9 {
                 room.advance_combat(0.05);
             }
         }
-        assert!(starter_mireling(&room).is_none());
         let ready = room
             .db
             .query_row(
@@ -1399,25 +1405,51 @@ fn defeated_monsters_wait_five_minutes_across_disconnects_and_restarts() {
             )
             .unwrap() as u64;
         assert!((before + 300_000..=unix_ms() + 300_000).contains(&ready));
+        // Let the collapse finish before comparing its resting pose.
+        room.battle.sim.set_time_ms(ready - 299_000);
+        room.advance_combat(0.05);
+        let body = starter_mireling(&room).unwrap();
+        assert_eq!(body.health, 0);
+        assert_eq!(body.variant, m.variant);
         room.leave(a.id);
         room.advance_combat(0.05);
         let b = room.join(wire::Hello::default());
         room.apply(b.id, travel(start.block, 4)).unwrap();
         room.advance_combat(0.05);
-        assert!(starter_mireling(&room).is_none());
-        (m.feet, ready)
+        assert_eq!(starter_mireling(&room).unwrap().health, 0);
+        (m, body, ready)
     };
     let mut room = Room::open(&path, 123).unwrap();
-    let p = room.join(wire::Hello::default());
+    let mut p = room.join(wire::Hello::default());
     room.apply(p.id, travel(start.block, 4)).unwrap();
+    room.battle.sim.set_time_ms(ready - 180_001);
+    room.advance_combat(0.05);
+    room.flush();
+    let restored = starter_mireling(&room).unwrap();
+    assert_eq!(restored.feet, body.feet);
+    assert_eq!(restored.yaw, body.yaw);
+    assert_eq!(restored.variant, body.variant);
+    assert_eq!(restored.health, 0);
+    assert_eq!(
+        roster_entry(&batch(&mut p)[3..], restored.id).unwrap()[5],
+        0
+    );
+    room.battle.sim.set_time_ms(ready - 180_000);
+    for _ in 0..2 {
+        room.advance_combat(0.05);
+    }
+    room.flush();
+    assert!(!roster_includes(&batch(&mut p)[3..], restored.id));
+    assert!(starter_mireling(&room).is_none());
     room.battle.sim.set_time_ms(ready - 1);
     room.advance_combat(0.05);
     assert!(starter_mireling(&room).is_none());
     room.battle.sim.set_time_ms(ready);
     room.advance_combat(0.05);
     let returned = starter_mireling(&room).unwrap();
-    assert_eq!(returned.feet, home);
-    assert_eq!(returned.health, 3);
+    assert_eq!(returned.feet, living.feet);
+    assert_eq!(returned.health, living.max_health());
+    assert_eq!(returned.variant, living.variant);
     room.battle.maintain(&room.db, ready).unwrap();
     let count: u32 = room
         .db
@@ -1426,6 +1458,30 @@ fn defeated_monsters_wait_five_minutes_across_disconnects_and_restarts() {
     assert_eq!(count, 0);
     drop(room);
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn upgrading_existing_deadlines_does_not_invent_a_body_or_reset_the_timer() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    room.db
+        .execute_batch("ALTER TABLE monster_respawns DROP COLUMN death_pose")
+        .unwrap();
+    let ready = unix_ms() + 100_000;
+    room.db
+        .execute(
+            "INSERT INTO monster_respawns VALUES (0,0,0,?1)",
+            [ready as i64],
+        )
+        .unwrap();
+    room.battle = Battle::open(&room.db, unix_ms()).unwrap();
+    let p = room.join(wire::Hello::default());
+    room.apply(p.id, travel(Position::from(spawn(false)).block, 4))
+        .unwrap();
+    room.advance_combat(0.05);
+    assert!(starter_mireling(&room).is_none());
+    room.battle.sim.set_time_ms(ready);
+    room.advance_combat(0.05);
+    assert!(starter_mireling(&room).unwrap().health > 0);
 }
 
 #[test]

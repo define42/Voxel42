@@ -1,8 +1,8 @@
-//! Only the deadlines of defeated monsters need a database row. The world
-//! seed gives each monster its original home even after a server restart.
+//! Keep a defeated monster's pose and deadline together until it respawns.
+//! The world seed still determines where living monsters start.
 use super::{Connection, Fighter, I64Vec2, PI, Position, Room, column, spawn, unix_ms};
 use std::collections::HashSet;
-use voxel42_world::combat::{Combat, HomeId, RESPAWN_MS};
+use voxel42_world::combat::{Combat, Death, HomeId, RESPAWN_MS};
 
 #[derive(Default)]
 pub(super) struct Battle {
@@ -12,26 +12,36 @@ pub(super) struct Battle {
     pub immediate: bool,
     fighters: Vec<Fighter>,
     broadcast: bool,
-    unsaved: Vec<(HomeId, u64)>,
+    unsaved: Vec<Death>,
 }
 
 impl Battle {
     /// Called within the exclusive transaction after validating the world.
-    /// Pre-existing format 7 worlds initially have no dead monsters.
     pub fn open(db: &Connection, now: u64) -> rusqlite::Result<Self> {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS monster_respawns (
                 region_x INTEGER NOT NULL, region_z INTEGER NOT NULL,
                 kind INTEGER NOT NULL, ready_ms INTEGER NOT NULL,
+                death_pose BLOB,
                 PRIMARY KEY(region_x, region_z, kind)
              ) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS monster_respawn_time ON monster_respawns(ready_ms);",
         )?;
+        // Earlier worlds have deadlines but no record of where a monster fell.
+        if !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('monster_respawns')
+                           WHERE name='death_pose')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            db.execute_batch("ALTER TABLE monster_respawns ADD COLUMN death_pose BLOB")?;
+        }
         let mut battle = Self::default();
         battle.sim.set_time_ms(now);
         battle.maintain(db, now)?;
-        let mut query =
-            db.prepare("SELECT region_x, region_z, kind, ready_ms FROM monster_respawns")?;
+        let mut query = db.prepare(
+            "SELECT region_x, region_z, kind, ready_ms, death_pose FROM monster_respawns",
+        )?;
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
             let home = HomeId {
@@ -39,28 +49,51 @@ impl Battle {
                 z: row.get(1)?,
                 kind: row.get(2)?,
             };
-            let ready_ms = row.get::<_, i64>(3)? as u64;
+            let ready_ms: i64 = row.get(3)?;
+            if let Some(pose) = row.get::<_, Option<[u8; 64]>>(4)? {
+                let mut packed = [0; 12];
+                packed[..4].copy_from_slice(&[home.x, home.z, i64::from(home.kind), ready_ms]);
+                for (field, bytes) in packed[4..].iter_mut().zip(pose.as_chunks::<8>().0) {
+                    *field = i64::from_le_bytes(*bytes);
+                }
+                if let Some(death) = Death::unpack(packed) {
+                    battle.sim.restore_death(death);
+                    continue;
+                }
+            }
             battle
                 .sim
-                .restore_cooldown(home, (ready_ms - now).min(RESPAWN_MS));
+                .restore_cooldown(home, (ready_ms as u64 - now).min(RESPAWN_MS));
         }
         Ok(battle)
     }
 
-    fn save(db: &Connection, home: HomeId, ready_ms: u64) -> rusqlite::Result<()> {
+    fn save(db: &Connection, death: Death) -> rusqlite::Result<()> {
+        // Keep the first four fields searchable. Store the remaining pose
+        // fields in the same order as the solo save, preserving 64-bit cells.
+        let packed = death.pack();
+        let pose: [[u8; 8]; 8] = std::array::from_fn(|i| packed[i + 4].to_le_bytes());
         db.execute(
-            "INSERT INTO monster_respawns VALUES (?1,?2,?3,?4)
-             ON CONFLICT(region_x,region_z,kind) DO UPDATE SET ready_ms=excluded.ready_ms",
-            (home.x, home.z, home.kind, ready_ms as i64),
+            "INSERT INTO monster_respawns(region_x,region_z,kind,ready_ms,death_pose)
+             VALUES (?1,?2,?3,?4,?5)
+             ON CONFLICT(region_x,region_z,kind) DO UPDATE SET
+               ready_ms=excluded.ready_ms, death_pose=excluded.death_pose",
+            (
+                packed[0],
+                packed[1],
+                packed[2],
+                packed[3],
+                pose.as_flattened(),
+            ),
         )?;
         Ok(())
     }
 
     pub fn save_kill(&mut self, db: &Connection) -> rusqlite::Result<()> {
-        if let Some((home, ready_ms)) = self.sim.take_kill()
-            && let Err(error) = Self::save(db, home, ready_ms)
+        if let Some(death) = self.sim.take_kill()
+            && let Err(error) = Self::save(db, death)
         {
-            self.unsaved.push((home, ready_ms));
+            self.unsaved.push(death);
             return Err(error);
         }
         Ok(())
@@ -69,9 +102,9 @@ impl Battle {
     /// Retry failed writes on the clock interval, preserving the original
     /// deadlines. A delayed write must never start another five minutes.
     pub fn maintain(&mut self, db: &Connection, now: u64) -> rusqlite::Result<()> {
-        self.unsaved.retain(|&(_, ready_ms)| ready_ms > now);
-        while let Some(&(home, ready_ms)) = self.unsaved.last() {
-            Self::save(db, home, ready_ms)?;
+        self.unsaved.retain(|death| death.ready_ms > now);
+        while let Some(&death) = self.unsaved.last() {
+            Self::save(db, death)?;
             self.unsaved.pop();
         }
         db.execute(

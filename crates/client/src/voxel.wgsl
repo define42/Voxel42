@@ -98,6 +98,7 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
         if tile.x == 0. {
             out.pattern = light.xyz * light.xyz * (2.65 * f32(grain.x));
         } else {
+            out.edge = night.xyz; // coat color instead of a selection outline
             out.pattern.z = night.w;
         }
         out.contact = f32(grain.y) * 0.001;
@@ -540,7 +541,7 @@ struct Skin {
     roughness: f32,
 }
 
-fn creature_surface(id: f32, uv: vec2f, footprint: f32, wounds: f32) -> Skin {
+fn creature_surface(id: f32, uv: vec2f, footprint: f32, coat: vec3f, wounds: f32) -> Skin {
     let size = vec2f(textureDimensions(surface_atlas));
     let origin = vec2f(0.,size.y - id * 108.);
     let p = clamp(uv,vec2f(0.001),vec2f(0.999));
@@ -551,6 +552,13 @@ fn creature_surface(id: f32, uv: vec2f, footprint: f32, wounds: f32) -> Skin {
     let coarse = textureSampleLevel(surface_atlas,pixels,(origin + vec2f(12.,96.) + p*3.)/size,0.);
     let blend = smoothstep(0.019,0.065,footprint);
     var color = mix(mix(pebble,middle,blend),coarse,smoothstep(0.08,0.25,footprint));
+    if any(coat > vec3f(0.)) {
+        // Remap the texture's value, keeping grooves dark, raised scales
+        // saturated and the hottest parts of the veins almost white.
+        let value = max(color.r, max(color.g, color.b));
+        let dye = coat * (0.07 + 1.12 * value);
+        color = vec4f(mix(dye, vec3f(1.), 0.33 * color.a * value), color.a);
+    }
     let cut = smoothstep(0.5,0.8, relief.a + wounds*0.46) * min(1.,4.*wounds) * (1.-blend);
     let blood = mix(vec3f(0.28,0.008,0.04),vec3f(1.,0.12,0.14),relief.a);
     color = mix(color,vec4f(blood,0.),cut);
@@ -601,11 +609,13 @@ fn fragment(in: VertexOut) -> OpaquePixel {
             var light = in.light;
             var glow = vec3f(0.);
             if creature {
-                let skin = creature_surface(in.tile.x,in.uv,max(length(px.xy),length(py.xy)),in.pattern.z);
+                let skin = creature_surface(in.tile.x,in.uv,max(length(px.xy),length(py.xy)),in.edge,in.pattern.z);
                 m = Material(vec4f(skin.roughness,0.,0.038,0.12),vec4f(0.));
                 s = Surface(skin.pigment.rgb,vec3f(skin.slope,0.),0.);
                 let pulse = 1.65 + 0.28 * sin(camera.eye_time.w * 3.8);
-                glow = skin.pigment.rgb * skin.pigment.rgb * (pulse * skin.pigment.a);
+                if in.contact >= 0. {
+                    glow = skin.pigment.rgb * skin.pigment.rgb * (pulse * skin.pigment.a);
+                }
             } else if in.tile.z == f32(model) {
                 s = Surface(in.light, vec3f(0.), 0.);
                 light = vec3f(1.);
@@ -641,7 +651,7 @@ fn fragment(in: VertexOut) -> OpaquePixel {
             let detail = 1. - smoothstep(0.03, 0.12, max(length(dx), length(dy)));
             let n = normalize(face - gradient * (m.surface.w * detail));
             color = shade(m, s, light, in.exposure, in.ray, face, n, detail, direct) + glow;
-            if in.edge.x > -0.5 {
+            if !creature && in.edge.x > -0.5 {
                 // A selected plant glows only on the visible silhouette.
                 let outline = any(abs(in.edge - 0.5) > vec3f(0.478));
                 let glow = select(select(0.08, 0.87, outline), 0.145, plant);
@@ -649,7 +659,12 @@ fn fragment(in: VertexOut) -> OpaquePixel {
             }
         }
         if in.tile.y == -5. {
-            color = mix(color, vec3f(2.4,0.12,0.05), in.contact);
+            if in.contact < 0. {
+                let grey = dot(color,vec3f(0.21,0.72,0.07));
+                color = mix(color, vec3f(grey), 0.3) * 0.62;
+            } else {
+                color = mix(color, vec3f(2.4,0.12,0.05), in.contact);
+            }
         }
         color = aerial(color,ray,dist);
     }
