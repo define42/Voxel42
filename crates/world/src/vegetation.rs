@@ -305,7 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn replaying_old_ground_edits_clears_only_generated_plants() {
+    fn replaying_ground_edits_clears_only_generated_plants() {
         let mut world = World::islands();
         let plant = world
             .chunks()
@@ -327,7 +327,7 @@ mod tests {
         let mut world = World::seeded(42);
         let column = I64Vec2::ZERO;
         world.load_column(column);
-        let p = i64vec3(1, 6, 12);
+        let p = i64vec3(5, 6, 14);
         let neighbor = p + I64Vec3::X;
         let turf = p - I64Vec3::Y;
         let grass = Block::new(Block::LONG_GRASS.id(), 3, 0).unwrap();

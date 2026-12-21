@@ -1,6 +1,6 @@
-// Voxel42 protocol 9. Integer coordinates stay BigInt through the WASM
+// Voxel42 protocol 10. Integer coordinates stay BigInt through the WASM
 // boundary. Only offsets within a block and view angles are floating point.
-const VERSION = 9;
+const VERSION = 10;
 
 export function encodeHello(radius, coords = null) {
   const view = new DataView(new ArrayBuffer(coords ? 19 : 3));

@@ -223,7 +223,7 @@ fn malformed_and_unavailable_block_values_are_rejected() {
 #[test]
 fn incompatible_saves_are_rejected_without_writing() {
     let path = std::env::temp_dir().join(format!("voxel42-format-{}.sqlite3", std::process::id()));
-    for version in [3, 5] {
+    for version in [WORLD_VERSION - 1, WORLD_VERSION + 1] {
         let room = Room::open(&path, 123).unwrap();
         room.db
             .execute("INSERT INTO edits(x,y,z,value) VALUES (0, 6, 8, 1)", [])
@@ -258,33 +258,35 @@ fn invalid_packed_blocks_in_saves_are_rejected() {
 }
 
 #[test]
-fn v4_world_keeps_old_edits_and_rejects_grain_on_non_wood() {
-    let path =
-        std::env::temp_dir().join(format!("voxel42-grain-v4-{}.sqlite3", std::process::id()));
-    {
-        let room = Room::open(&path, 123).unwrap();
-        room.db
-            .execute_batch(
-                "ALTER TABLE edits DROP COLUMN grain;
-                 INSERT INTO edits VALUES (0, 6, 8, 3);",
-            )
-            .unwrap();
-    }
-    {
-        let mut room = Room::open(&path, 42).unwrap();
-        assert_eq!(room.seed, 123);
-        assert_eq!(
-            welcome_cells(&room.join(wire::Hello::default())),
-            [Edit {
-                cell: i64vec3(0, 6, 8),
-                value: Block::WOOD.raw(),
-                grain: 0,
-            }]
-        );
-        room.db
-            .execute("UPDATE edits SET value=1, grain=1", [])
-            .unwrap();
-    }
+fn incomplete_schema_is_rejected_without_writing() {
+    let path = std::env::temp_dir().join(format!("voxel42-schema-{}.sqlite3", std::process::id()));
+    let room = Room::open(&path, 123).unwrap();
+    room.db
+        .execute("ALTER TABLE edits DROP COLUMN grain", [])
+        .unwrap();
+    drop(room);
+
+    let before = std::fs::read(&path).unwrap();
+    let error = Room::open(&path, 42).err().unwrap().to_string();
+    assert!(error.contains("VOXEL42_DB"));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn saves_reject_grain_on_non_wood() {
+    let path = std::env::temp_dir().join(format!(
+        "voxel42-invalid-grain-{}.sqlite3",
+        std::process::id()
+    ));
+    let room = Room::open(&path, 123).unwrap();
+    room.db
+        .execute(
+            "INSERT INTO edits(x,y,z,value,grain) VALUES (0,6,8,1,1)",
+            [],
+        )
+        .unwrap();
+    drop(room);
     let error = Room::open(&path, 42).err().unwrap().to_string();
     assert!(error.contains("Unexpected grain"));
     std::fs::remove_file(path).unwrap();
@@ -398,7 +400,7 @@ fn growth_survives_restart_and_only_the_harvester_gets_credit() {
 #[test]
 fn mowing_wild_grass_syncs_one_air_edit_and_survives_restart() {
     let path = std::env::temp_dir().join(format!("voxel42-mow-{}.sqlite3", std::process::id()));
-    let cell = i64vec3(1, 6, 12);
+    let cell = i64vec3(5, 6, 14);
     let clump = Block::new(Block::LONG_GRASS.id(), 3, 0).unwrap();
     let cleared = Edit {
         cell,

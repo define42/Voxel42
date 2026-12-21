@@ -16,20 +16,20 @@ make load-test PLAYERS=256 DURATION=15
 
 CPU measures the server process only, with 100% equal to one logical CPU. Memory is the server's resident size at the end of each run. Outbound Mbps counts binary application payload, excluding transport headers. Edit p95 is the time by which 95% of edit acknowledgements reached the sender. The test uses loopback WebSockets, a fresh world and repeated edits at the same sites. It excludes browser rendering, TLS, internet latency, and large save histories. A passing run establishes correct delivery under that workload. Check latency, CPU and bandwidth before increasing a public server's limit.
 
-### Local results for protocol 6
+### Local results for protocol 10
 
-Each row covers 15 seconds of steady movement with the static Linux release server pinned to one logical CPU on an Intel Core i5-1340P. The simulated clients ran on other cores. The world used seed 42, SQLite on ext4 and a four-column view distance. There were no unexpected disconnects or missing edit acknowledgements in the six runs.
+Each row covers 15 seconds of steady movement. The Linux release server built with `make server` ran on one logical CPU of an Intel Core i5-1340P. The simulated clients ran on other cores with Node.js 22.22.1. The world used seed 42, SQLite on ext4 and a four-column view distance. The server acknowledged all 1,680 edits across the six runs with no unexpected disconnects.
 
 | Players | Layout | Builders | Server CPU | RSS (MiB) | Outbound (Mbps) | Edit p95 (ms) |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: |
-| 64 | Dispersed | 8 | 12.5% | 16.5 | 1.08 | 50.5 |
-| 64 | Crowd | 8 | 13.9% | 17.6 | 7.91 | 50.5 |
-| 128 | Dispersed | 16 | 27.1% | 27.2 | 2.16 | 50.7 |
-| 128 | Crowd | 16 | 25.1% | 30.7 | 21.4 | 55.2 |
-| 256 | Dispersed | 32 | 43.5% | 45.8 | 4.32 | 57.5 |
-| 256 | Crowd | 32 | 45.7% | 59.9 | 52.39 | 73.6 |
+| 64 | Dispersed | 8 | 11.7% | 18.2 | 1.08 | 51.5 |
+| 64 | Crowd | 8 | 7.5% | 19.2 | 7.91 | 49.9 |
+| 128 | Dispersed | 16 | 16.5% | 28.2 | 2.16 | 49.6 |
+| 128 | Crowd | 16 | 12.1% | 31.8 | 21.42 | 50.8 |
+| 256 | Dispersed | 32 | 22.7% | 47.2 | 4.32 | 52.5 |
+| 256 | Crowd | 32 | 29.1% | 61.4 | 52.41 | 66.3 |
 
-The 256-player crowd used about 12 times the outbound bandwidth of the same players in 32 separate groups. Use the crowd scenario when sizing for a busy spawn or a shared build. These short tests do not establish sustained capacity on a hosted service.
+The 256-player crowd used about 12 times the outbound bandwidth of the same players in 32 separate groups. Use the crowd scenario when sizing for a busy spawn or a shared build. The configured limit is 1,024 players. These short tests only cover up to 256 on a local machine.
 
 ## Browser bridge test
 
@@ -44,7 +44,7 @@ node tools/bridge.mjs
 
 The test starts a temporary server on a free loopback port with its own database. It opens two independent Chromium sessions, walks each player to a bank, and uses mouse and keyboard input to place five cedar blocks across the ravine with the front facing east and a 90° roll. It removes and replaces one block, checking that both players receive the same changes in the same order.
 
-A third browser places and removes a 45° ramp, both 45° corners, and lower and upper amber leaf ramps. It leaves a flipped upper outer corner in place. All three browsers verify each edit. The players disconnect and the test restarts the server with a different default seed and the same database. Fresh clients verify the stored seed, reload the bridge and flipped corner, then walk across in opposite directions. A player visits the hill at X = 5, Z = −1 and walks from Y = 6 to Y = 9 without jumping. Two further visits mine neighboring columns at X = 2⁵³ and X = 2⁵³ + 1. The players at spawn must receive neither distant avatars nor their edits. A returning visitor must load both distant changes, then recover the bridge and nearby players on return to spawn. Changing view distance while standing still also updates the subscription. A visitor at X = 1, Z = 14 cuts two neighboring clumps of wild long grass. Both other players must see the same individual removals, and only the cutter receives harvest credit. The test cleans up its own database. It simulates the return visit with a restart, without waiting overnight.
+A third browser places and removes a 45° ramp, both 45° corners, and lower and upper amber leaf ramps. It leaves a flipped upper outer corner in place. All three browsers verify each edit. The players disconnect and the test restarts the server with a different default seed and the same database. Fresh clients verify the stored seed, reload the bridge and flipped corner, then walk across in opposite directions. A player visits the hill at X = 5, Z = −1 and walks from Y = 6 to Y = 9 without jumping. Two further visits mine neighboring columns at X = 2⁵³ and X = 2⁵³ + 1. The players at spawn must receive neither distant avatars nor their edits. A returning visitor must load both distant changes, then recover the bridge and nearby players on return to spawn. Changing view distance while standing still also updates the subscription. A visitor at X = 5, Z = 16 cuts two neighboring clumps of wild long grass. Both other players must see the same individual removals, and only the cutter receives harvest credit. The test cleans up its own database. It simulates the return visit with a restart, without waiting overnight.
 
 The browser test above uses local HTTP and WS. To exercise HTTPS and WSS, run the server with the [certificate settings](hosting.md#configuration) and a disposable database.
 
@@ -88,13 +88,13 @@ Run `make run`, then use a second terminal.
 node tools/benchmark.mjs http://localhost:8080
 ```
 
-The benchmark uses a stationary camera at the seed 42 spawn. For each radius it waits until the mesh queue is empty, skips six warmup frames and samples 40 animation frame intervals. The table shows a run with connected materials and 3D vegetation on headless Chromium 161 with WebGL 2 and ANGLE SwiftShader at 800×450 and device pixel ratio 1. This measures browser frame intervals on a software renderer. Results on physical GPUs will differ.
+The benchmark uses a stationary camera at the seed 42 spawn with terrain generator 4. For each radius it waits until the mesh queue is empty, skips six warmup frames and samples 40 animation frame intervals. The table shows a run with connected materials and 3D vegetation on headless Chromium 161 with WebGL 2 and ANGLE SwiftShader at 800×450 and device pixel ratio 1. This measures browser frame intervals on a software renderer. Results on physical GPUs will differ.
 
 | Radius in chunks | Median frame | 95th percentile | Visible / resident meshes | Submitted triangles |
 | --- | ---: | ---: | ---: | ---: |
-| 2 | 50.0 ms | 66.7 ms | 18 / 47 | 24,670 |
-| 4 | 66.7 ms | 83.4 ms | 49 / 158 | 56,098 |
-| 8 | 133.4 ms | 150.0 ms | 142 / 549 | 163,956 |
+| 2 | 33.4 ms | 50.1 ms | 12 / 40 | 20,912 |
+| 4 | 50.0 ms | 83.4 ms | 42 / 136 | 51,184 |
+| 8 | 100.1 ms | 116.7 ms | 140 / 510 | 159,800 |
 
 The renderer combines four packed vertices per face with one shared index buffer. It skips buried faces, culls distant meshes and meshes outside the camera frustum, and submits visible geometry front to back. The client prioritizes nearby terrain and keeps an extra border of CPU blocks for lighting and face checks. On a block edit it rebuilds only meshes that can be affected.
 

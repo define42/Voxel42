@@ -1,4 +1,4 @@
-//! Version 3 of the seeded landscape. Generation only reads world coordinates
+//! Version 4 of the seeded landscape. Generation only reads world coordinates
 //! and the seed, never the load order or contents of neighboring columns.
 pub(super) mod crown;
 
@@ -142,7 +142,7 @@ struct Terrain(u32);
 
 impl Terrain {
     fn hash(&self, p: I64Vec2, channel: i64) -> u32 {
-        noise(i64vec3(p.x, channel ^ i64::from(self.0 as i32), p.y))
+        noise(i64vec3(p.x, channel ^ i64::from(self.0), p.y))
     }
 
     /// Interpolate between lattice points with integer smoothstep weights.
@@ -318,13 +318,13 @@ mod tests {
     use glam::Vec3Swizzles;
 
     #[test]
-    fn seeded_landscape_v3_is_reproducible() {
-        // Keep the original landscape fingerprint independent of the new
-        // wild-plant layer. Vegetation has separate regeneration tests.
+    fn seeded_landscape_v4_is_reproducible() {
+        // Include vegetation so the client and server agree on every cell.
         for (seed, column, expected) in [
-            (42, i64vec2(0, 0), 0x0762_5bd7_2364_53da),
-            (u32::MAX, i64vec2(-62_500, 62_499), 0x2b76_1661_b0cd_0694),
-            (74_890, i64vec2(2718, -3141), 0xe1a6_9ff8_57d8_949b),
+            (42, i64vec2(0, 0), 0x1a61_0933_c84a_8adc),
+            (u32::MAX, i64vec2(-62_500, 62_499), 0xc168_74ce_d636_d37b),
+            (74_890, i64vec2(2718, -3141), 0x70dd_b3f9_6ad0_9a08),
+            (42, i64vec2(1 << 52, -(1 << 55)), 0xca1b_9a4a_6549_122c),
         ] {
             let mut world = World::seeded(seed);
             world.load_column(column);
@@ -333,11 +333,9 @@ mod tests {
                 for z in 0..SIDE {
                     for x in 0..SIDE {
                         let p = i64vec3(column.x * SIDE + x, y, column.y * SIDE + z);
-                        let block = world.get(p);
-                        let terrain = if block.is_plant() { Block::AIR } else { block };
                         signature = signature
                             .wrapping_mul(31)
-                            .wrapping_add(u64::from(terrain.raw()));
+                            .wrapping_add(u64::from(world.get(p).raw()));
                     }
                 }
             }

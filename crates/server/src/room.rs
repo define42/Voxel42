@@ -19,7 +19,7 @@ use voxel42_world::{
 
 const MAX_COLUMNS: usize = 64;
 const REACH: f32 = 7.;
-const WORLD_VERSION: u32 = 4;
+const WORLD_VERSION: u32 = 5;
 const INCOMPATIBLE_WORLD: &str =
     "Incompatible Voxel42 world. Set VOXEL42_DB to a new file to start a fresh world.";
 
@@ -138,11 +138,6 @@ impl Room {
                 "{INCOMPATIBLE_WORLD} Found version {version}, expected {WORLD_VERSION}."
             )
             .into());
-        }
-        // Earlier v4 saves have the same packed block values. The default
-        // gives old wood its own centre without rewriting the existing rows.
-        if !tx.column_exists(None, c"edits", c"grain")? {
-            tx.execute_batch("ALTER TABLE edits ADD COLUMN grain INTEGER NOT NULL DEFAULT 0")?;
         }
         let mut world = World::seeded(seed);
         let edits = snapshot(&tx).map_err(|error| format!("{INCOMPATIBLE_WORLD} {error}"))?;

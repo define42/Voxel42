@@ -17,15 +17,17 @@ try {
   const cells = await page.evaluate(async ([x, z, cedar]) => {
     const { openSave } = await import("./save.js");
     const save = await openSave(42);
-    await save.put([0n, 5n, 10n, cedar]);
-    await save.put([0n, 5n, 10n, 1]);
-    await save.put([x, 32767n, z, cedar]);
-    await save.put([x, 32766n, z, 3]);
-    await save.put([x - 1n, 32767n, z, 4]);
+    await save.putBatch([0n, 5n, 10n, cedar]);
+    await save.putBatch([
+      0n, 5n, 10n, 1,
+      x, 32767n, z, cedar,
+      x, 32766n, z, 3,
+      x - 1n, 32767n, z, 4,
+    ]);
     for (const seed of [0, undefined]) {
       const other = await openSave(seed);
       if (other.edits.length) throw Error("Seeds and islands must have independent saves");
-      await other.put([0n, 5n, 10n, 4]);
+      await other.putBatch([0n, 5n, 10n, 4]);
       if ((await openSave(seed)).edits.join() !== "0,5,10,4") throw Error("Missing row");
     }
     return Array.from((await openSave(42)).edits);

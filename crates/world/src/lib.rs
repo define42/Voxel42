@@ -185,9 +185,8 @@ impl World {
                 return;
             }
         }
-        // A save from before wild plants existed can replace their ground
-        // after generation (Ember Isles or a late multiplayer snapshot).
-        // Match wild_plant's ground check, preserving explicit plant edits.
+        // A late snapshot can replace already generated ground. Match
+        // wild_plant's ground check, preserving explicit plant edits.
         let above = p + I64Vec3::Y;
         if self.get(above).is_plant() && self.edited(above).is_none() {
             self.set(above, Block::AIR);
@@ -225,15 +224,15 @@ impl World {
 
 /// Stable coordinate noise shared by terrain, vegetation and surface details.
 pub fn noise(p: I64Vec3) -> u32 {
-    // Fold in the high word only when it isn't sign extension. This retains
-    // the original terrain and textures for all existing signed 32-bit cells.
-    let [x, y, z] = p.to_array().map(|n| {
-        let extra = ((n >> 32) ^ ((n as i32 >> 31) as i64)) as u32;
-        (n as u32) ^ extra.wrapping_mul(0x9e37_79b9)
-    });
-    let mut h = x.wrapping_mul(374761393) ^ y.wrapping_mul(2246822519) ^ z.wrapping_mul(668265263);
-    h = (h ^ (h >> 13)).wrapping_mul(1274126177);
-    h ^ (h >> 16)
+    // Mix all 64 bits of each axis before taking a 32-bit noise sample.
+    // Wrapping arithmetic gives native and WebAssembly the same landscape.
+    let x = (p.x as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let y = (p.y as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
+    let z = (p.z as u64).wrapping_mul(0x1656_67b1_9e37_79f9);
+    let mut h = x ^ y.rotate_left(21) ^ z.rotate_left(42);
+    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (h ^ (h >> 31)) as u32
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ Voxel42 is an open-source 3D voxel sandbox for modern browsers, built with Rust,
 
 ## Play Sunfall Rift
 
-Two players start on opposite sides of a ravine. Choose a material, walk to the edge, and build a crossing together. Beyond the ravine, the game generates hills, forests, and rocky outcrops as you explore. The same seed recreates the same terrain.
+Two players start on opposite sides of a ravine. Choose a material, walk to the edge, and build a crossing together. Beyond the ravine, the game generates hills, forests, and rocky outcrops as you explore. The same seed and generator version recreate the same terrain.
 
 ![A second player stands on the opposite bank of a cedar bridge built in a multiplayer world](docs/sunfall-rift.jpg)
 
@@ -30,7 +30,7 @@ make multiplayer   # Shared world, with a Rust server and SQLite
 
 Open [localhost:8080](http://localhost:8080/) and click the world to look around. Press **Ctrl+C** in the terminal to stop the server. If the port is busy, run `make run PORT=9000` and open [localhost:9000](http://localhost:9000/).
 
-For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42-v4.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
+For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42-v5.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
 
 The multiplayer server defaults to **1,024 simultaneous players**. To change the limit, start it with `VOXEL42_MAX_PLAYERS=64 make multiplayer`. The online counter shows the whole world. Each browser only receives nearby players and terrain changes. Use the [load test](docs/testing.md#multiplayer-load-test) to check capacity on your hardware.
 
@@ -67,7 +67,13 @@ Start a new multiplayer demo using the [deployment template](.do/deploy.template
 - Block and chunk addresses use signed 64-bit integers. You can travel to ±9,223,372,036,854,774,783 on X and Z. The engine reserves a small margin at the integer limits for nearby terrain. Player motion and rendering use local offsets to preserve precision.
 - Add `x` and `z` to a seeded world URL to start on its surface. Try [a location beyond 2⁵³](http://localhost:8080/?seed=42&x=9007199254740993&z=-9007199254740995&stats) or use `/?multiplayer&x=9007199254740993&z=-9007199254740995` on your server. **R** returns to the original spawn.
 
-**Upgrading a world** — Plants and connected cedar work with existing format 4 saves. Update the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload any open tabs. Earlier cedar placements keep separate centres.
+### Pre-production compatibility policy
+
+Voxel42 supports only the current save format, terrain generator and multiplayer protocol during development. Breaking changes can require a fresh world. We keep version checks and skip automatic migrations.
+
+**This release starts fresh worlds.** Save format 5 uses terrain generator 4 and multiplayer protocol 10. The generator now mixes all 64 bits of each coordinate, so even a familiar seed can produce different terrain. The default save names have changed. Earlier saves stay separate and their edits do not carry over.
+
+Deploy the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. If you set `VOXEL42_DB` yourself, point it to a new file for this release.
 
 ### Growing and harvesting plants
 
@@ -223,7 +229,7 @@ The Phase 6 browser test covers the following sequence. It restarts the server i
 - **Shared Rust libraries.** Share block definitions, world generation, and network message types between the browser client and the server.
 - **One simulation for both modes.** Run the same gameplay rules locally for single-player and on the server for multiplayer.
 - **Independent hosting.** Bundle the game assets and let hosts run every required service on an isolated network.
-- **Versioned saves.** Version the save format and terrain generator so incompatible data is detected before loading a world.
+- **Versioned saves.** When terrain generation changes incompatibly, bump the save format and multiplayer protocol together. Update the default save names and the [compatibility policy](#pre-production-compatibility-policy).
 
 ## Technology stack
 

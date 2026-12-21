@@ -79,17 +79,17 @@ try {
   }
   // The same ray crosses two adjacent wild clumps on seed 42. The first
   // harvest must expose the second, even after reloading the saved air.
-  const field = "&x=1&z=14";
+  const field = "&x=5&z=16";
   await load(field);
   assert.equal(await plant.locator("span").textContent(), "Long grass");
   await press("q");
   const garden = [0n, 6n, 8n, 0n];
-  const cut = z => [1n, 6n, z, 0n];
-  assert.deepEqual(await saved(), [...garden, ...cut(13n)]);
+  const cut = z => [5n, 6n, z, 0n];
+  assert.deepEqual(await saved(), [...garden, ...cut(15n)]);
   await load(field);
   assert.equal(await plant.locator("span").textContent(), "Long grass");
   await press("q");
-  assert.deepEqual(await saved(), [...garden, ...cut(12n), ...cut(13n)]);
+  assert.deepEqual(await saved(), [...garden, ...cut(14n), ...cut(15n)]);
   await load(field);
   assert.equal(await plant.isVisible(), false);
   await press("F3");
