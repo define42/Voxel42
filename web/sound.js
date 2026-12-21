@@ -1,10 +1,12 @@
+import { MonsterVoices } from "./voices.js";
+
 // Voices are [wave, start Hz, end Hz, peak gain, duration, optional delay].
 // For noise, the pitches control the center of a moving band-pass filter.
 const effects = {
   swing: [["noise", 640, 4500, 0.1, 0.13], ["noise", 2800, 320, 0.09, 0.16, 0.07]],
-  hit: [["noise", 2100, 310, 0.27, 0.11], ["triangle", 190, 46, 0.19, 0.16]],
+  hit: [["noise", 2800, 210, 0.37, 0.12], ["triangle", 176, 38, 0.23, 0.18],
+    ["noise", 1700, 400, 0.23, 0.14, 0.036], ["noise", 4100, 630, 0.18, 0.07, 0.073]],
   hurt: [["triangle", 143, 42, 0.23, 0.22], ["noise", 500, 140, 0.22, 0.2]],
-  defeat: [["triangle", 520, 390, 0.09, 0.16], ["sine", 780, 1040, 0.07, 0.32, 0.09]],
   respawn: [["sine", 196, 294, 0.1, 0.3], ["sine", 392, 588, 0.08, 0.55, 0.18]],
   place: [
     ["triangle", 240, 76, 0.17, 0.11],
@@ -36,6 +38,7 @@ export class Sound {
       clearTimeout(this.timer);
       const ctx = this.ctx;
       if (document.hidden) {
+        this.monsters.clear();
         ctx.suspend();
       } else {
         ctx.resume().catch(() => {
@@ -49,14 +52,23 @@ export class Sound {
   setEnabled(on) {
     if (on && !this.ctx && window.AudioContext) {
       this.ctx = new AudioContext();
+      // Leave headroom for several attackers, melee effects and the wind.
+      this.output = this.ctx.createDynamicsCompressor();
+      this.output.threshold.value = -9;
+      this.output.knee.value = 4;
+      this.output.ratio.value = 12;
+      this.output.release.value = .15;
+      this.output.connect(this.ctx.destination);
+      this.monsters = new MonsterVoices(this.ctx, this.output);
       this.startWind();
       document.addEventListener("visibilitychange", this.visibility);
       this.visibility();
     } else if (!on && this.ctx) {
       clearTimeout(this.timer);
       document.removeEventListener("visibilitychange", this.visibility);
+      this.monsters.clear();
       this.ctx.close();
-      this.ctx = this.noise = null;
+      this.ctx = this.noise = this.output = this.monsters = null;
     }
     return !!this.ctx;
   }
@@ -74,7 +86,7 @@ export class Sound {
     lowpass.frequency.value = 350;
     const level = ctx.createGain();
     level.gain.value = 0.09;
-    wind.connect(lowpass).connect(level).connect(ctx.destination);
+    wind.connect(lowpass).connect(level).connect(this.output);
 
     const breeze = ctx.createOscillator();
     breeze.frequency.value = 0.071;
@@ -88,6 +100,8 @@ export class Sound {
   scheduleAmbience() {
     this.timer = setTimeout(() => {
       if (!this.ctx || document.hidden) return;
+      this.scheduleAmbience();
+      if (this.monsters.nearby.size) return;
       const pitch = [587, 659, 740, 880, 988][Math.floor(Math.random() * 5)];
       if (Math.random() < 0.5) {
         this.voice("sine", pitch, pitch, 0.022, 2.4);
@@ -96,8 +110,13 @@ export class Sound {
         this.voice("sine", pitch * 2, pitch * 2.7, 0.017, 0.14);
         this.voice("sine", pitch * 2.8, pitch * 2.1, 0.013, 0.18, 0.16);
       }
-      this.scheduleAmbience();
     }, 5500 + Math.random() * 9500);
+  }
+
+  listen(game, defeated) {
+    if (!this.ctx || document.hidden) return;
+    if (defeated !== undefined) this.monsters.defeat(defeated);
+    this.monsters.update(game);
   }
 
   play(event) {
@@ -119,7 +138,7 @@ export class Sound {
     level.gain.setValueAtTime(0, start);
     level.gain.linearRampToValueAtTime(peak, start + Math.min(0.03, duration * 0.06));
     level.gain.exponentialRampToValueAtTime(0.00001, start + duration);
-    node.connect(level).connect(ctx.destination);
+    node.connect(level).connect(this.output);
     if (noisy) source.start(start, Math.random() * 2);
     else source.start(start);
     source.stop(start + duration);

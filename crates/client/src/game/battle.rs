@@ -142,6 +142,36 @@ impl Game {
         combat::SWING * 1000.
     }
 
+    /// Nearest voices, including creatures behind the listener. The same
+    /// poses drive local and networked audio. Pitch never reverses stereo.
+    pub fn hear_monsters(&self) -> Vec<f32> {
+        let Some(battle) = &self.battle else {
+            return Vec::new();
+        };
+        let (s, c) = self.yaw.sin_cos();
+        let feet = self.player.feet;
+        let mut voices = Vec::new();
+        for m in &battle.simulation.monsters {
+            let d = m.feet.relative_to(feet.block) - feet.offset;
+            let squared = d.length_squared();
+            if m.health == 0 || squared > 18. * 18. {
+                continue;
+            }
+            let pan = (d.x * c + d.z * s) / d.with_y(0.).length().max(0.5);
+            voices.push([
+                m.id as f32,
+                f32::from(m.kind),
+                squared.sqrt(),
+                pan.clamp(-1., 1.),
+                m.attack,
+                m.hurt,
+            ]);
+        }
+        voices.sort_unstable_by(|a, b| a[2].total_cmp(&b[2]));
+        voices.truncate(8);
+        voices.into_flattened()
+    }
+
     /// A solo strike returns the species hit, or undefined on a miss.
     pub fn strike(&mut self) -> Option<u8> {
         let dir = self.direction();

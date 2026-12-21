@@ -16,7 +16,7 @@ use crate::{
 use glam::{I64Vec2, I64Vec3, Mat4, Vec3, i64vec3};
 use std::collections::{HashMap, HashSet};
 use voxel42_world::{
-    Block, SIDE, World, chunk_of,
+    SIDE, World, chunk_of,
     combat::Monster,
     player::{Position, in_water},
 };
@@ -356,16 +356,19 @@ impl Renderer {
             contents: bytemuck::cast_slice(&pbr::table()),
             usage: BufferUsages::UNIFORM,
         });
+        // Creature maps share the terrain detail texture and sampler.
+        let mut detail = texture::surface_atlas();
+        texture::skins::append(&mut detail);
         let detail = device.create_texture_with_data(
             &queue,
             &image(
                 3 * tile,
-                Block::MATERIAL_COUNT as u32 * tile,
+                detail.len() as u32 / (4 * 3 * tile),
                 TextureFormat::Rgba8Unorm,
                 TextureUsages::TEXTURE_BINDING,
             ),
             util::TextureDataOrder::LayerMajor,
-            &texture::surface_atlas(),
+            &detail,
         );
         let atlas = atlas.create_view(&Default::default());
         let detail = detail.create_view(&Default::default());

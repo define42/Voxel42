@@ -8,7 +8,7 @@ struct Creature {
     batch: Batch,
     feet: Position,
     kind: u8,
-    pose: [f32; 4],
+    pose: [f32; 5],
     distance: f32,
     pace: f32,
     moved: bool,
@@ -85,7 +85,7 @@ impl Monsters {
                 };
                 // Skip distant breathing. Preserve wingbeats and capture
                 // the final rest pose after walking, attacking or taking damage.
-                let pose = [m.yaw, m.attack, m.hurt, rig.pace];
+                let pose = [m.yaw, m.attack, m.hurt, rig.pace, f32::from(m.health)];
                 if !close && m.kind != 2 && rig.pace == 0. && rig.pose == pose {
                     continue;
                 }
@@ -103,7 +103,7 @@ impl Monsters {
                         batch: Batch::upload(device, &self.scratch),
                         feet: m.feet,
                         kind: m.kind,
-                        pose: [m.yaw, m.attack, m.hurt, 0.],
+                        pose: [m.yaw, m.attack, m.hurt, 0., f32::from(m.health)],
                         distance: 0.,
                         pace: 0.,
                         moved: false,

@@ -64,13 +64,17 @@ Start a new multiplayer demo using the [deployment template](.do/deploy.template
 
 For your first fight in single-player, look down and to the right for the green **Mireling**. Aim at its body to see its health. When the crosshair turns gold, you're within striking distance. Left-click or press **Q** to strike once. Hold **X** to keep swinging without digging if your target moves away. On a touch screen, tap **Attack**.
 
-![Mireling, Cinderhorn and Riftwing in the Voxel42 renderer](docs/monsters.jpg)
+![A fanged green Mireling, an armored Cinderhorn with glowing fissures and a skull-faced Riftwing with purple wings at dusk](docs/monsters.jpg)
 
-| Monster | Hits to defeat | Hearts lost per hit | What to watch for |
+**Turn on the speaker in the upper right** to hear nearby monsters, even behind you. Each species has its own warning, attack, pain and death calls. Stereo follows your view, and distant calls fade as you move away. Sound starts muted.
+
+| Monster | Hits to defeat | Hearts lost per hit | What to watch and listen for |
 | --- | ---: | ---: | --- |
-| Mireling | 3 | 1 | This small green hopper comes after you on the ground. |
-| Cinderhorn | 5 | 2 | When it lowers its horns, sidestep the charge. |
-| Riftwing | 4 | 1 | This purple flier can cross the river. Aim between the wings. |
+| Mireling | 3 | 1 | A wet growl gives away the green hide in the grass. Watch for the jaws to open and the forked tongue to lash out. |
+| Cinderhorn | 5 | 2 | Molten cracks light up its armor. When it bellows and lowers its horns, sidestep the charge. |
+| Riftwing | 4 | 1 | A high, broken shriek carries across the river. Aim between the veined wings as it dives. |
+
+Combat includes bloodstained fangs and visible wounds. Monsters flinch on impact, and cuts deepen as they lose health. Their eyes and markings glow after dark.
 
 **Every monster has a home.** You can spot monsters out to your terrain view distance (2–8 chunks, or 32–128 blocks), with fog at the horizon. To find the Riftwing below, start the game locally and open either view on seed 42. Look slightly up toward the north.
 

@@ -8,9 +8,10 @@ web = root / "web"
 
 def url(path, mime):
     content = (web / path).read_bytes()
-    if path == "room.js":
-        wire = url("wire.js", "text/javascript")
-        content = replace_once(content.decode(), '"./wire.js"', f'"{wire}"').encode()
+    dependency = {"room.js": "wire.js", "sound.js": "voices.js"}.get(path)
+    if dependency:
+        module = url(dependency, "text/javascript")
+        content = replace_once(content.decode(), f'"./{dependency}"', f'"{module}"').encode()
     payload = b64encode(content).decode("ascii")
     return f"data:{mime};base64,{payload}"
 

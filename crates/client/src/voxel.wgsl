@@ -95,7 +95,11 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
     if tile.y == -5. {
         // Emissive markings keep their hue after dusk. Damage supplies
         // a separate pulse, independent of the ambient light.
-        out.pattern = light.xyz * light.xyz * (2.1 * f32(grain.x));
+        if tile.x == 0. {
+            out.pattern = light.xyz * light.xyz * (2.65 * f32(grain.x));
+        } else {
+            out.pattern.z = night.w;
+        }
         out.contact = f32(grain.y) * 0.001;
     }
     if tile.y > 0. {
@@ -528,6 +532,32 @@ fn shade(m: Material, s: Surface, light: vec3f, exposure: vec2f,
     return max(result, vec3f(0.));
 }
 
+// The bottom of the surface atlas holds pairs of 48x48 pages followed by
+// two filtered color levels. Alpha carries emission, independent of sunlight.
+struct Skin {
+    pigment: vec4f,
+    slope: vec2f,
+    roughness: f32,
+}
+
+fn creature_surface(id: f32, uv: vec2f, footprint: f32, wounds: f32) -> Skin {
+    let size = vec2f(textureDimensions(surface_atlas));
+    let origin = vec2f(0.,size.y - id * 108.);
+    let p = clamp(uv,vec2f(0.001),vec2f(0.999));
+    let fine = (origin + p*48.) / size;
+    let pebble = textureSampleLevel(surface_atlas,pixels,fine,0.);
+    let relief = textureSampleLevel(surface_atlas,pixels,fine + vec2f(0.,48.)/size,0.);
+    let middle = textureSampleLevel(surface_atlas,pixels,(origin + vec2f(0.,96.) + p*12.)/size,0.);
+    let coarse = textureSampleLevel(surface_atlas,pixels,(origin + vec2f(12.,96.) + p*3.)/size,0.);
+    let blend = smoothstep(0.019,0.065,footprint);
+    var color = mix(mix(pebble,middle,blend),coarse,smoothstep(0.08,0.25,footprint));
+    let cut = smoothstep(0.5,0.8, relief.a + wounds*0.46) * min(1.,4.*wounds) * (1.-blend);
+    let blood = mix(vec3f(0.28,0.008,0.04),vec3f(1.,0.12,0.14),relief.a);
+    color = mix(color,vec4f(blood,0.),cut);
+    let rough = mix(mix(relief.b,0.26,cut),0.56,blend);
+    return Skin(color, (relief.rg * 255. - 128.) / 127. * (1.-blend), rough);
+}
+
 // WebGL cannot load a hardware depth texture with WGSL textureLoad.
 // Record distance in 1/128-block units, leaving HDR alpha free for RGBM.
 struct OpaquePixel {
@@ -555,21 +585,28 @@ fn fragment(in: VertexOut) -> OpaquePixel {
         let unit = area * inverseSqrt(area2);
         let face = select(unit, -unit, dot(unit, ray) > 0.);
         let direct = sunlight(in.ray, face, in.exposure) * direct_power();
-        if in.tile.y == -3. || in.tile.y == -5. {
+        if in.tile.y == -3. {
             // Use the stone grain for subtle shading on explorers' dyed fabric.
             let texel = vec2f(0.,32.) + clamp(in.uv*16.,vec2f(0.01),vec2f(15.99));
             let grain = textureSampleLevel(atlas,pixels,texel/vec2f(textureDimensions(atlas)),0.).r;
             color = pow(in.light * (0.73 + grain*0.50), vec3f(2.2))
                   * irradiance(face, face, in.exposure.x, direct);
-            if in.tile.y == -5. {
-                color = mix(color + in.pattern, vec3f(2.4,0.22,0.13), in.contact);
-            }
+        } else if in.tile.y == -5. && in.tile.x == 0. {
+            color = pow(in.light, vec3f(2.2)) * irradiance(face,face,in.exposure.x,direct) + in.pattern;
         } else {
             let plant = in.tile.z >= f32(cutout);
-            let m = materials[u32(in.tile.y)];
+            let creature = in.tile.y == -5.;
+            var m = materials[u32(max(0., in.tile.y))];
             var s: Surface;
             var light = in.light;
-            if in.tile.z == f32(model) {
+            var glow = vec3f(0.);
+            if creature {
+                let skin = creature_surface(in.tile.x,in.uv,max(length(px.xy),length(py.xy)),in.pattern.z);
+                m = Material(vec4f(skin.roughness,0.,0.038,0.12),vec4f(0.));
+                s = Surface(skin.pigment.rgb,vec3f(skin.slope,0.),0.);
+                let pulse = 1.65 + 0.28 * sin(camera.eye_time.w * 3.8);
+                glow = skin.pigment.rgb * skin.pigment.rgb * (pulse * skin.pigment.a);
+            } else if in.tile.z == f32(model) {
                 s = Surface(in.light, vec3f(0.), 0.);
                 light = vec3f(1.);
             } else if in.tile.z >= 2. && !plant {
@@ -597,17 +634,22 @@ fn fragment(in: VertexOut) -> OpaquePixel {
                 if in.tile.z == f32(dry_cutout) { albedo.r = max(albedo.r, albedo.g); }
                 s = Surface(albedo, vec3f(relief.xy, 0.), relief.z);
             }
-            let gradient = (cross(dy, area) * dot(px, s.gradient)
+            var gradient = (cross(dy, area) * dot(px, s.gradient)
                           + cross(area, dx) * dot(py, s.gradient)) / area2;
+            // Teeth and tapered limbs map a whole page to a tiny surface.
+            if creature { gradient /= max(1., length(gradient) * 0.33); }
             let detail = 1. - smoothstep(0.03, 0.12, max(length(dx), length(dy)));
             let n = normalize(face - gradient * (m.surface.w * detail));
-            color = shade(m, s, light, in.exposure, in.ray, face, n, detail, direct);
+            color = shade(m, s, light, in.exposure, in.ray, face, n, detail, direct) + glow;
             if in.edge.x > -0.5 {
                 // A selected plant glows only on the visible silhouette.
                 let outline = any(abs(in.edge - 0.5) > vec3f(0.478));
                 let glow = select(select(0.08, 0.87, outline), 0.145, plant);
                 color = mix(color, vec3f(1.,0.91,0.46), glow);
             }
+        }
+        if in.tile.y == -5. {
+            color = mix(color, vec3f(2.4,0.12,0.05), in.contact);
         }
         color = aerial(color,ray,dist);
     }

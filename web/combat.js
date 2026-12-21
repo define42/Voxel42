@@ -15,7 +15,7 @@ export function combatHud(game, sound, notify, saveRespawn) {
   let revivalTimer, nextSwing = 0, reverse = false;
 
   function hit(kind) {
-    lastHit = names[kind];
+    lastHit = kind;
     sound.play("hit");
     el("hit").animate([{opacity: 1}, {opacity: 0}], {duration: 190});
   }
@@ -63,11 +63,11 @@ export function combatHud(game, sound, notify, saveRespawn) {
         }
         health = hp;
       }
+      sound.listen(game, count > kills ? lastHit : undefined);
       if (count !== kills) {
         kills = count;
         el("kills").textContent = count;
-        sound.play("defeat");
-        notify((lastHit || "Monster") + " defeated");
+        notify((names[lastHit] || "Monster") + " defeated");
       }
       if (species !== previous || lifeLeft !== previousHp || near !== inReach) {
         enemy.hidden = !species;

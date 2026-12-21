@@ -1,5 +1,6 @@
 //! Pixel art shared by the world renderer and block icons.
 mod garden;
+pub mod skins;
 
 use voxel42_world::Block;
 

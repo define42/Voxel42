@@ -67,11 +67,14 @@ VOXEL42_DB="$(mktemp -d)/combat.sqlite3" make multiplayer
 ```sh
 node tools/combat.mjs http://localhost:8080 --multiplayer
 node tools/combat.mjs http://localhost:8080 --webgpu
+node tools/voices.mjs
 make standalone
 node tools/combat.mjs "file://$PWD/dist/Voxel42.html" --touch
 ```
 
 The [test](../tools/combat.mjs) aims at the Mireling, checks the first hit and holds X to finish the fight. It then walks toward the Riftwing, takes damage and waits for automatic player respawn. It checks the spawn coordinates, all ten hearts and the retained kill. Solo tests reload the save and advance the browser clock to verify the Mireling returns at full health after five minutes. The two-browser run checks visibility beyond 32 blocks, removal for both players and credit for the attacker. The offline run disables networking and tests the touch Attack button.
+
+The [voice test](../tools/voices.mjs) renders all 12 creature calls using Chromium's offline audio graph. It checks stereo direction, peak level and duplicate events, then writes an 18-second stereo preview to `dist/dread/voices.wav`. Each monster gets six seconds, starting with the Mireling, followed by the Cinderhorn and Riftwing.
 
 The [Rust tests](../crates/world/src/combat/tests.rs) check the same home from opposite directions, a blocked home, the last millisecond before respawn, all nine Ember Isles sites and distant coordinates. [Habitat tests](../crates/world/src/terrain/habitat.rs) check generated sites in every biome. The [server tests](../crates/server/src/room/tests.rs) cover SQLite restarts, view distance and delayed actions from a previous life.
 

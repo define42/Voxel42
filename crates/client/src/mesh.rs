@@ -37,7 +37,7 @@ pub struct Vertex {
     // Cedar axis offset, plant motion parameters, or ground shadow radius.
     // These are mutually exclusive by material mapping.
     grain: [i16; 2],
-    // Nighttime terrain lighting. Plants and explorers use instance light.
+    // Nighttime terrain lighting. Creatures use the alpha byte for wounds.
     night: [u8; 4],
 }
 
