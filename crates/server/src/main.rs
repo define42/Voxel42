@@ -13,37 +13,70 @@ use axum::{
     routing::get,
 };
 use axum_server::tls_rustls::RustlsConfig;
-use room::{Action, MAX_PLAYERS, Room, Session};
-use serde_json::json;
+use room::{Action, Room, Session, wire};
 use std::{
     env,
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{Arc, mpsc},
+    thread,
     time::Duration,
 };
 use tokio::{
-    sync::Semaphore,
+    sync::{Semaphore, oneshot},
     time::{Instant, interval, timeout},
 };
 use tower_http::services::ServeDir;
 
+const TICK: Duration = Duration::from_millis(50);
+
+enum Command {
+    Join(wire::Hello, oneshot::Sender<Session>),
+    Input(u32, Action, oneshot::Sender<()>),
+    Leave(u32),
+    Stop,
+}
+
+// One owner orders snapshots, database commits and movement. A socket waits
+// for its command before submitting another. Slow network writes are separate.
+fn run_room(mut room: Room, rx: mpsc::Receiver<Command>) {
+    let mut next = Instant::now() + TICK;
+    loop {
+        if Instant::now() >= next {
+            room.flush();
+            next += TICK;
+            if next <= Instant::now() {
+                next = Instant::now() + TICK;
+            }
+        }
+        match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            Ok(Command::Join(hello, reply)) => {
+                if let Err(session) = reply.send(room.join(hello)) {
+                    room.leave(session.id);
+                }
+            }
+            Ok(Command::Input(id, action, done)) => {
+                room.handle(id, action);
+                let _ = done.send(());
+            }
+            Ok(Command::Leave(id)) => room.leave(id),
+            Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            Err(mpsc::RecvTimeoutError::Timeout) => (),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Server {
-    room: Arc<Mutex<Room>>,
+    room: mpsc::Sender<Command>,
     capacity: Arc<Semaphore>,
 }
 
-impl Server {
-    // SQLite and terrain generation are blocking. No network I/O holds this lock.
-    async fn with_room<T: Send + 'static>(
-        &self,
-        f: impl FnOnce(&mut Room) -> T + Send + 'static,
-    ) -> T {
-        let room = Arc::clone(&self.room);
-        tokio::task::spawn_blocking(move || f(&mut room.lock().unwrap()))
-            .await
-            .unwrap()
-    }
+fn player_limit(value: Option<&str>) -> Result<usize, &'static str> {
+    value
+        .unwrap_or("32")
+        .parse::<std::num::NonZeroU16>()
+        .map(|n| usize::from(n.get()))
+        .map_err(|_| "VOXEL42_MAX_PLAYERS must be an integer from 1 to 65535")
 }
 
 async fn upgrade(
@@ -67,13 +100,22 @@ async fn upgrade(
         .max_message_size(1024)
         .on_upgrade(move |mut socket| async move {
             let _permit = permit;
-            match server.with_room(Room::join).await {
-                Ok(session) => {
-                    let id = session.id;
-                    play(&server, &mut socket, session).await;
-                    server.with_room(move |room| room.leave(id)).await;
-                }
-                Err(error) => eprintln!("Cannot open the shared world: {error}"),
+            let Ok(Some(Ok(Message::Binary(bytes)))) =
+                timeout(Duration::from_secs(10), socket.recv()).await
+            else {
+                return;
+            };
+            let Some(hello) = wire::hello(&bytes) else {
+                return;
+            };
+            let (reply, result) = oneshot::channel();
+            if server.room.send(Command::Join(hello, reply)).is_err() {
+                return;
+            }
+            if let Ok(session) = result.await {
+                let id = session.id;
+                play(&server, &mut socket, session).await;
+                let _ = server.room.send(Command::Leave(id));
             }
         })
 }
@@ -91,7 +133,7 @@ async fn play(server: &Server, socket: &mut WebSocket, session: Session) {
         welcome,
         mut events,
     } = session;
-    if !send(socket, Message::Text(welcome)).await {
+    if !send(socket, Message::Binary(welcome.into())).await {
         return;
     }
     let mut heartbeat = interval(Duration::from_secs(15));
@@ -101,10 +143,8 @@ async fn play(server: &Server, socket: &mut WebSocket, session: Session) {
     loop {
         let output = tokio::select! {
             event = events.recv() => {
-                // A lagging client must rejoin for a new snapshot, never skip edits.
-                let Ok((skip, data)) = event else { break };
-                if skip == Some(id) { continue; }
-                Message::Text(data)
+                let Some(data) = event else { break };
+                Message::Binary(data.into())
             }
             _ = heartbeat.tick() => {
                 if last_input.elapsed() > Duration::from_secs(45) { break; }
@@ -118,8 +158,8 @@ async fn play(server: &Server, socket: &mut WebSocket, session: Session) {
                 }
                 frames += 1;
                 if frames > 60 { break; }
-                let text = match message {
-                    Some(Ok(Message::Text(text))) => text,
+                let bytes = match message {
+                    Some(Ok(Message::Binary(bytes))) => bytes,
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                     Some(Ok(Message::Close(_))) => {
                         // Drive the stream once more to flush its automatic close reply.
@@ -128,14 +168,11 @@ async fn play(server: &Server, socket: &mut WebSocket, session: Session) {
                     }
                     _ => break,
                 };
-                let result = match serde_json::from_str::<Action>(&text) {
-                    Ok(action) => server.with_room(move |room| room.apply(id, action)).await,
-                    Err(_) => Err("Invalid message"),
-                };
-                match result {
-                    Ok(()) => continue,
-                    Err(message) => Message::Text(json!({"type":"error","message":message}).to_string().into()),
-                }
+                let Some(action) = wire::action(&bytes) else { break };
+                let (done, result) = oneshot::channel();
+                if server.room.send(Command::Input(id, action, done)).is_err()
+                    || result.await.is_err() { break; }
+                continue;
             }
         };
         if !send(socket, output).await {
@@ -166,9 +203,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (Some(cert), Some(key)) => Some(RustlsConfig::from_pem_file(cert, key).await?),
         _ => return Err("Supply both VOXEL42_CERT and VOXEL42_KEY to enable TLS".into()),
     };
+    let limit = player_limit(env::var("VOXEL42_MAX_PLAYERS").ok().as_deref())?;
+    let room = Room::open(&path, seed)?;
+    let (commands, rx) = mpsc::channel();
+    let worker = thread::Builder::new()
+        .name("world".into())
+        .spawn(move || run_room(room, rx))?;
     let server = Server {
-        room: Arc::new(Mutex::new(Room::open(&path, seed)?)),
-        capacity: Arc::new(Semaphore::new(MAX_PLAYERS)),
+        room: commands.clone(),
+        capacity: Arc::new(Semaphore::new(limit)),
     };
     let app = Router::new()
         .route("/ws", get(upgrade))
@@ -194,15 +237,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         shutdown.graceful_shutdown(Some(Duration::from_secs(2)));
     });
 
-    if let Some(config) = tls {
-        println!("Voxel42 https://{addr}/  SQLite {path}");
+    let result = if let Some(config) = tls {
+        println!("Voxel42 https://{addr}/  SQLite {path}  Players {limit}");
         axum_server::bind_rustls(addr, config)
             .handle(handle)
             .serve(app)
-            .await?;
+            .await
     } else {
-        println!("Voxel42 http://{addr}/  SQLite {path}");
-        axum_server::bind(addr).handle(handle).serve(app).await?;
-    }
+        println!("Voxel42 http://{addr}/  SQLite {path}  Players {limit}");
+        axum_server::bind(addr).handle(handle).serve(app).await
+    };
+    // Finish commands already queued, then close SQLite before exiting.
+    let _ = commands.send(Command::Stop);
+    worker.join().map_err(|_| "world worker failed")?;
+    result?;
     Ok(())
+}
+
+#[test]
+fn capacity_defaults_and_limits() {
+    assert_eq!(player_limit(None), Ok(32));
+    for n in [1, 64, 128, 256, 65535] {
+        assert_eq!(player_limit(Some(&n.to_string())), Ok(n));
+    }
+    for value in ["", "0", "65536", "-2", "ten", "0.5"] {
+        assert!(player_limit(Some(value)).is_err());
+    }
 }

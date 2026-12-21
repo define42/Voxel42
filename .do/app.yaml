@@ -10,6 +10,10 @@ services:
     dockerfile_path: Dockerfile
     http_port: 8080
     instance_count: 1
+    envs:
+      - key: VOXEL42_MAX_PLAYERS
+        scope: RUN_TIME
+        value: "32"
     health_check:
       http_path: /index.html
 ingress:

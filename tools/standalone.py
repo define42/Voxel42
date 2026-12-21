@@ -7,7 +7,11 @@ web = root / "web"
 
 
 def url(path, mime):
-    payload = b64encode((web / path).read_bytes()).decode("ascii")
+    content = (web / path).read_bytes()
+    if path == "room.js":
+        wire = url("wire.js", "text/javascript")
+        content = replace_once(content.decode(), '"./wire.js"', f'"{wire}"').encode()
+    payload = b64encode(content).decode("ascii")
     return f"data:{mime};base64,{payload}"
 
 

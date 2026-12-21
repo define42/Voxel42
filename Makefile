@@ -1,7 +1,9 @@
 .DEFAULT_GOAL := build
-.PHONY: setup build run standalone test clean help server multiplayer container-context image
+.PHONY: setup build run standalone test load-test clean help server multiplayer container-context image
 
 PORT ?= 8080
+PLAYERS ?= 64
+DURATION ?= 10
 VOXEL42_ADDR ?= 127.0.0.1:$(PORT)
 ENGINE ?= docker
 IMAGE ?= voxel42:local
@@ -52,6 +54,9 @@ standalone: build
 test:
 	cargo test --workspace --locked
 
+load-test: server
+	node tools/load.mjs --players "$(PLAYERS)" --seconds "$(DURATION)"
+
 clean:
 	cargo clean
 	rm -f web/pkg/voxel42.js web/pkg/voxel42_bg.wasm dist/Voxel42.html
@@ -67,4 +72,5 @@ help:
 	@echo "make setup       Prepare the Rust target and matching wasm-bindgen CLI"
 	@echo "make standalone  Package dist/Voxel42.html for offline play"
 	@echo "make test        Run the Rust tests"
+	@echo "make load-test   Simulate WebSocket players on Linux (PLAYERS=64 DURATION=10)"
 	@echo "make clean       Remove generated files and local build tools"

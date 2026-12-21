@@ -8,6 +8,7 @@ import { createServer } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { decodeFrame } from "../web/wire.js";
 
 async function until(check, label) {
   for (let i = 0; i < 200; i++) {
@@ -21,11 +22,11 @@ async function until(check, label) {
 // controls. The browser clock makes walking independent of the test GPU speed.
 async function join(browser, url, side) {
   const page = await browser.newPage({ viewport: { width: 640, height: 400 } });
-  const errors = [], events = [], sent = [];
+  const errors = [], frames = [], sent = [];
   page.on("pageerror", e => errors.push(e.message));
   page.on("websocket", ws => {
-    ws.on("framereceived", f => events.push(JSON.parse(f.payload)));
-    ws.on("framesent", f => sent.push(JSON.parse(f.payload)));
+    ws.on("framereceived", f => frames.push(decodeFrame(f.payload)));
+    ws.on("framesent", f => sent.push(f.payload));
   });
   const now = new Date("2026-01-01T00:00:00Z");
   await page.clock.install({ time: now });
@@ -34,22 +35,28 @@ async function join(browser, url, side) {
   await until(() => page.locator("#hud").isVisible(), "game startup");
   const tick = () => page.clock.fastForward(100);
   await tick();
-  const welcome = events[0];
+  const welcome = frames[0];
   assert.equal(welcome.type, "welcome");
-  assert.equal(welcome.protocol, 5);
   assert.equal(welcome.side, side);
+  assert.ok(sent.every(Buffer.isBuffer));
+  const radius = Number(new URL(url).searchParams.get("distance") || 4);
+  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 6, radius]);
+  const records = type => frames.flatMap(frame => frame.records.filter(r => r.type === type));
+  const lastMove = () => sent.findLast(b => b[0] === 2);
   let dy = 0;
   return {
-    page, errors, welcome, tick,
-    changes: () => events.filter(e => e.type === "edit").map(e => e.cell),
+    page, errors, welcome, tick, records, lastMove, radius,
+    changes: () => records("edit").map(e => e.cell),
+    snapshot: () => records("snapshot").map(e => e.cell),
     async walk(frames) {
       await page.keyboard.down("w");
       for (let i = 0; i < frames; i++) await tick();
       await page.keyboard.up("w");
       await tick();
       await sleep(100);
-      const pose = sent.filter(e => e.type === "move").at(-1);
-      return pose.feet.map((offset,i) => Number(pose.block[i]) + offset);
+      const pose = lastMove();
+      assert.equal(pose.length, 42);
+      return [0,1,2].map(i => Number(pose.readBigInt64LE(2 + 8*i)) + pose.readFloatLE(26 + 4*i));
     },
     async aim(length) {
       const target = Math.round((Math.atan2(2.12, length) - 0.18) / 0.003);
@@ -69,9 +76,10 @@ export async function testBridge(url, restart, extraArgs = []) {
     const first = await join(browser, url, false);
     const second = await join(browser, url, true);
     const pair = [first, second];
-    assert.deepEqual(first.welcome.edits, []);
-    assert.equal(second.welcome.players.length, 1);
-    await until(async () => await first.page.locator("#population").textContent() === "2 online", "second avatar");
+    assert.deepEqual(first.snapshot(), []);
+    assert.equal(second.welcome.count, 2);
+    await until(() => pair.every((p,i) => p.records("player").some(r => r.id === pair[1-i].welcome.id)), "both avatars");
+    await until(async () => await first.page.locator("#population").textContent() === "2 online", "population");
     for (const [i, client] of pair.entries()) {
       const [,y,z] = await client.walk(7);
       assert.equal(y, 6);
@@ -81,11 +89,12 @@ export async function testBridge(url, restart, extraArgs = []) {
       await client.page.keyboard.press("t");
       assert.equal(await client.page.textContent("#material"), "Cedar · East 90°");
     }
+    await until(() => pair.every(p => p.records("delta").length), "relative positions");
     const cedar = 3 | (5 << 21);
     const expected = [];
     async function edit(client, z, value) {
       await client.page.keyboard.press(value === 0 ? "q" : "e");
-      expected.push(["0","5",String(z),value]);
+      expected.push([0n, 5n, BigInt(z), value]);
       await until(() => pair.every(p => p.changes().length >= expected.length), "edit " + expected.length);
       for (const p of pair) assert.deepEqual(p.changes(), expected);
     }
@@ -116,7 +125,7 @@ export async function testBridge(url, restart, extraArgs = []) {
       const placed = id | ((id === 94 ? 6 : 4) << 21);
       for (const value of id === 94 ? [placed] : [placed, 0]) {
         await builder.page.keyboard.press(value ? "e" : "q");
-        pieces.push(["2","6","8",value]);
+        pieces.push([2n, 6n, 8n, value]);
         await until(() => builder.changes().length >= pieces.length &&
           pair.every(p => p.changes().length >= expected.length + pieces.length), "slope edit");
         assert.deepEqual(builder.changes(), pieces);
@@ -132,10 +141,11 @@ export async function testBridge(url, restart, extraArgs = []) {
     await restart();
     const a = await join(browser, url, false);
     const b = await join(browser, url, true);
+    const bridge = [...[2n,3n,4n,5n,6n].map(z => [0n, 5n, z, cedar]), pieces.at(-1)];
+    const byZ = (p, q) => Number(p[2] - q[2]);
     for (const [i, client] of [a,b].entries()) {
       assert.equal(client.welcome.seed, first.welcome.seed);
-      assert.deepEqual(client.welcome.edits.sort((p,q) => p[2] - q[2]),
-        [...[2,3,4,5,6].map(z => ["0","5",String(z),cedar]), pieces.at(-1)]);
+      assert.deepEqual(client.snapshot().sort(byZ), bridge);
       const [,y,z] = await client.walk(23);
       assert.equal(y, 6);
       assert.ok(i ? z > 7 : z < 2, "player did not reach opposite bank");
@@ -153,29 +163,51 @@ export async function testBridge(url, restart, extraArgs = []) {
     await until(async () => await a.page.locator("#population").textContent() === "2 online", "hill departure");
     console.log("Walked up three levels without jumping.");
 
-    // Visit two adjacent columns beyond JS Number precision. The other
-    // clients stay near spawn and must still receive both edits exactly.
+    // Two neighboring blocks beyond Number precision must stay distinct.
+    // The pair by the bridge sees the global population, but no distant edits.
     const far = new URL(url);
-    const z = "-9007199254740995";
-    far.searchParams.set("z", z);
-    for (const x of ["9007199254740992", "9007199254740993"]) {
-      far.searchParams.set("x", x);
+    const z = -9007199254740995n;
+    far.searchParams.set("z", String(z));
+    const distant = [];
+    for (const x of [9007199254740992n, 9007199254740993n]) {
+      far.searchParams.set("x", String(x));
       const visitor = await join(browser, far.href, false);
+      assert.deepEqual(visitor.snapshot(), distant);
+      await until(async () => await a.page.textContent("#population") === "3 online", "remote join");
       await visitor.page.keyboard.down("ArrowDown");
       for (let i = 0; i < 9; i++) await visitor.tick();
       await visitor.page.keyboard.up("ArrowDown");
       await visitor.page.keyboard.press("q");
-      await until(() => visitor.changes().length && a.changes().length === b.changes().length
-        && a.changes().at(-1)?.[0] === x, "distant edit");
+      await until(() => visitor.changes().length, "distant edit acknowledgement");
       const change = visitor.changes()[0];
       assert.deepEqual(change, [x, change[1], z, 0]);
-      assert.deepEqual(a.changes().at(-1), change);
-      assert.deepEqual(b.changes().at(-1), change);
+      distant.push(change);
       assert.deepEqual(visitor.errors, []);
+      assert.deepEqual(visitor.records("player"), []);
       await visitor.page.close();
-      await until(async () => await a.page.locator("#population").textContent() === "2 online", "departure");
+      await until(async () => await a.page.textContent("#population") === "2 online", "departure");
+      for (const local of [a,b]) {
+        assert.deepEqual(local.changes(), []);
+        assert.ok(!local.records("player").some(r => r.id === visitor.welcome.id));
+      }
     }
-    console.log("Both clients received distinct edits beyond 2^53.");
+
+    const returning = await join(browser, far.href, false);
+    assert.deepEqual(returning.snapshot().sort((p,q) => Number(p[0] - q[0])), distant);
+    await returning.page.keyboard.press("r");
+    await returning.tick();
+    await until(() => returning.snapshot().length >= distant.length + bridge.length, "spawn area refresh");
+    assert.deepEqual(returning.snapshot().slice(distant.length).sort(byZ), bridge);
+    await until(() => returning.records("player").length >= 2, "visible players on return");
+
+    // A view change must update the subscription even while standing still.
+    await returning.page.keyboard.press("m");
+    const change = returning.radius === 8 ? -1 : 1;
+    await returning.page.locator("#distance").press(change === -1 ? "ArrowLeft" : "ArrowRight");
+    await returning.tick();
+    await until(() => returning.lastMove()[1] === returning.radius + change, "new view distance");
+    for (const client of [a, b, returning]) assert.deepEqual(client.errors, []);
+    console.log("Distant changes stayed local. Revisiting and returning to spawn restored the correct edits.");
   } finally { await browser.close(); }
 }
 

@@ -24,6 +24,7 @@ If the host restarts, select **Rejoin world** to load the latest snapshot. Playe
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
 | `VOXEL42_ADDR` | `127.0.0.1:8080` | Bind address and port. With Make, `PORT=9000` sets the port when the address is omitted. |
+| `VOXEL42_MAX_PLAYERS` | `32` | Maximum concurrent WebSocket connections for one world. Set an integer from 1 to 65,535 and restart the server. |
 | `VOXEL42_DB` | `voxel42-v4.sqlite3` | Path to a writable SQLite database. |
 | `VOXEL42_SEED` | `42` | Unsigned 32-bit seed for a new database. An existing database retains its seed. |
 | `VOXEL42_WEB` | `web` | Directory containing the built browser client. |
@@ -31,13 +32,23 @@ If the host restarts, select **Rejoin world** to load the latest snapshot. Playe
 
 To start another world, use a different file, for example `VOXEL42_DB=river.sqlite3 VOXEL42_SEED=99 make multiplayer`. Stop the server before copying its database for backup. Use one process per database.
 
-The server accepts up to 32 simultaneous connections. It keeps up to 64 terrain columns for edit checks. Each client generates its own terrain and receives the latest change to every edited cell when joining. The snapshot and in-memory edit history grow with the number of distinct edited cells. Large, heavily modified worlds have not been load tested.
+To allow 64 players on Ubuntu, run `VOXEL42_MAX_PLAYERS=64 make multiplayer`. With Docker or Podman, add `-e VOXEL42_MAX_PLAYERS=64` before the image name. Both DigitalOcean specs expose the same runtime variable. Set it in the existing game service to change that service's limit. The setting controls admission. Run the [load test](testing.md#multiplayer-load-test) to determine what the host can sustain. A full server refuses new WebSocket upgrades with HTTP 503 and frees slots on disconnect.
+
+### Nearby updates
+
+The online counter includes everyone in the world. The server groups players into spatial buckets and uses each viewer's distance setting (2–8 terrain columns in each horizontal direction) to choose which avatars to send. Avatars also have a vertical limit of `(distance + 1) × 16` blocks. Leaving view removes the avatar. Returning starts with a full position.
+
+Every 50 ms the server batches changes for each viewer. A player moving several times between batches contributes just the latest pose. Nearby avatars can update at up to 20 Hz. Beyond two columns horizontally or 32 blocks vertically, the maximum is 5 Hz. The limit drops as more avatars enter a view, reaching 4 Hz in crowds of more than 128 other players. The browser interpolates between poses. Slow clients that fill their 16-frame queues disconnect and can rejoin for a fresh snapshot.
+
+The browser generates base terrain. On join it receives saved edits in its view plus one border column for terrain seams. Moving or increasing view distance brings in the latest values for newly visible columns, including mined cells. Those columns cover all heights. Live edits arrive in commit order and the builder receives an acknowledgement. SQLite commits each edit before the server publishes it. The server caches up to 64 generated terrain columns for edit checks and retains the latest change to every edited cell in memory. Long-lived worlds with many distinct changes need additional memory.
 
 ## Upgrading a shared world
 
 The [new tree generator](../README.md#building-and-walking-on-slopes) starts a fresh world. SQLite format 4 stores each packed block in `edits.value`. The native server defaults to `voxel42-v4.sqlite3` and containers use `/data/world-v4.sqlite3`. Reusing a named volume leaves the previous file in place. If you set `VOXEL42_DB` yourself, point it at a new filename. The server refuses to open incompatible worlds and does not migrate them.
 
-Deploy the server and browser assets together and reload existing tabs. WebSocket protocol 5 sends each saved or broadcast edit as `[x, y, z, value]`. Coordinates are decimal strings to preserve every bit of a signed 64-bit integer. The packed block is a JSON number, with zero meaning removal. Single-player saves use the separate IndexedDB database `voxel42-blocks-v4`.
+**Protocol 6 keeps existing format 4 saves.** Deploy the server and browser assets together and reload open tabs. Earlier WebSocket clients cannot join this version. Single-player saves continue using `voxel42-blocks-v4` in IndexedDB.
+
+Each WebSocket message is a little-endian binary frame. The client starts with the protocol version, view distance and optional visit coordinates. Each server batch contains the world population and a sequence of typed records. Absolute positions and cell addresses use signed 64-bit integers. Following the first sighting, avatars use signed one-byte block offsets relative to the last position sent to that viewer when all three offsets fit. Packed blocks remain unsigned 32-bit values. The [server codec](../crates/server/src/room/wire.rs) and [browser codec](../web/wire.js) define the layout.
 
 ## Docker or Podman on Linux
 

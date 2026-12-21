@@ -6,7 +6,7 @@ use crate::{
     texture,
 };
 use glam::{I64Vec2, I64Vec3, Mat4, Vec3, i64vec3};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use voxel42_world::{Block, SIDE, World, chunk_of, player::Position};
 use web_sys::HtmlCanvasElement;
 use wgpu::{
@@ -65,6 +65,7 @@ struct Explorer {
     yaw: f32,
     phase: f32,
     moving: bool,
+    seen: bool,
     batch: Batch,
 }
 
@@ -298,38 +299,37 @@ impl Renderer {
         }
     }
 
-    pub fn rebuild(&mut self, world: &World, edit: Option<I64Vec3>) {
-        let Some(p) = edit else {
-            self.columns.clear();
-            for column in world.loaded_columns() {
-                self.update_column(world, column);
-            }
-            return;
-        };
-        // Include adjacent AO samples and shadows cast up to eight cells south.
-        let lo = chunk_of(p - i64vec3(1, 5, 1));
-        let hi = chunk_of(p + i64vec3(1, 1, 8));
-        for z in lo.z..=hi.z {
-            for x in lo.x..=hi.x {
-                let Some(meshes) = self.columns.get_mut(&I64Vec2::new(x, z)) else {
-                    continue;
-                };
-                meshes.retain(|(y, _)| *y < lo.y || *y > hi.y);
-                for y in lo.y..=hi.y {
-                    let vertices = mesh::build(world, i64vec3(x, y, z));
-                    if !vertices.is_empty() {
-                        meshes.push((y, Batch::upload(&self.device, &vertices)));
+    pub fn rebuild(&mut self, world: &World, edits: &[I64Vec3]) {
+        // A subscription snapshot can change thousands of cells at once.
+        // Include AO samples and shadows, then rebuild each chunk only once.
+        let mut dirty = HashSet::new();
+        for &p in edits {
+            let lo = chunk_of(p - i64vec3(1, 5, 1));
+            let hi = chunk_of(p + i64vec3(1, 1, 8));
+            for z in lo.z..=hi.z {
+                for x in lo.x..=hi.x {
+                    for y in lo.y..=hi.y {
+                        dirty.insert(i64vec3(x, y, z));
                     }
                 }
+            }
+        }
+        for key in dirty {
+            let Some(meshes) = self.columns.get_mut(&I64Vec2::new(key.x, key.z)) else {
+                continue;
+            };
+            meshes.retain(|(y, _)| *y != key.y);
+            let vertices = mesh::build(world, key);
+            if !vertices.is_empty() {
+                meshes.push((key.y, Batch::upload(&self.device, &vertices)));
             }
         }
     }
 
     pub fn set_players(&mut self, players: &[(u32, Position, f32)]) {
-        self.players
-            .retain(|id, _| players.iter().any(|(n, _, _)| n == id));
         for &(id, feet, yaw) in players {
             if let Some(player) = self.players.get_mut(&id) {
+                player.seen = true;
                 let delta = feet.relative_to(player.feet.block) - player.feet.offset;
                 player.feet = feet;
                 if delta == Vec3::ZERO && player.yaw == yaw && !player.moving {
@@ -358,11 +358,15 @@ impl Renderer {
                         yaw,
                         phase: 0.,
                         moving: false,
+                        seen: true,
                         batch: Batch::upload(&self.device, &vertices),
                     },
                 );
             }
         }
+        // Remove avatars outside the new view in one pass, even in crowds.
+        self.players
+            .retain(|_, player| std::mem::take(&mut player.seen));
     }
 
     pub fn draw(

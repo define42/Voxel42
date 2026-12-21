@@ -32,6 +32,8 @@ Open [localhost:8080](http://localhost:8080/) and click the world to look around
 
 For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42-v4.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
 
+The multiplayer server defaults to **32 simultaneous players**. To change the limit, start it with `VOXEL42_MAX_PLAYERS=64 make multiplayer`. The online counter shows the whole world. Each browser only receives nearby players and terrain changes. Use the [load test](docs/testing.md#multiplayer-load-test) to check capacity on your hardware.
+
 The first build downloads the Rust WebAssembly target and dependencies. If the matching `wasm-bindgen` CLI is missing, Make installs it under `target/wasm-tools` in this checkout. Later runs reuse the build tools and compiled dependencies.
 
 With Docker installed, you can also build from a clean checkout using `docker build -t voxel42:local .`. The [hosting guide](docs/hosting.md#docker-or-podman-on-linux) shows how to persist a world on disk.
@@ -43,6 +45,7 @@ With Docker installed, you can also build from a clean checkout using `docker bu
 | `make image` | Build a Linux container using Docker. Use `make image ENGINE=podman` for Podman. |
 | `make setup` | Prepare the WebAssembly target and CLI. |
 | `make test` | Run the Rust tests. |
+| `make load-test PLAYERS=128 DURATION=15` | Run two 15-second multiplayer scenarios on Linux with Node.js 22. |
 | `make standalone` | Build a single file for offline play at `dist/Voxel42.html`. |
 | `make clean` | Remove build output and project-local tools. Browser saves are unaffected. |
 | `make help` | List the available commands. |
@@ -138,16 +141,28 @@ For offline play, run `python3 tools/standalone.py` after building. Open the res
 
 On touch screens, use the left stick to walk and swipe the world to look around. Tap the shape above the toolbar to select a ramp or corner. Tap **45°** to cycle through lower and upper pieces, the direction to turn, or **Flip** to shape an underside. The game menu has the same options. Aim the crosshair at a nearby block, then tap **Break** or **Place**.
 
-For single-player, a local file and a hosted copy can have separate saves. If browser storage is unavailable, the game runs in session-only mode. In multiplayer, everyone sees edits after the server saves them to SQLite.
+For single-player, a local file and a hosted copy can have separate saves. If browser storage is unavailable, the game runs in session-only mode. In multiplayer, nearby players see changes after the server saves them to SQLite. Players arriving later receive the latest edits for the area.
 
 ### Development
 
 - `crates/world` contains the browser-independent world, 16×16×16 chunks, player physics, and block targeting.
 - `crates/client` contains the Rust WebAssembly client, chunk meshing, pixel art, wgpu renderer, and WGSL shaders.
-- `crates/server` serves the client, checks proposed edits against the current world, and broadcasts accepted changes over WebSockets.
+- `crates/server` serves the client, checks proposed edits against the current world, and sends binary WebSocket updates to players watching the affected area.
 - `web` contains the browser controls, interface, audio, and local storage. The build generates `web/pkg`.
 
 Run `make test` for the simulation, meshing, texture, shader, and server tests. See [browser tests and frame timings](docs/testing.md) for the automated bridge test and benchmark. After Rust or shader changes, run `make build` and refresh the browser.
+
+### Multiplayer scaling
+
+The first three multiplayer scaling phases run in one Rust server per world.
+
+| Phase | Implementation | Load test target |
+| --- | --- | ---: |
+| 1 | Configurable player limit, automatic connection and load tests | 64 |
+| 2 | Distance-based player updates and subscriptions to edited terrain | 128 |
+| 3 | Binary messages, relative positions and batched updates | 256 |
+
+These targets measure simulated clients. Capacity depends on the host, storage, network and how many players gather in one place. See [server configuration](docs/hosting.md#configuration) and [test methodology](docs/testing.md#multiplayer-load-test).
 
 ## First playable milestone
 
@@ -191,7 +206,7 @@ The Phase 6 browser test covers the following sequence. It restarts the server i
 | Graphics fallback | WebGL 2 |
 | Shaders | WGSL |
 | Multiplayer server | Rust |
-| Communication | Secure WebSockets (WSS) |
+| Communication | Binary WebSockets over TLS (WSS) |
 | Optional future transport | WebTransport |
 | Local saves | IndexedDB |
 | Server storage | SQLite / PostgreSQL |

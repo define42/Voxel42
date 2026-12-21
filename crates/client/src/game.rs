@@ -60,7 +60,9 @@ pub async fn start(
         }
     }
     if seed.is_none() {
-        renderer.rebuild(&world, None);
+        for column in world.loaded_columns() {
+            renderer.update_column(&world, column);
+        }
     }
     let mut game = Game {
         world,
@@ -248,18 +250,32 @@ impl Game {
 
     /// Online edits only become visible once the server accepts and commits them.
     pub fn apply(&mut self, x: i64, y: i64, z: i64, value: u32) {
-        let p = i64vec3(x, y, z);
-        let Some(b) = decode_edit(p, i64::from(value)) else {
-            return;
-        };
-        self.world.set_edit(p, b);
-        let key = chunk_of(p);
-        if self.world.is_loaded(I64Vec2::new(key.x, key.z)) {
-            self.renderer.rebuild(&self.world, Some(p));
-            // An incoming edit can intersect a moving player on a slow link.
-            if !b.is_air() && self.player.overlaps_block(p, b) {
-                self.respawn();
+        self.apply_batch(&[x, y, z, i64::from(value)]);
+    }
+
+    /// Apply a subscription snapshot or live changes in order. Only the final
+    /// state of a cell should affect collision and meshing for this frame.
+    pub fn apply_batch(&mut self, edits: &[i64]) {
+        let mut changed = Vec::new();
+        for &[x, y, z, value] in edits.as_chunks::<4>().0 {
+            let p = i64vec3(x, y, z);
+            let Some(b) = decode_edit(p, value) else {
+                continue;
+            };
+            let old = self.world.get(p);
+            self.world.set_edit(p, b);
+            let key = chunk_of(p);
+            if old != b && self.world.is_loaded(I64Vec2::new(key.x, key.z)) {
+                changed.push(p);
             }
+        }
+        self.renderer.rebuild(&self.world, &changed);
+        // An incoming edit can intersect a moving player on a slow link.
+        if changed
+            .iter()
+            .any(|&p| self.player.overlaps_block(p, self.world.get(p)))
+        {
+            self.respawn();
         }
     }
 

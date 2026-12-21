@@ -2,7 +2,36 @@
 
 Run `make test` from the repository root. The Rust suite covers collision detection, block targeting, packed block fields, all 24 cube rotations, ramp and corner geometry, walking across paired shallow ramps, head clearance below flipped pieces, reproducible terrain and tree crowns, streaming and eviction, chunk seams, culling, shaders, avatar geometry, edit validation, and SQLite persistence.
 
-## Two-browser bridge test
+## Multiplayer load test
+
+The optional load test runs on Linux with Node.js 22.18 or later and the Rust toolchain. It starts a local release server with a temporary file-backed SQLite database, exercises the configured player limit, checks rejection of one extra connection and reconnects a replacement. It uses no browser or npm packages.
+
+```sh
+make load-test                              # 64 players, 10 seconds per scenario
+make load-test PLAYERS=128 DURATION=15
+make load-test PLAYERS=256 DURATION=15
+```
+
+[The simulator](../tools/load.mjs) moves each player 12 times a second. One player per group alternates between placing and mining a cedar block once a second. There are up to 32 groups. In the first scenario groups are about 256 blocks apart. In the second, everyone can see each other. At 64, 128 and 256 players each group has eight members. Both scenarios verify visibility, relative movement baselines, edit ordering, audience and acknowledgement counts.
+
+CPU measures the server process only, with 100% equal to one logical CPU. Memory is the server's resident size at the end of each run. Outbound Mbps counts binary application payload, excluding transport headers. Edit p95 is the time by which 95% of edit acknowledgements reached the sender. The test uses loopback WebSockets, a fresh world and repeated edits at the same sites. It excludes browser rendering, TLS, internet latency, and large save histories. A passing run establishes correct delivery under that workload. Check latency, CPU and bandwidth before increasing a public server's limit.
+
+### Local results for protocol 6
+
+Each row covers 15 seconds of steady movement with the static Linux release server pinned to one logical CPU on an Intel Core i5-1340P. The simulated clients ran on other cores. The world used seed 42, SQLite on ext4 and a four-column view distance. There were no unexpected disconnects or missing edit acknowledgements in the six runs.
+
+| Players | Layout | Builders | Server CPU | RSS (MiB) | Outbound (Mbps) | Edit p95 (ms) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 64 | Dispersed | 8 | 12.5% | 16.5 | 1.08 | 50.5 |
+| 64 | Crowd | 8 | 13.9% | 17.6 | 7.91 | 50.5 |
+| 128 | Dispersed | 16 | 27.1% | 27.2 | 2.16 | 50.7 |
+| 128 | Crowd | 16 | 25.1% | 30.7 | 21.4 | 55.2 |
+| 256 | Dispersed | 32 | 43.5% | 45.8 | 4.32 | 57.5 |
+| 256 | Crowd | 32 | 45.7% | 59.9 | 52.39 | 73.6 |
+
+The 256-player crowd used about 12 times the outbound bandwidth of the same players in 32 separate groups. Use the crowd scenario when sizing for a busy spawn or a shared build. These short tests do not establish sustained capacity on a hosted service.
+
+## Browser bridge test
 
 This optional test needs Node.js, Playwright, and Chromium. Install the browser test dependencies once, then build the client and server.
 
@@ -15,9 +44,9 @@ node tools/bridge.mjs
 
 The test starts a temporary server on a free loopback port with its own database. It opens two independent Chromium sessions, walks each player to a bank, and uses mouse and keyboard input to place five cedar blocks across the ravine with the front facing east and a 90° roll. It removes and replaces one block, checking that both players receive the same changes in the same order.
 
-A third browser places and removes a 45° ramp, both 45° corners, and lower and upper amber leaf ramps. It leaves a flipped upper outer corner in place. All three browsers verify each edit. The players disconnect and the test restarts the server with a different default seed and the same database. Fresh clients verify the stored seed, reload the bridge and flipped corner, then walk across in opposite directions. A player visits the hill at X = 5, Z = −1 and walks from Y = 6 to Y = 9 without jumping. Two further visits mine neighboring columns at X = 2⁵³ and X = 2⁵³ + 1. The original clients must receive distinct edits. The test cleans up its own database. It simulates the return visit with a restart, without waiting overnight.
+A third browser places and removes a 45° ramp, both 45° corners, and lower and upper amber leaf ramps. It leaves a flipped upper outer corner in place. All three browsers verify each edit. The players disconnect and the test restarts the server with a different default seed and the same database. Fresh clients verify the stored seed, reload the bridge and flipped corner, then walk across in opposite directions. A player visits the hill at X = 5, Z = −1 and walks from Y = 6 to Y = 9 without jumping. Two further visits mine neighboring columns at X = 2⁵³ and X = 2⁵³ + 1. The players at spawn must receive neither distant avatars nor their edits. A returning visitor must load both distant changes, then recover the bridge and nearby players on return to spawn. Changing view distance while standing still also updates the subscription. The test cleans up its own database. It simulates the return visit with a restart, without waiting overnight.
 
-The same crossing was verified over HTTPS and WSS against a rootless Podman container on an isolated network with a named data volume. The browser test above uses local HTTP and WS.
+The browser test above uses local HTTP and WS. To exercise HTTPS and WSS, run the server with the [certificate settings](hosting.md#configuration) and a disposable database.
 
 ## Coordinate and browser save tests
 

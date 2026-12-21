@@ -1,130 +1,178 @@
-// Take a snapshot first, then consume updates in wire order. A client joining
-// during GPU initialization must not miss an edit between the two steps.
-export function joinRoom() {
+import { decodeFrame, encodeEdit, encodeHello, encodeMove } from "./wire.js";
+
+// The WASM boundary uses [x, y, z, value] tuples of signed 64-bit integers.
+function pack(cells) {
+  const values = new BigInt64Array(cells.length * 4);
+  let p = 0;
+  for (const [x, y, z, value] of cells) {
+    values[p++] = x;
+    values[p++] = y;
+    values[p++] = z;
+    values[p++] = BigInt(value);
+  }
+  return values;
+}
+
+// Subscribe before initializing the GPU. Keep frames in wire order so changes
+// made during startup are applied after the initial snapshot.
+export function joinRoom(radius, coords) {
   const url = new URL("/ws", location.href);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   const socket = new WebSocket(url);
+  socket.binaryType = "arraybuffer";
+  socket.onopen = () => socket.send(encodeHello(radius, coords));
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => socket.close(), 15000);
     const pending = [];
-    let snapshot, receive, onDisconnect;
+    let joined = false, receive, onDisconnect;
     socket.onclose = () => {
       clearTimeout(timeout);
-      if (!snapshot) reject(new Error("Cannot join this server. Check that the host is running make multiplayer."));
+      if (!joined) reject(new Error("Cannot join this server. Check that the host is running make multiplayer."));
       else if (onDisconnect) onDisconnect();
     };
     socket.onmessage = event => {
-      const data = JSON.parse(event.data);
-      if (!snapshot) {
-        if (data.type !== "welcome") return socket.close();
-        if (data.protocol !== 5) {
-          reject(new Error("The client and server versions differ. Reload after updating both."));
-          return socket.close();
+      try {
+        if (joined) {
+          if (receive) receive(decodeFrame(event.data));
+          else pending.push(event.data);
+          return;
+        }
+        const { type, id, seed, side, count, records } = decodeFrame(event.data);
+        if (type !== "welcome" || records.some(r => r.type !== "snapshot")) {
+          throw new Error("Missing world snapshot");
         }
         clearTimeout(timeout);
-        snapshot = data;
+        joined = true;
         resolve({
-          seed: data.seed,
-          side: data.side,
-          edits: BigInt64Array.from(data.edits.flat(), BigInt),
+          seed, side,
+          edits: pack(records.map(r => r.cell)),
           attach(game, callbacks) {
             onDisconnect = callbacks.disconnected;
             if (socket.readyState !== WebSocket.OPEN) {
               onDisconnect();
               return;
             }
-            const room = play(socket, game, snapshot.id, snapshot.players, callbacks);
-            // The browser and World now have their own copies of the initial state.
-            snapshot.edits = [];
-            snapshot.players = [];
+            const room = play(socket, game, id, count, callbacks);
             receive = room.receive;
-            for (const update of pending) receive(update);
+            for (const bytes of pending) receive(decodeFrame(bytes));
             pending.length = 0;
             return room;
           },
         });
-      } else if (receive) receive(data);
-      else pending.push(data);
+      } catch (error) {
+        reject(error);
+        socket.close();
+      }
     };
   });
 }
 
-function play(socket, game, id, players, callbacks) {
-  const peers = new Map(players.map(peer => [peer.id, peer]));
-  let dirty = true;
-  callbacks.count(peers.size + 1);
-  // Blend short steps between network updates, but snap respawns immediately.
-  // Upload at most once per frame even if several players moved.
+function play(socket, game, id, population, callbacks) {
+  const peers = new Map();
+  let dirty = false;
+  callbacks.count(population);
+
+  // The interpolation interval follows each avatar's update rate. Snap large
+  // jumps immediately and keep small steps precise across block boundaries.
+  function updatePeer(peer, now) {
+    const previous = peers.get(peer.id);
+    if (peer.type === "delta") {
+      if (!previous) throw new Error("Missing initial player position");
+      peer.block = peer.block.map((d, i) => previous.block[i] + BigInt(d));
+    }
+    peer.start = now;
+    if (previous) {
+      const from = (previous.display || previous.feet).map((v, i) =>
+        v + Number(previous.block[i] - peer.block[i]));
+      if (from.every((v, i) => Math.abs(v - peer.feet[i]) < 3)) {
+        peer.from = from;
+        peer.duration = Math.max(50, Math.min(250, now - previous.start));
+      }
+    }
+    peers.set(peer.id, peer);
+    dirty = true;
+  }
+
+  // Reuse the upload arrays while the number of nearby avatars is stable.
+  let ids, blocks, poses;
   function showPlayers(now) {
     if (!dirty) return;
     dirty = false;
-    const ids = [], blocks = [], poses = [];
+    if (ids?.length !== peers.size) {
+      ids = new Uint32Array(peers.size);
+      blocks = new BigInt64Array(peers.size * 3);
+      poses = new Float32Array(peers.size * 4);
+    }
+    let i = 0;
     for (const peer of peers.values()) {
       if (peer.from) {
-        const t = Math.min(1, Math.max(0, (now - peer.start) / 70));
-        peer.display = peer.from.map((v, i) => v + (peer.feet[i] - v) * t);
+        const t = Math.min(1, Math.max(0, (now - peer.start) / peer.duration));
+        peer.display = peer.from.map((v, j) => v + (peer.feet[j] - v) * t);
         if (t === 1) peer.from = null;
         dirty = true;
       }
-      ids.push(peer.id);
-      blocks.push(...peer.block);
-      poses.push(...(peer.display || peer.feet), peer.yaw);
+      ids[i] = peer.id;
+      blocks.set(peer.block, i * 3);
+      poses.set(peer.display || peer.feet, i * 4);
+      poses[i * 4 + 3] = peer.yaw;
+      i++;
     }
-    game.set_players(Uint32Array.from(ids), BigInt64Array.from(blocks), Float32Array.from(poses));
+    game.set_players(ids, blocks, poses);
   }
 
-  const send = message => {
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
-  };
   function position() {
     const [x,y,z,yaw,pitch] = game.pose();
-    return { block: Array.from(game.block(), String), feet: [x,y,z], yaw, pitch };
+    return { block: game.block(), feet: [x,y,z], yaw, pitch };
   }
-  let lastPose = "", lastTime = 0;
+  let lastPose, lastRadius, lastTime = 0;
   return {
-    move(now) {
+    move(now, radius) {
       showPlayers(now);
-      if (now - lastTime < 70) return;
+      if (now - lastTime < 70 || socket.readyState !== WebSocket.OPEN) return;
       lastTime = now;
-      const {block,feet,yaw} = position();
-      const pose = [...block,...feet,yaw].join(",");
-      if (pose === lastPose) return;
-      send({ type: "move", block, feet, yaw });
+      const pose = position();
+      if (lastPose && radius === lastRadius && pose.yaw === lastPose.yaw &&
+          pose.block.every((v, i) => v === lastPose.block[i] && pose.feet[i] === lastPose.feet[i])) return;
+      socket.send(encodeMove(pose, radius));
       lastPose = pose;
+      lastRadius = radius;
     },
-    edit([cx,cy,cz,value]) {
-      send({ type: "edit", ...position(), value, cell: [cx,cy,cz].map(String) });
-    },
-    receive(message) {
-      switch (message.type) {
-        case "player": {
-          const previous = peers.get(message.id);
-          // Interpolate in the new block's local frame, including when a
-          // player crosses a block boundary between WebSocket messages.
-          const from = previous && (previous.display || previous.feet).map((v, i) =>
-            v + Number(BigInt(previous.block[i]) - BigInt(message.block[i])));
-          if (from && from.every((v, i) => Math.abs(v - message.feet[i]) < 3)) {
-            message.from = from;
-            message.start = performance.now();
-          }
-          peers.set(message.id, message);
-          if (!previous) callbacks.count(peers.size + 1);
-          dirty = true;
-          break;
-        }
-        case "leave":
-          peers.delete(message.id);
-          callbacks.count(peers.size + 1);
-          dirty = true;
-          break;
-        case "edit":
-          game.apply(...message.cell.slice(0, 3).map(BigInt), message.cell[3]);
-          if (message.id === id) callbacks.edited(message.cell[3]);
-          break;
-        case "error":
-          callbacks.notify(message.message);
-          break;
+    edit(cell, radius) {
+      if (socket.readyState === WebSocket.OPEN) {
+        lastPose = position();
+        lastRadius = radius;
+        socket.send(encodeEdit(lastPose, radius, cell, cell[3]));
       }
+    },
+    receive(frame) {
+      if (frame.type !== "batch") throw new Error("Unexpected world snapshot");
+      if (frame.count !== population) {
+        population = frame.count;
+        callbacks.count(population);
+      }
+      const now = performance.now();
+      const cells = [];
+      for (const message of frame.records) {
+        switch (message.type) {
+          case "player":
+          case "delta":
+            updatePeer(message, now);
+            break;
+          case "leave":
+            peers.delete(message.id);
+            dirty = true;
+            break;
+          case "snapshot":
+          case "edit":
+            cells.push(message.cell);
+            if (message.id === id) callbacks.edited(message.cell[3]);
+            break;
+          case "error":
+            callbacks.notify(message.message);
+            break;
+        }
+      }
+      if (cells.length) game.apply_batch(pack(cells));
     },
   };
 }

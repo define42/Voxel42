@@ -38,10 +38,19 @@ function size() {
 async function boot() {
   const query = new URLSearchParams(location.search);
   const multiplayer = query.has("multiplayer");
+  const distance = el("distance");
+  distance.value = query.get("distance") || (matchMedia("(pointer: coarse)").matches ? 3 : 4);
+  el("radius").value = distance.value;
+  // Choose the initial subscription before loading the saved terrain. The
+  // WASM and binary protocol boundaries both wrap out-of-range integers.
+  const visiting = query.has("x") || query.has("z");
+  const raw = ["x","z"].map(axis => query.get(axis) ?? "0");
+  const valid = raw.every(s => /^-?\d{1,19}$/.test(s) && BigInt.asIntN(64, BigInt(s)) === BigInt(s));
+  const coords = visiting && valid ? raw.map(BigInt) : null;
   let session;
   if (multiplayer) {
     el("status").lastChild.textContent = "Joining the shared world…";
-    try { session = await joinRoom(); }
+    try { session = await joinRoom(distance.valueAsNumber, coords); }
     catch (error) { return report(error.message, true); }
   }
   const input = Number(query.get("seed") ?? 42);
@@ -55,9 +64,6 @@ async function boot() {
   size();
   const forceGL = query.get("backend") === "webgl";
   const edits = session?.edits || save?.edits || new BigInt64Array();
-  const distance = el("distance");
-  distance.value = query.get("distance") || (matchMedia("(pointer: coarse)").matches ? 3 : 4);
-  el("radius").value = distance.value;
   const create = webgl => start(canvas, webgl, edits, seed, session?.side ?? false, distance.valueAsNumber);
   let game;
   try {
@@ -93,12 +99,8 @@ async function boot() {
     notify("Local saves unavailable · Session only");
   }
   if (!save && !multiplayer) noSave();
-  if (seed !== undefined && (query.has("x") || query.has("z"))) {
-    // Parse the decimal text directly. The WASM boundary would wrap an
-    // out-of-range BigInt, so validate it before passing it to the game.
-    const coords = ["x","z"].map(axis => query.get(axis) ?? "0");
-    const valid = coords.every(s => /^-?\d{1,19}$/.test(s) && BigInt.asIntN(64, BigInt(s)) === BigInt(s));
-    if (!valid || !game.visit(...coords.map(BigInt))) notify("Location unavailable · Back at spawn");
+  if (seed !== undefined && visiting && (!coords || !game.visit(...coords))) {
+    notify("Location unavailable · Back at spawn");
   }
   let disconnected = false;
   function edited(value) {
@@ -125,7 +127,7 @@ async function boot() {
     if (!point) return notify("Aim at a nearby block");
     const [x, y, z, value] = point;
     const cell = [x, y, z, Number(value)];
-    if (room) return room.edit(cell);
+    if (room) return room.edit(cell, distance.valueAsNumber);
     game.apply(...cell);
     edited(cell[3]);
     save?.put(cell).catch(noSave);
@@ -303,13 +305,13 @@ async function boot() {
     if (disconnected) return;
     const dt = Math.min((now - last) / 1000, 0.1);
     last = now;
+    room?.move(now, distance.valueAsNumber);
     if (!panel.open) {
       const forward = axis("KeyW","KeyS") + vertical;
       const strafe = axis("KeyD","KeyA") + horizontal;
       const sprint = keys.has("ShiftLeft") || keys.has("ShiftRight");
       game.look(axis("ArrowRight","ArrowLeft") * dt * 2.2, axis("ArrowDown","ArrowUp") * dt * 1.8);
       if (jump && grounded) sound.play("jump");
-      room?.move(now);
       grounded = game.frame(dt, forward, strafe, jump, sprint);
       jump = false;
       if (grounded && (forward || strafe) && now - lastStep > (sprint ? 230 : 350)) {

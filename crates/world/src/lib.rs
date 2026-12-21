@@ -99,6 +99,15 @@ impl World {
         self.columns.contains_key(&column)
     }
 
+    /// Return the current edits (including removals) even for evicted terrain.
+    pub fn column_edits(&self, column: I64Vec2) -> impl Iterator<Item = (I64Vec3, Block)> + '_ {
+        self.edits
+            .get(&column)
+            .into_iter()
+            .flatten()
+            .map(|(&cell, &block)| (cell, block))
+    }
+
     pub fn column_keys(&self, column: I64Vec2) -> impl Iterator<Item = I64Vec3> + '_ {
         self.columns.get(&column).into_iter().flat_map(move |keys| {
             let extra = self

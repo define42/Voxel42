@@ -1,0 +1,282 @@
+//! One little-endian packet per WebSocket message. A server packet consists
+//! of a header with the global population, then records up to the frame end.
+use super::{Action, Edit, Kind};
+use glam::{I64Vec2, I64Vec3};
+use voxel42_world::{in_bounds, player::Position};
+
+const VERSION: u8 = 6;
+const MIN_RADIUS: u8 = 2;
+pub const MAX_RADIUS: u8 = 8;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Hello {
+    pub radius: u8,
+    pub visit: Option<I64Vec2>,
+}
+
+impl Default for Hello {
+    fn default() -> Self {
+        Self {
+            radius: 4,
+            visit: None,
+        }
+    }
+}
+
+fn read<const N: usize>(bytes: &mut &[u8]) -> Option<[u8; N]> {
+    let (head, rest) = bytes.split_first_chunk()?;
+    *bytes = rest;
+    Some(*head)
+}
+
+fn read_cell(bytes: &mut &[u8]) -> Option<I64Vec3> {
+    Some(I64Vec3::new(
+        i64::from_le_bytes(read(bytes)?),
+        i64::from_le_bytes(read(bytes)?),
+        i64::from_le_bytes(read(bytes)?),
+    ))
+}
+
+pub fn hello(mut bytes: &[u8]) -> Option<Hello> {
+    let [1, VERSION, radius @ MIN_RADIUS..=MAX_RADIUS] = read(&mut bytes)? else {
+        return None;
+    };
+    let visit = if bytes.is_empty() {
+        None
+    } else {
+        let x = i64::from_le_bytes(read(&mut bytes)?);
+        let z = i64::from_le_bytes(read(&mut bytes)?);
+        // Match Game::visit when a URL lies outside the playable world.
+        in_bounds(I64Vec3::new(x, 0, z)).then_some(I64Vec2::new(x, z))
+    };
+    bytes.is_empty().then_some(Hello { radius, visit })
+}
+
+/// Check framing and field widths here. Room::apply validates the position,
+/// block value and reach against the authoritative world.
+pub fn action(mut bytes: &[u8]) -> Option<Action> {
+    let [tag, radius @ MIN_RADIUS..=MAX_RADIUS] = read(&mut bytes)? else {
+        return None;
+    };
+    let block = read_cell(&mut bytes)?;
+    let feet = [
+        f32::from_le_bytes(read(&mut bytes)?),
+        f32::from_le_bytes(read(&mut bytes)?),
+        f32::from_le_bytes(read(&mut bytes)?),
+    ];
+    let yaw = f32::from_le_bytes(read(&mut bytes)?);
+    let kind = match tag {
+        2 => Kind::Move,
+        3 => Kind::Edit {
+            pitch: f32::from_le_bytes(read(&mut bytes)?),
+            cell: read_cell(&mut bytes)?,
+            value: u32::from_le_bytes(read(&mut bytes)?),
+        },
+        _ => return None,
+    };
+    bytes.is_empty().then_some(Action {
+        block,
+        feet,
+        yaw,
+        radius,
+        kind,
+    })
+}
+
+pub fn welcome(id: u32, seed: u32, side: bool, count: usize) -> Vec<u8> {
+    let mut out = vec![0x11, VERSION];
+    out.extend(id.to_le_bytes());
+    out.extend(seed.to_le_bytes());
+    out.push(u8::from(side));
+    out.extend((count as u16).to_le_bytes());
+    out
+}
+
+pub fn batch(count: usize) -> Vec<u8> {
+    let mut out = vec![0x12];
+    out.extend((count as u16).to_le_bytes());
+    out
+}
+
+fn write_cell(out: &mut Vec<u8>, cell: I64Vec3) {
+    for n in cell.to_array() {
+        out.extend(n.to_le_bytes());
+    }
+}
+
+/// Delta blocks are relative to the last position sent to *this viewer*.
+/// A new sighting or a large jump always carries the full signed coordinates.
+pub fn player(out: &mut Vec<u8>, id: u32, feet: Position, yaw: f32, previous: Option<I64Vec3>) {
+    let delta = previous
+        .map(|from| feet.block.saturating_sub(from))
+        .filter(|d| d.min_element() >= -128 && d.max_element() <= 127);
+    out.push(if delta.is_some() { 2 } else { 1 });
+    out.extend(id.to_le_bytes());
+    if let Some(d) = delta {
+        out.extend(d.to_array().map(|n| n as u8));
+    } else {
+        write_cell(out, feet.block);
+    }
+    for n in feet.offset.to_array() {
+        out.extend(n.to_le_bytes());
+    }
+    out.extend(yaw.to_le_bytes());
+}
+
+pub fn leave(out: &mut Vec<u8>, id: u32) {
+    out.push(3);
+    out.extend(id.to_le_bytes());
+}
+
+pub(super) fn snapshot(out: &mut Vec<u8>, edit: &Edit) {
+    out.push(4);
+    write_cell(out, edit.cell);
+    out.extend(edit.value.to_le_bytes());
+}
+
+pub(super) fn edit(out: &mut Vec<u8>, id: u32, edit: &Edit) {
+    out.push(5);
+    out.extend(id.to_le_bytes());
+    write_cell(out, edit.cell);
+    out.extend(edit.value.to_le_bytes());
+}
+
+pub fn error(out: &mut Vec<u8>, message: &str) {
+    let len = message.floor_char_boundary(usize::from(u16::MAX));
+    out.push(6);
+    out.extend((len as u16).to_le_bytes());
+    out.extend_from_slice(&message.as_bytes()[..len]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::vec3;
+    use voxel42_world::HORIZONTAL_LIMIT;
+
+    const FAR: i64 = (1 << 53) + 1;
+
+    #[test]
+    fn handshake_requires_version_radius_and_complete_optional_visit() {
+        let short = hello(&[1, 6, 2]).unwrap();
+        assert_eq!(short.radius, 2);
+        assert_eq!(short.visit, None);
+        for invalid in [[1, 5, 4], [2, 6, 4], [1, 6, 1], [1, 6, 9]] {
+            assert!(hello(&invalid).is_none());
+        }
+        let mut bytes = vec![1, 6, 8];
+        bytes.extend(FAR.to_le_bytes());
+        bytes.extend((-HORIZONTAL_LIMIT).to_le_bytes());
+        for n in 0..bytes.len() {
+            assert_eq!(hello(&bytes[..n]).is_some(), n == 3);
+        }
+        let long = hello(&bytes).unwrap();
+        assert_eq!(long.radius, 8);
+        assert_eq!(long.visit, Some(I64Vec2::new(FAR, -HORIZONTAL_LIMIT)));
+        bytes[3..11].copy_from_slice(&i64::MIN.to_le_bytes());
+        assert_eq!(hello(&bytes).unwrap().visit, None);
+        bytes.push(0);
+        assert!(hello(&bytes).is_none());
+    }
+
+    #[test]
+    fn move_and_edit_keep_signed_cells_offsets_and_packed_value() {
+        let mut bytes = vec![2, 8];
+        for n in [FAR, -32768, -FAR] {
+            bytes.extend(n.to_le_bytes());
+        }
+        for n in [0.25_f32, 0.75, 0.5, -1.75] {
+            bytes.extend(n.to_le_bytes());
+        }
+        assert_eq!(bytes.len(), 42);
+        let a = action(&bytes).unwrap();
+        assert_eq!(a.radius, 8);
+        assert_eq!(a.block, I64Vec3::new(FAR, -32768, -FAR));
+        assert_eq!(a.feet, [0.25, 0.75, 0.5]);
+        assert_eq!(a.yaw, -1.75);
+        assert!(matches!(a.kind, Kind::Move));
+
+        bytes[0] = 3;
+        bytes.extend(0.125_f32.to_le_bytes());
+        for n in [FAR + 1, -32767, -FAR - 1] {
+            bytes.extend(n.to_le_bytes());
+        }
+        bytes.extend(0x02ff_0003_u32.to_le_bytes());
+        assert_eq!(bytes.len(), 74);
+        let Kind::Edit { pitch, cell, value } = action(&bytes).unwrap().kind else {
+            panic!("expected edit")
+        };
+        assert_eq!(pitch, 0.125);
+        assert_eq!(cell, I64Vec3::new(FAR + 1, -32767, -FAR - 1));
+        assert_eq!(value, 0x02ff_0003);
+    }
+
+    #[test]
+    fn rejects_truncated_extra_and_unrecognized_actions() {
+        let mut packet = [0; 75];
+        packet[1] = 4;
+        for (tag, len) in [(2, 42), (3, 74)] {
+            packet[0] = tag;
+            for n in 0..=packet.len() {
+                assert_eq!(action(&packet[..n]).is_some(), n == len);
+            }
+            packet[1] = 9;
+            assert!(action(&packet[..len]).is_none());
+            packet[1] = 4;
+            packet[0] = 4;
+            assert!(action(&packet[..len]).is_none());
+        }
+    }
+
+    #[test]
+    fn position_deltas_only_when_every_axis_fits_in_one_signed_byte() {
+        let p = Position::new(I64Vec3::new(FAR, 6, -FAR), vec3(0.5, 0., 0.25));
+        let mut out = Vec::new();
+        player(&mut out, 257, p, -1., None);
+        assert_eq!(out.len(), 45);
+        assert_eq!(out[..5], [1, 1, 1, 0, 0]);
+        assert_eq!(out[5..13], FAR.to_le_bytes());
+        assert_eq!(out[21..29], (-FAR).to_le_bytes());
+        assert_eq!(out[41..], (-1_f32).to_le_bytes());
+
+        let mut delta = Vec::new();
+        let from = p.block - I64Vec3::new(127, 0, -128);
+        player(&mut delta, 257, p, -1., Some(from));
+        assert_eq!(delta.len(), 24);
+        assert_eq!(delta[..8], [2, 1, 1, 0, 0, 127, 0, 128]);
+        assert_eq!(delta[8..], out[29..]);
+        for base in [
+            from - I64Vec3::X,
+            from + I64Vec3::Z,
+            I64Vec3::splat(i64::MIN),
+        ] {
+            delta.clear();
+            player(&mut delta, 257, p, -1., Some(base));
+            assert_eq!(delta, out);
+        }
+    }
+
+    #[test]
+    fn server_headers_and_variable_record_boundaries_match_the_wire() {
+        let change = Edit {
+            cell: I64Vec3::new(-FAR, 1, FAR),
+            value: 0x02ff_0003,
+        };
+        let mut start = welcome(42, u32::MAX, true, 256);
+        assert_eq!(start, [17, 6, 42, 0, 0, 0, 255, 255, 255, 255, 1, 0, 1]);
+        snapshot(&mut start, &change);
+        assert_eq!(start.len(), 42);
+        assert_eq!(start[13], 4);
+        assert_eq!(start[14..22], (-FAR).to_le_bytes());
+        assert_eq!(start[30..38], FAR.to_le_bytes());
+        assert_eq!(start[38..], [3, 0, 255, 2]);
+
+        let mut updates = batch(255);
+        edit(&mut updates, 42, &change);
+        leave(&mut updates, 7);
+        error(&mut updates, "é");
+        assert_eq!(updates[..8], [18, 255, 0, 5, 42, 0, 0, 0]);
+        assert_eq!(updates[8..36], start[14..]);
+        assert_eq!(updates[36..], [3, 7, 0, 0, 0, 6, 2, 0, 0xc3, 0xa9]);
+    }
+}

@@ -1,16 +1,16 @@
 //! One serialized room per SQLite file. The database is the source of truth
 //! for the world seed and the latest edit to each changed cell.
-use axum::extract::ws::Utf8Bytes;
+mod interest;
+pub mod wire;
 use glam::{I64Vec2, I64Vec3, Vec3};
+use interest::{Interest, View, column};
 use rusqlite::{Connection, TransactionBehavior};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
     f32::consts::{FRAC_PI_2, PI},
     path::Path,
 };
-use tokio::sync::broadcast;
+use tokio::sync::mpsc;
 use voxel42_world::{
     Block, SIDE, World, in_bounds,
     player::{Player, Position, raycast},
@@ -22,38 +22,22 @@ const REACH: f32 = 7.;
 const WORLD_VERSION: u32 = 4;
 const INCOMPATIBLE_WORLD: &str =
     "Incompatible Voxel42 world. Set VOXEL42_DB to a new file to start a fresh world.";
-pub const MAX_PLAYERS: usize = 32;
 
-// Protocol 5 adds shallow and inverted slopes. Coordinates use decimal
-// strings for precision. Packed u32 block values fit exactly in a JSON number.
-fn parse_cell<'de, D: Deserializer<'de>>(input: D) -> Result<I64Vec3, D::Error> {
-    let [x, y, z] = <[String; 3]>::deserialize(input)?;
-    let parse = |s: String| s.parse::<i64>().map_err(serde::de::Error::custom);
-    Ok(I64Vec3::new(parse(x)?, parse(y)?, parse(z)?))
-}
-
-fn coordinates(p: I64Vec3) -> [String; 3] {
-    p.to_array().map(|n| n.to_string())
-}
-
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub struct Action {
-    #[serde(deserialize_with = "parse_cell")]
     block: I64Vec3,
     feet: [f32; 3],
     yaw: f32,
-    #[serde(flatten)]
+    radius: u8,
     kind: Kind,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
+#[derive(Debug)]
 enum Kind {
     Move,
     Edit {
         pitch: f32,
         value: u32,
-        #[serde(deserialize_with = "parse_cell")]
         cell: I64Vec3,
     },
 }
@@ -63,15 +47,9 @@ struct Peer {
     feet: Position,
     yaw: f32,
     side: bool,
-}
-
-impl Peer {
-    fn message(&self) -> Value {
-        json!({
-            "type": "player", "id": self.id, "yaw": self.yaw,
-            "block": coordinates(self.feet.block), "feet": self.feet.offset.to_array(),
-        })
-    }
+    view: View,
+    positioned: bool,
+    revision: u64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -80,20 +58,10 @@ struct Edit {
     value: u32,
 }
 
-// Use the same compact [x, y, z, value] representation for snapshots and events.
-impl Serialize for Edit {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let [x, y, z] = coordinates(self.cell);
-        (x, y, z, self.value).serialize(serializer)
-    }
-}
-
-// Player movements skip the originating client. Edits go to everyone.
-type Event = (Option<u32>, Utf8Bytes);
 pub struct Session {
     pub id: u32,
-    pub welcome: Utf8Bytes,
-    pub events: broadcast::Receiver<Event>,
+    pub welcome: Vec<u8>,
+    pub events: mpsc::Receiver<Vec<u8>>,
 }
 
 pub struct Room {
@@ -103,7 +71,7 @@ pub struct Room {
     recent: VecDeque<I64Vec2>,
     peers: HashMap<u32, Peer>,
     next_id: u32,
-    events: broadcast::Sender<Event>,
+    interest: Interest,
 }
 
 fn snapshot(db: &Connection) -> rusqlite::Result<Vec<Edit>> {
@@ -171,7 +139,7 @@ impl Room {
             recent: VecDeque::new(),
             peers: HashMap::new(),
             next_id: 1,
-            events: broadcast::channel(2048).0,
+            interest: Interest::default(),
         })
     }
 
@@ -195,47 +163,59 @@ impl Room {
         }
     }
 
-    // Snapshot and subscription are in the same critical section as edit commits.
-    pub fn join(&mut self) -> rusqlite::Result<Session> {
+    // Snapshot and subscription share the same ordering as edit commits.
+    pub fn join(&mut self, hello: wire::Hello) -> Session {
+        while self.peers.contains_key(&self.next_id) {
+            self.next_id = self.next_id.wrapping_add(1);
+        }
         let id = self.next_id;
-        self.next_id += 1;
+        self.next_id = id.wrapping_add(1);
         let side = self.peers.values().filter(|p| !p.side).count() * 2 > self.peers.len();
         self.load_near(Position::from(spawn(side)).block);
         let feet = Position::from(self.world.safe_spawn(side));
-        let yaw = if side { PI } else { 0. };
-        let welcome = json!({
-            "type":"welcome", "protocol":5, "id":id, "seed":self.seed, "side":side,
-            "edits":snapshot(&self.db)?, "players":self.peers.values().map(Peer::message).collect::<Vec<_>>(),
-        })
-        .to_string()
-        .into();
-        self.peers.insert(
-            id,
-            Peer {
-                id,
-                feet,
-                yaw,
-                side,
-            },
+        let center = hello.visit.map_or_else(
+            || column(feet.block),
+            |p| p.div_euclid(I64Vec2::splat(SIDE)),
         );
-        self.broadcast_pose(id);
-        Ok(Session {
+        let view = View::new(center, hello.radius);
+        let peer = Peer {
+            id,
+            feet,
+            yaw: if side { PI } else { 0. },
+            side,
+            view,
+            // A visit starts at the surface chosen by the browser. Wait for
+            // that position before showing an avatar or checking overlaps.
+            positioned: hello.visit.is_none(),
+            revision: 0,
+        };
+        let mut welcome = wire::welcome(id, self.seed, side, self.peers.len() + 1);
+        view.snapshot(&self.world, None, &mut welcome);
+        let events = self.interest.join(&peer);
+        self.peers.insert(id, peer);
+        Session {
             id,
             welcome,
-            events: self.events.subscribe(),
-        })
+            events,
+        }
     }
 
     pub fn leave(&mut self, id: u32) {
-        self.peers.remove(&id);
-        let _ = self
-            .events
-            .send((None, json!({"type":"leave","id":id}).to_string().into()));
+        if let Some(peer) = self.peers.remove(&id) {
+            self.interest.leave(&peer);
+        }
     }
 
-    fn broadcast_pose(&self, id: u32) {
-        let update = self.peers[&id].message();
-        let _ = self.events.send((Some(id), update.to_string().into()));
+    pub fn flush(&mut self) {
+        for id in self.interest.flush(&self.peers) {
+            self.leave(id);
+        }
+    }
+
+    pub fn handle(&mut self, id: u32, action: Action) {
+        if let Err(message) = self.apply(id, action) {
+            self.interest.error(id, message);
+        }
     }
 
     pub fn apply(&mut self, id: u32, action: Action) -> Result<(), &'static str> {
@@ -252,7 +232,11 @@ impl Room {
         let peer = self.peers.get_mut(&id).ok_or("Unknown player")?;
         peer.feet = feet;
         peer.yaw = yaw;
-        self.broadcast_pose(id);
+        let old = peer.view;
+        peer.view = View::new(column(feet.block), action.radius);
+        peer.positioned = true;
+        peer.revision += 1;
+        self.interest.moved(&self.world, peer, old);
 
         let Kind::Edit {
             pitch,
@@ -294,7 +278,7 @@ impl Room {
             && self
                 .peers
                 .values()
-                .any(|peer| Player::new(peer.feet).overlaps_block(target, block))
+                .any(|peer| peer.positioned && Player::new(peer.feet).overlaps_block(target, block))
         {
             return Err("A player is in the way");
         }
@@ -311,8 +295,14 @@ impl Room {
                 "Server could not save the edit"
             })?;
         self.world.set_edit(target, block);
-        let update = json!({"type":"edit","id":id,"cell": Edit { cell: target, value }});
-        let _ = self.events.send((None, update.to_string().into()));
+        self.interest.edit(
+            &self.peers,
+            id,
+            Edit {
+                cell: target,
+                value,
+            },
+        );
         Ok(())
     }
 }

@@ -1531,8 +1531,6 @@ dependencies = [
  "axum-server",
  "glam",
  "rusqlite",
- "serde",
- "serde_json",
  "tokio",
  "tower-http",
  "voxel42-world",

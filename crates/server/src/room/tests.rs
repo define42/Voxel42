@@ -2,18 +2,42 @@ use super::*;
 use glam::i64vec3;
 use voxel42_world::{HORIZONTAL_LIMIT, MAX_Y, MIN_Y, Shape};
 
-fn welcome(session: &Session) -> Value {
-    serde_json::from_str(session.welcome.as_str()).unwrap()
+fn travel(block: I64Vec3, radius: u8) -> Action {
+    Action {
+        block,
+        radius,
+        feet: [0.5, 0., 0.5],
+        yaw: 0.,
+        kind: Kind::Move,
+    }
 }
 
-fn event(session: &mut Session) -> Value {
-    let (_, bytes) = session.events.try_recv().unwrap();
-    serde_json::from_str(bytes.as_str()).unwrap()
+fn batch(session: &mut Session) -> Vec<u8> {
+    session.events.try_recv().expect("expected an update")
+}
+
+fn welcome_cells(session: &Session) -> Vec<Edit> {
+    let records = &session.welcome[13..];
+    assert!(records.len().is_multiple_of(29));
+    records
+        .as_chunks::<29>()
+        .0
+        .iter()
+        .map(|r| {
+            assert_eq!(r[0], 4);
+            let coord = |offset| i64::from_le_bytes(r[offset..offset + 8].try_into().unwrap());
+            Edit {
+                cell: i64vec3(coord(1), coord(9), coord(17)),
+                value: u32::from_le_bytes(r[25..29].try_into().unwrap()),
+            }
+        })
+        .collect()
 }
 
 fn place(cell: [i64; 3], block: Block) -> Action {
     let feet = Position::from(spawn(false));
     Action {
+        radius: 4,
         block: feet.block,
         feet: feet.offset.to_array(),
         yaw: 0.,
@@ -28,34 +52,62 @@ fn place(cell: [i64; 3], block: Block) -> Action {
 #[test]
 fn joins_edits_and_departures_are_ordered() {
     let mut room = Room::open(":memory:", 42).unwrap();
-    let mut a = room.join().unwrap();
-    let mut b = room.join().unwrap();
-    assert_eq!(welcome(&a)["protocol"], 5);
-    assert_eq!(welcome(&a)["side"], false);
-    assert_eq!(welcome(&b)["side"], true);
-    assert_eq!(welcome(&b)["players"][0]["id"], a.id);
-    assert_eq!(event(&mut a)["id"], b.id);
-
-    room.apply(a.id, place([0, 6, 8], Block::AMBER)).unwrap();
-    // A receives its own pose on the internal channel, filtered at the socket.
-    for client in [&mut a, &mut b] {
-        assert_eq!(event(client)["type"], "player");
-        let change = event(client);
-        assert_eq!(change["type"], "edit");
-        assert_eq!(change["cell"], json!(["0", "6", "8", 4]));
+    let mut a = room.join(wire::Hello::default());
+    let mut b = room.join(wire::Hello::default());
+    assert_eq!(a.welcome, wire::welcome(a.id, 42, false, 1));
+    assert_eq!(b.welcome, wire::welcome(b.id, 42, true, 2));
+    room.flush();
+    for (client, other) in [(&mut a, 2), (&mut b, 1)] {
+        let peer = &room.peers[&other];
+        let mut expected = wire::batch(2);
+        wire::player(&mut expected, other, peer.feet, peer.yaw, None);
+        assert_eq!(batch(client), expected);
     }
+    let mut expected = wire::batch(2);
+    let cell = i64vec3(0, 6, 8);
+    for block in [Block::AMBER, Block::AIR, Block::WOOD] {
+        room.apply(a.id, place(cell.to_array(), block)).unwrap();
+        wire::edit(
+            &mut expected,
+            a.id,
+            &Edit {
+                cell,
+                value: block.raw(),
+            },
+        );
+    }
+    room.flush();
+    assert_eq!(batch(&mut a), expected);
+    let peer = &room.peers[&a.id];
+    wire::player(
+        &mut expected,
+        a.id,
+        peer.feet,
+        peer.yaw,
+        Some(peer.feet.block),
+    );
+    assert_eq!(batch(&mut b), expected);
     room.leave(a.id);
-    assert_eq!(event(&mut b), json!({"type":"leave","id":a.id}));
-    let later = welcome(&room.join().unwrap());
-    assert_eq!(later["edits"], json!([["0", "6", "8", 4]]));
-    assert_eq!(later["side"], false);
+    room.flush();
+    let mut left = wire::batch(1);
+    wire::leave(&mut left, a.id);
+    assert_eq!(batch(&mut b), left);
+    let later = room.join(wire::Hello::default());
+    assert_eq!(
+        welcome_cells(&later),
+        [Edit {
+            cell,
+            value: Block::WOOD.raw()
+        }]
+    );
+    assert!(!room.peers[&later.id].side);
 }
 
 #[test]
 fn rejects_stale_out_of_range_occupied_and_invalid_edits() {
     let mut room = Room::open(":memory:", 42).unwrap();
-    let a = room.join().unwrap();
-    let b = room.join().unwrap();
+    let a = room.join(wire::Hello::default());
+    let b = room.join(wire::Hello::default());
     let p = [0, 6, 8];
     assert!(
         room.apply(a.id, place([i64::MIN, 5, 10], Block::GRASS))
@@ -66,6 +118,7 @@ fn rejects_stale_out_of_range_occupied_and_invalid_edits() {
         room.apply(
             a.id,
             Action {
+                radius: 4,
                 block: I64Vec3::ZERO,
                 feet: [f32::NAN; 3],
                 yaw: 0.,
@@ -77,6 +130,7 @@ fn rejects_stale_out_of_range_occupied_and_invalid_edits() {
     room.apply(
         b.id,
         Action {
+            radius: 4,
             block: i64vec3(0, 6, 8),
             feet: [0.5, 0., 0.5],
             yaw: PI,
@@ -105,14 +159,15 @@ fn rejects_stale_out_of_range_occupied_and_invalid_edits() {
 #[test]
 fn slope_edits_check_the_actual_surface_and_player_footprint() {
     let mut room = Room::open(":memory:", 42).unwrap();
-    let a = room.join().unwrap();
-    let b = room.join().unwrap();
+    let a = room.join(wire::Hello::default());
+    let b = room.join(wire::Hello::default());
     let ramp = Block::GRASS.with_shape(Shape::Ramp).unwrap();
     let cell = [0, 6, 8];
     // Standing over the low end blocks placement of a cube but clears the ramp.
     room.apply(
         b.id,
         Action {
+            radius: 4,
             block: cell.into(),
             feet: [0.5, 0.5, 0.95],
             yaw: 0.,
@@ -136,15 +191,7 @@ fn slope_edits_check_the_actual_surface_and_player_footprint() {
 #[test]
 fn malformed_and_unavailable_block_values_are_rejected() {
     let mut room = Room::open(":memory:", 42).unwrap();
-    let a = room.join().unwrap();
-    let mut request = json!({
-        "type":"edit","block":["0","6","10"],"feet":[0.5,0.0,0.5],"yaw":0.0,
-        "cell":["0","6","8"],"pitch":-0.65,
-    });
-    for bad in [json!(-1), json!(1_u64 << 32), json!(1.5)] {
-        request["value"] = bad;
-        assert!(serde_json::from_str::<Action>(&request.to_string()).is_err());
-    }
+    let a = room.join(wire::Hello::default());
     for bad in [
         Block::SOIL.raw(), // terrain outside the palette
         Block::SAND.with_shape(Shape::Outer).unwrap().raw(),
@@ -158,8 +205,11 @@ fn malformed_and_unavailable_block_values_are_rejected() {
         (1 << 26) | 1,   // reserved bit
         u32::MAX,
     ] {
-        request["value"] = json!(bad);
-        let action = serde_json::from_str(&request.to_string()).unwrap();
+        let mut action = place([0, 6, 8], Block::WOOD);
+        let Kind::Edit { ref mut value, .. } = action.kind else {
+            unreachable!()
+        };
+        *value = bad;
         assert_eq!(room.apply(a.id, action), Err("Invalid block"));
     }
     assert!(!room.world.solid(i64vec3(0, 6, 8)));
@@ -206,10 +256,10 @@ fn invalid_packed_blocks_in_saves_are_rejected() {
 #[test]
 fn failed_write_never_publishes_or_mutates_a_cell() {
     let mut room = Room::open(":memory:", 42).unwrap();
-    let mut a = room.join().unwrap();
+    let a = room.join(wire::Hello::default());
     room.db.execute_batch("PRAGMA query_only=ON;").unwrap();
     assert!(room.apply(a.id, place([0, 6, 8], Block::GRASS)).is_err());
-    assert_eq!(event(&mut a)["type"], "player");
+    room.flush();
     assert!(a.events.is_empty());
     assert!(!room.world.solid(i64vec3(0, 6, 8)));
     assert!(snapshot(&room.db).unwrap().is_empty());
@@ -220,8 +270,8 @@ fn both_players_build_a_bridge_and_walk_across_after_restart() {
     let path = std::env::temp_dir().join(format!("voxel42-bridge-{}.sqlite3", std::process::id()));
     {
         let mut room = Room::open(&path, 42).unwrap();
-        let a = room.join().unwrap();
-        let b = room.join().unwrap();
+        let a = room.join(wire::Hello::default());
+        let b = room.join(wire::Hello::default());
         // Each player stands on the lip of the newest block and aims back at
         // its exposed side. Their two halves meet in the middle.
         for z in [6, 2, 5, 3, 4] {
@@ -233,6 +283,7 @@ fn both_players_build_a_bridge_and_walk_across_after_restart() {
             room.apply(
                 id,
                 Action {
+                    radius: 4,
                     block: i64vec3(0, 6, z),
                     feet: [0.5, 0., offset],
                     yaw,
@@ -256,9 +307,9 @@ fn both_players_build_a_bridge_and_walk_across_after_restart() {
     }
 
     let mut room = Room::open(&path, 999).unwrap();
-    let join = welcome(&room.join().unwrap());
-    assert_eq!(join["seed"], 42);
-    assert_eq!(join["edits"].as_array().unwrap().len(), 5);
+    let join = room.join(wire::Hello::default());
+    assert_eq!(room.seed, 42);
+    assert_eq!(welcome_cells(&join).len(), 5);
     for side in [false, true] {
         let mut player = Player::new(spawn(side));
         let direction = if side { Vec3::Z } else { Vec3::NEG_Z };
@@ -319,53 +370,57 @@ fn state_and_orientation_beyond_js_safe_coordinates_survive_restart() {
     }
     {
         let mut room = Room::open(&path, 42).unwrap();
-        let a = room.join().unwrap();
-        assert_eq!(welcome(&a)["seed"], 123);
-        let mut b = room.join().unwrap();
+        let a = room.join(wire::Hello::default());
+        let mut b = room.join(wire::Hello::default());
+        room.flush();
+        batch(&mut b);
+        let mut far = room.join(wire::Hello {
+            radius: 2,
+            visit: Some(I64Vec2::new(x, z)),
+        });
+        assert_eq!(welcome_cells(&far).len(), 4);
+        assert_eq!(room.seed, 123);
+        let mut expected = wire::batch(3);
         for (col, material) in materials {
+            let cell = i64vec3(col, MAX_Y, z);
             let value = material.raw();
-            let from = [
-                col.to_string(),
-                (MAX_Y - 1).to_string(),
-                (z + 2).to_string(),
-            ];
-            let target = [col.to_string(), MAX_Y.to_string(), z.to_string()];
-            let request = json!({
-                "type":"edit","block":from,"feet":[0.5,0.0,0.5],"yaw":0.0,
-                "cell":target,"pitch":0.0,"value":value,
-            });
-            room.apply(a.id, serde_json::from_str(&request.to_string()).unwrap())
-                .unwrap();
-            let pose = event(&mut b);
-            assert_eq!(pose["block"], json!(from));
-            assert_eq!(pose["feet"], json!([0.5, 0.0, 0.5]));
-            let change = event(&mut b);
-            assert_eq!(
-                change["cell"],
-                json!([target[0], target[1], target[2], value])
-            );
-        }
-        let c = welcome(&room.join().unwrap());
-        let peer = c["players"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["id"] == a.id)
+            let from = i64vec3(col, MAX_Y - 1, z + 2);
+            room.apply(
+                a.id,
+                Action {
+                    kind: Kind::Edit {
+                        pitch: 0.,
+                        value,
+                        cell,
+                    },
+                    ..travel(from, 4)
+                },
+            )
             .unwrap();
-        assert_eq!(peer["block"][0], x.to_string());
+            wire::edit(&mut expected, a.id, &Edit { cell, value });
+        }
+        room.flush();
+        assert_eq!(batch(&mut far), expected);
+        let mut left = wire::batch(3);
+        wire::leave(&mut left, a.id);
+        assert_eq!(batch(&mut b), left);
     }
     let mut room = Room::open(&path, 999).unwrap();
-    let joined = welcome(&room.join().unwrap());
-    assert_eq!(joined["seed"], 123);
+    let home = room.join(wire::Hello::default());
+    assert!(welcome_cells(&home).is_empty());
+    let joined = room.join(wire::Hello {
+        radius: 2,
+        visit: Some(I64Vec2::new(x, z)),
+    });
+    assert_eq!(room.seed, 123);
     room.load_near(i64vec3(x, MAX_Y, z));
     for (col, material) in materials {
-        assert_eq!(room.world.get(i64vec3(col, MAX_Y, z)), material);
-        assert!(joined["edits"].as_array().unwrap().contains(&json!([
-            col.to_string(),
-            MAX_Y.to_string(),
-            z.to_string(),
-            material.raw()
-        ])));
+        let cell = i64vec3(col, MAX_Y, z);
+        assert_eq!(room.world.get(cell), material);
+        assert!(welcome_cells(&joined).contains(&Edit {
+            cell,
+            value: material.raw()
+        }));
     }
     drop(room);
     std::fs::remove_file(path).unwrap();
@@ -374,13 +429,14 @@ fn state_and_orientation_beyond_js_safe_coordinates_survive_restart() {
 #[test]
 fn digging_the_bottom_block_respects_both_height_limits() {
     let mut room = Room::open(":memory:", 42).unwrap();
-    let a = room.join().unwrap();
+    let a = room.join(wire::Hello::default());
     let floor = i64vec3(HORIZONTAL_LIMIT, MIN_Y, 0);
     // Stand in the last two cells of a shaft, above natural, untouched rock.
     for y in 1..=2 {
         room.world.set_edit(floor + y * I64Vec3::Y, Block::AIR);
     }
     let dig = |level: i64| Action {
+        radius: 4,
         block: floor.with_y(level.clamp(MIN_Y, MAX_Y) + 1),
         feet: [0.5, 0., 0.5],
         yaw: 0.,
@@ -407,29 +463,156 @@ fn digging_the_bottom_block_respects_both_height_limits() {
 #[test]
 fn malformed_and_out_of_range_poses_never_reach_peers() {
     let mut room = Room::open(":memory:", 42).unwrap();
-    let a = room.join().unwrap();
-    let mut b = room.join().unwrap();
-    let mut message = json!({
-        "type":"move", "block":["0","0","0"], "feet":[0.25,0.0,0.5],"yaw":0.0,
-    });
-    for bad in [
-        json!(9_007_199_254_740_993_i64),
-        json!("9223372036854775808"),
-        json!("0.5"),
+    let a = room.join(wire::Hello::default());
+    let mut b = room.join(wire::Hello::default());
+    room.flush();
+    batch(&mut b);
+    for (x, offset) in [
+        (i64::MIN, 0.),
+        (i64::MAX, 0.),
+        (0, -0.5),
+        (0, 1.),
+        (0, f32::NAN),
     ] {
-        message["block"][0] = bad;
-        assert!(serde_json::from_str::<Action>(&message.to_string()).is_err());
-    }
-    for (x, offset) in [(i64::MIN, 0.), (i64::MAX, 0.), (0, -0.5), (0, 1.)] {
-        message["block"][0] = x.to_string().into();
-        message["feet"][0] = offset.into();
-        let action = serde_json::from_str(&message.to_string()).unwrap();
+        let mut action = travel(i64vec3(x, 0, 0), 4);
+        action.feet[0] = offset;
         assert_eq!(room.apply(a.id, action), Err("Invalid player position"));
     }
+    room.flush();
     assert!(b.events.is_empty());
     let mut far = place([-HORIZONTAL_LIMIT, 6, 8], Block::STONE);
     far.block.x = HORIZONTAL_LIMIT;
     assert_eq!(room.apply(a.id, far), Err("Block is out of reach"));
-    assert_eq!(event(&mut b)["block"][0], HORIZONTAL_LIMIT.to_string());
+    room.flush();
+    let mut left = wire::batch(2);
+    wire::leave(&mut left, a.id);
+    assert_eq!(batch(&mut b), left);
     assert!(snapshot(&room.db).unwrap().is_empty());
+}
+
+#[test]
+fn view_changes_replay_only_new_columns_and_keep_live_edits_ordered() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    let mut a = room.join(wire::Hello::default());
+    let mut b = room.join(wire::Hello {
+        radius: 2,
+        visit: Some(I64Vec2::new(-65, 8)),
+    });
+    let target = [0, 6, 8];
+    let mut edit = Edit {
+        cell: target.into(),
+        value: Block::WOOD.raw(),
+    };
+    room.apply(b.id, travel(i64vec3(-65, 6, 8), 2)).unwrap();
+    room.apply(a.id, place(target, Block::WOOD)).unwrap();
+    room.flush();
+    batch(&mut a);
+    assert!(b.events.is_empty());
+
+    // Column -5 with radius 4 sees the edit in the one-column border,
+    // but still cannot see the other player in column 0.
+    room.apply(b.id, travel(i64vec3(-65, 6, 8), 4)).unwrap();
+    let mut expected = wire::batch(2);
+    wire::snapshot(&mut expected, &edit);
+    room.apply(a.id, place(target, Block::AIR)).unwrap();
+    edit.value = 0;
+    wire::edit(&mut expected, a.id, &edit);
+    room.apply(b.id, travel(i64vec3(-66, 6, 8), 4)).unwrap();
+    room.flush();
+    assert_eq!(batch(&mut b), expected);
+    // Miss two edits while away. The latest removal must overwrite cached
+    // terrain on re-entry, even when the player returns via a teleport.
+    room.apply(b.id, travel(i64vec3(500, 6, 0), 2)).unwrap();
+    room.apply(a.id, place(target, Block::AMBER)).unwrap();
+    room.apply(a.id, place(target, Block::AIR)).unwrap();
+    room.flush();
+    assert!(b.events.is_empty());
+    room.apply(b.id, travel(i64vec3(-65, 6, 8), 4)).unwrap();
+    room.flush();
+    let mut expected = wire::batch(2);
+    wire::snapshot(&mut expected, &edit);
+    assert_eq!(batch(&mut b), expected);
+}
+
+#[test]
+fn coalesces_movement_and_resets_the_baseline_after_leaving_view() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    let mut viewer = room.join(wire::Hello::default());
+    let mover = room.join(wire::Hello::default());
+    room.flush();
+    assert_eq!(batch(&mut viewer)[3], 1);
+    let initial = room.peers[&mover.id].feet.block;
+    for x in 1..=4 {
+        room.apply(mover.id, travel(initial.with_x(x), 4)).unwrap();
+    }
+    room.flush();
+    let mut expected = wire::batch(2);
+    wire::player(
+        &mut expected,
+        mover.id,
+        room.peers[&mover.id].feet,
+        0.,
+        Some(initial),
+    );
+    assert_eq!(batch(&mut viewer), expected);
+    room.apply(mover.id, travel(initial.with_y(500), 4))
+        .unwrap();
+    room.flush();
+    let mut expected = wire::batch(2);
+    wire::leave(&mut expected, mover.id);
+    assert_eq!(batch(&mut viewer), expected);
+    room.apply(mover.id, travel(initial, 4)).unwrap();
+    room.flush();
+    assert_eq!(batch(&mut viewer)[3], 1);
+    room.flush();
+    assert!(viewer.events.is_empty());
+}
+
+#[test]
+fn distant_final_pose_arrives_even_if_movement_stops_between_ticks() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    let mut viewer = room.join(wire::Hello::default());
+    let mover = room.join(wire::Hello::default());
+    let p = i64vec3(3 * SIDE, 6, 9);
+    room.apply(mover.id, travel(p, 4)).unwrap();
+    room.flush();
+    assert_eq!(batch(&mut viewer)[3], 1);
+    room.apply(mover.id, travel(p + I64Vec3::X, 4)).unwrap();
+    for _ in 0..3 {
+        room.flush();
+        assert!(viewer.events.is_empty());
+    }
+    room.flush();
+    let mut expected = wire::batch(2);
+    wire::player(
+        &mut expected,
+        mover.id,
+        room.peers[&mover.id].feet,
+        0.,
+        Some(p),
+    );
+    assert_eq!(batch(&mut viewer), expected);
+}
+
+#[test]
+fn a_stalled_subscriber_cannot_block_other_players_or_silently_skip_edits() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    let mut builder = room.join(wire::Hello::default());
+    let slow = room.join(wire::Hello::default());
+    for n in 0..=slow.events.max_capacity() {
+        let block = if n % 2 == 0 { Block::WOOD } else { Block::AIR };
+        room.apply(builder.id, place([0, 6, 8], block)).unwrap();
+        room.flush();
+        assert_eq!(batch(&mut builder)[3], 5);
+    }
+    assert!(slow.events.is_closed());
+    assert_eq!(room.peers.len(), 1);
+    let back = room.join(wire::Hello::default());
+    assert_eq!(
+        welcome_cells(&back),
+        [Edit {
+            cell: i64vec3(0, 6, 8),
+            value: Block::WOOD.raw()
+        }]
+    );
 }
