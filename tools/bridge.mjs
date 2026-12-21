@@ -52,7 +52,7 @@ async function join(browser, url, side, startupDelay = 0) {
   assert.ok(await page.locator("#weather").isDisabled(), "Weather must follow the shared clock");
   assert.ok(sent.every(Buffer.isBuffer));
   const radius = Number(new URL(url).searchParams.get("distance") || 4);
-  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 15, radius]);
+  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 16, radius]);
   const records = type => frames.flatMap(frame => frame.records.filter(r => r.type === type));
   const lastMove = () => sent.findLast(b => b[0] === 2);
   let dy = 0;
@@ -307,13 +307,13 @@ export async function testBridge(url, restart, extraArgs = []) {
     for (const client of [a, b, returning]) assert.deepEqual(client.errors, []);
     console.log("Distant changes stayed local. Revisiting and returning to spawn restored the correct edits.");
 
-    // This sight line hits wild long grass at z=15, then z=14. A cut
+    // This sight line hits wild long grass at z=-4, then z=-5. A cut
     // should remove one clump for everyone, with credit only to the cutter.
     await returning.page.close();
     await until(async () => await a.page.textContent("#population") === "2 online", "departure");
     const field = new URL(url);
-    field.searchParams.set("x", "5");
-    field.searchParams.set("z", "16");
+    field.searchParams.set("x", "-5");
+    field.searchParams.set("z", "-3");
     const mower = await join(browser, field.href, false);
     await mower.aim(2.62);
     const target = mower.page.locator("#plant-target span");
@@ -322,7 +322,7 @@ export async function testBridge(url, restart, extraArgs = []) {
     await mower.mine();
     await until(() => [a,b,mower].every(p => p.changes().length), "shared grass removal");
     for (const p of [a,b,mower]) {
-      assert.deepEqual(p.changes(), [[5n,6n,15n,0]]);
+      assert.deepEqual(p.changes(), [[-5n,6n,-4n,0]]);
       assert.deepEqual(p.records("harvest"), p === mower ? [{type:"harvest", id:105}] : []);
     }
     // At this viewport size the harvest notification temporarily takes
@@ -333,7 +333,7 @@ export async function testBridge(url, restart, extraArgs = []) {
     assert.equal(await target.textContent(), "Long grass");
     await mower.mine();
     await until(() => [a,b,mower].every(p => p.changes().length === 2), "second grass removal");
-    for (const p of [a,b,mower]) assert.deepEqual(p.changes()[1], [5n,6n,14n,0]);
+    for (const p of [a,b,mower]) assert.deepEqual(p.changes()[1], [-5n,6n,-5n,0]);
     assert.deepEqual(mower.errors, []);
     console.log("Cut one wild grass clump for all players. The next clump remained harvestable.");
   } finally { await browser.close(); }

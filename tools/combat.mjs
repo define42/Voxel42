@@ -271,6 +271,36 @@ try {
   await page.keyboard.press("F3");
   await tick(600);
   assert.match(await page.textContent("#stats"), /XYZ  0\.5  6\.0  10\.5/);
+  if (tablet && !online) {
+    // Hold over visible text for a real long press. The game clock is paused.
+    const stats = await page.locator("#stats").boundingBox();
+    await finger("touchStart", stats.x + 25, stats.y + 15);
+    await sleep(700);
+    await finger("touchEnd");
+    assert.ok(await page.evaluate(() => getSelection().isCollapsed), "Long press selected game text");
+
+    // Chromium doesn't show the iPad copy menu. Check the selection policy
+    // and cancellation of both events, including on nested HUD content.
+    const policy = element => {
+      const options = { bubbles: true, cancelable: true, pointerType: "touch" };
+      return {
+        select: getComputedStyle(element).userSelect,
+        selectionAllowed: element.dispatchEvent(new Event("selectstart", options)),
+        menuAllowed: element.dispatchEvent(new PointerEvent("contextmenu", options)),
+      };
+    };
+    for (const selector of ["#world", "#mine", "#material", "#cycle-shape span", "#stats"]) {
+      assert.deepEqual(await page.locator(selector).evaluate(policy),
+        { select: "none", selectionAllowed: false, menuAllowed: false }, selector);
+    }
+    await page.locator("#menu").tap();
+    await page.locator("#worlds").tap();
+    const seed = page.locator("#seed");
+    assert.deepEqual(await seed.evaluate(policy),
+      { select: "text", selectionAllowed: true, menuAllowed: true }, "World seed must stay editable");
+    await seed.fill("1234");
+    assert.equal(await seed.inputValue(), "1234");
+  }
   if (online) {
     assert.equal(updates.at(-1).deaths, 1);
     assert.ok(witness.updates.every(r => r.hearts === 10 && r.deaths === 0));

@@ -1,4 +1,4 @@
-//! Version 6 of the seeded landscape. Generation only reads world coordinates
+//! Version 7 of the seeded landscape. Generation only reads world coordinates
 //! and the seed, never the load order or contents of neighboring columns.
 mod climate;
 pub(super) mod crown;
@@ -315,15 +315,15 @@ mod tests {
     use glam::Vec3Swizzles;
 
     #[test]
-    fn seeded_landscape_v6_is_reproducible() {
+    fn seeded_landscape_v7_is_reproducible() {
         // Include vegetation so the client and server agree on every cell.
         for (seed, column, expected) in [
-            (42, i64vec2(0, 0), 0x7d13_2a85_540b_4d0e),
+            (42, i64vec2(0, 0), 0x42f3_3921_b1b2_b723),
             (42, i64vec2(11, 0), 0x29cb_1f20_562f_1260),
-            (42, i64vec2(2, -8), 0x6a27_8f1b_c632_94cf),
+            (42, i64vec2(2, -8), 0x482e_5b59_6e0e_d288),
             (u32::MAX, i64vec2(-62_500, 62_499), 0x82f8_0360_f88b_804a),
-            (74_890, i64vec2(2718, -3141), 0x5151_9f33_a163_6cad),
-            (42, i64vec2(1 << 52, -(1 << 55)), 0xc519_98b1_1bb4_d8ac),
+            (74_890, i64vec2(2718, -3141), 0x8a69_0a3e_671b_0733),
+            (42, i64vec2(1 << 52, -(1 << 55)), 0x7f20_00f8_c51f_124d),
         ] {
             let mut world = World::seeded(seed);
             world.load_column(column);

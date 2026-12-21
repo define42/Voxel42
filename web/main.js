@@ -22,6 +22,16 @@ document.addEventListener("touchmove", event => {
   if (event.touches.length > 1) stopZoom(event);
 }, { passive: false });
 
+// Keep long presses in the game without cancelling the taps that activate
+// buttons. The Worlds dialog still needs native selection and paste.
+if (navigator.maxTouchPoints || matchMedia("(any-pointer: coarse)").matches) {
+  for (const type of ["selectstart", "contextmenu"]) {
+    document.addEventListener(type, event => {
+      if (!panel.open) event.preventDefault();
+    });
+  }
+}
+
 function report(error, network = false) {
   console.error(error);
   el("hud").hidden = true;

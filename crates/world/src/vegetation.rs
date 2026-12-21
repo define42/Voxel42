@@ -6,6 +6,10 @@ use std::collections::HashMap;
 
 const STAGE_SECONDS: u64 = 15;
 
+// Species weights originally used 100 outcomes. Keeping their ranges in a
+// roll of 500 retains one in five wild plants at the same sites and species.
+pub(crate) const WILD_PLANT_ROLLS: u32 = 500;
+
 impl Block {
     pub const fn is_plant(self) -> bool {
         self.id() >= Self::FLOWER.id() && self.id() <= Self::LONG_GRASS.id()
@@ -82,7 +86,7 @@ impl World {
     pub(super) fn wild_plant(&mut self, ground: I64Vec3) {
         let p = ground + I64Vec3::Y;
         let roll = noise(ground) ^ self.seed.unwrap_or_default().wrapping_mul(0x9e37_79b9);
-        let kind = match roll % 100 {
+        let kind = match roll % WILD_PLANT_ROLLS {
             0..=7 => Block::FLOWER,
             8..=9 => Block::MUSHROOM,
             10 => Block::BUSH,
@@ -330,10 +334,10 @@ mod tests {
     #[test]
     fn cutting_one_wild_grass_clump_leaves_turf_and_neighbor_intact() {
         let mut world = World::seeded(42);
-        let column = I64Vec2::ZERO;
+        let p = i64vec3(-5, 6, -5);
+        let column = chunk_of(p).xz();
         world.load_column(column);
-        let p = i64vec3(5, 6, 14);
-        let neighbor = p + I64Vec3::X;
+        let neighbor = p + I64Vec3::Z;
         let turf = p - I64Vec3::Y;
         let grass = Block::new(Block::LONG_GRASS.id(), 3, 0).unwrap();
         assert_eq!(world.get(p), grass);

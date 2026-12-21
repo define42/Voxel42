@@ -1,7 +1,7 @@
 //! Generate features from their roots, even when the root is outside the
 //! loaded column. Every writer sees the same candidates in the same order.
 use super::{Terrain, WATER_LEVEL, crown, outcrop, tree};
-use crate::{Biome, Block, SIDE, World};
+use crate::{Biome, Block, SIDE, World, vegetation::WILD_PLANT_ROLLS};
 use glam::{I64Vec2, I64Vec3, i64vec2, i64vec3};
 
 const REACH: i64 = 5;
@@ -92,7 +92,7 @@ impl Terrain {
         {
             return;
         }
-        // Percentages of level, unoccupied ground. All wild plants are
+        // Weights per 500 level, unoccupied sites. All wild plants are
         // mature individual blocks and can be harvested like garden plants.
         let (grass, flower, mushroom, bush) = match biome {
             AutumnForest => (21, 7, 9, 6),
@@ -105,7 +105,7 @@ impl Terrain {
             Mountains | Snowlands => (8, 3, 1, 1),
             Meadows => unreachable!(),
         };
-        let roll = self.hash(i64vec2(ground.x, ground.z), 373) % 100;
+        let roll = self.hash(i64vec2(ground.x, ground.z), 373) % WILD_PLANT_ROLLS;
         let species = if roll < grass {
             Block::LONG_GRASS
         } else if roll < grass + flower {
@@ -285,6 +285,9 @@ fn palm(root: I64Vec3, h: i64, dir: I64Vec3, put: &mut impl FnMut(I64Vec3, Block
     }
     canopy(top + UP, 2, Block::LEAVES, put);
 }
+
+#[cfg(test)]
+mod density_tests;
 
 #[cfg(test)]
 mod tests {

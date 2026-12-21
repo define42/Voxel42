@@ -1,6 +1,6 @@
-// Voxel42 protocol 15. Integer coordinates stay BigInt through the WASM
+// Voxel42 protocol 16. Integer coordinates stay BigInt through the WASM
 // boundary. Only offsets within a block and view angles are floating point.
-const VERSION = 15;
+const VERSION = 16;
 export const MONSTER_STRIDE = 9;
 export const DAY_SECONDS = 20 * 60;
 

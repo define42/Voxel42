@@ -583,7 +583,7 @@ fn mining_generated_snow_saves_only_the_removed_cell() {
 #[test]
 fn mowing_wild_grass_syncs_one_air_edit_and_survives_restart() {
     let path = std::env::temp_dir().join(format!("voxel42-mow-{}.sqlite3", std::process::id()));
-    let cell = i64vec3(5, 6, 14);
+    let cell = i64vec3(-5, 6, -5);
     let clump = Block::new(Block::LONG_GRASS.id(), 3, 0).unwrap();
     let cleared = Edit {
         cell,
@@ -634,7 +634,7 @@ fn mowing_wild_grass_syncs_one_air_edit_and_survives_restart() {
     assert_eq!(welcome_cells(&returning), [cleared]);
     assert_eq!(room.world.get(cell), Block::AIR);
     assert_eq!(room.world.get(cell - I64Vec3::Y), Block::GRASS);
-    assert_eq!(room.world.get(cell + I64Vec3::X), clump);
+    assert_eq!(room.world.get(cell + I64Vec3::Z), clump);
     drop(room);
     std::fs::remove_file(path).unwrap();
 }

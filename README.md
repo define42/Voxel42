@@ -174,7 +174,7 @@ Rain at the crossing can turn to snow as you travel into colder country. Clouds 
 
 Voxel42 supports only the current save format, terrain generator and multiplayer protocol during development. Breaking changes can require a fresh world. We keep version checks and skip automatic migrations.
 
-**Combat requires multiplayer protocol 15.** Deploy the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. Existing worlds using terrain generator 6 and save format 7 work unchanged. When upgrading from an earlier save format, keep the old database and use a new file for `VOXEL42_DB`.
+**Terrain generator 7 requires multiplayer protocol 16** so everyone sees the same wild plants. Deploy the [server and browser files together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. Existing format 7 saves keep their edits and planted gardens. Unedited wild vegetation uses the new density. When upgrading from an earlier save format, keep the old database and use a new file for `VOXEL42_DB`.
 
 ### Lighting a shelter
 
@@ -256,7 +256,7 @@ Plants grow through four stages, advancing every 15 seconds. After **45 seconds*
 
 **Cut one clump at a time.** Aim at the blades until you see **Long grass**, then press **Q** or left-click. Each clump occupies one cell above the ground. Its neighbors stay in place and the cut patch stays clear after reloading. Select **−** and press **E** to replant it.
 
-You can walk through all five plants. Long grass, wildflowers, mushrooms and berry bushes grow naturally in seeded worlds and Ember Isles. Players plant all wheat. Nearby plants have individual 3D blades, petals, caps, berries and ears of wheat. The wind moves the stems while their roots stay fixed. Long grass grows as reeds on mud and golden blades on dry grass. Berry bushes on dry grass have thorny branches. These plants keep their usual harvest counts and growth stages.
+You can walk through all five plants. In seeded worlds and Ember Isles, wild long grass, wildflowers, mushrooms and berry bushes now occupy about **one in five** of their former sites. Plants you grow yourself, trees and cacti are unaffected. Players plant all wheat. Nearby plants have individual 3D blades, petals, caps, berries and ears of wheat. The wind moves the stems while their roots stay fixed. Long grass grows as reeds on mud and golden blades on dry grass. Berry bushes on dry grass have thorny branches. These plants keep their usual harvest counts and growth stages.
 
 Solo plants grow while the world is open. Multiplayer plants grow while the server runs, even when everyone is away. Saves keep the last completed stage. Reloading a solo world or restarting the server starts a fresh 15-second interval for any unfinished stage.
 
@@ -359,7 +359,7 @@ For offline play, run `python3 tools/standalone.py` after building. Open the res
 | Controls, game menu, fullscreen | H, M, F |
 | Show biome, climate, weather, time, graphics settings, block details and frame timings | F3 |
 
-On touch screens, use the left stick to walk and swipe the world to look around. The game keeps the view at 1× during pinches and rapid taps so you can move and attack together. Tap the shape above the toolbar to select a ramp or corner. Tap **45°** to cycle through lower and upper pieces, the direction to turn, or **Flip** to shape an underside. The game menu has the same options. Aim the crosshair at a nearby block, then tap **Break** or **Place**. When you aim at a monster, **Break** changes to **Attack**. You can also tap or hold the center of the screen to attack. A missed center tap leaves blocks intact.
+On touch screens, use the left stick to walk and swipe the world to look around. The game keeps the view at 1× during pinches and rapid taps. Holding a control or swiping across the display keeps game labels unselected. You can still select and paste the world seed in **Menu → Worlds**. Tap the shape above the toolbar to select a ramp or corner. Tap **45°** to cycle through lower and upper pieces, the direction to turn, or **Flip** to shape an underside. The game menu has the same options. Aim the crosshair at a nearby block, then tap **Break** or **Place**. When you aim at a monster, **Break** changes to **Attack**. You can also tap or hold the center of the screen to attack. A missed center tap leaves blocks intact.
 
 For single-player, a local file and a hosted copy can have separate saves. If browser storage is unavailable, the game runs in session-only mode. In multiplayer, nearby players see changes after the server saves them to SQLite. Players arriving later receive the latest edits for the area.
 

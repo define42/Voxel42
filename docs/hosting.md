@@ -56,7 +56,7 @@ Player health and scores reset on reconnect. Monster homes come from the map. A 
 
 ## Upgrading a shared world
 
-**Combat requires protocol 15. Save format 7 and terrain generator 6 are unchanged.** Follow the [pre-production compatibility policy](../README.md#pre-production-compatibility-policy). The server rejects incompatible databases and clients. Deploy the server and browser files together and reload open tabs.
+**Terrain generator 7 requires protocol 16.** This keeps client and server in agreement about which plants can be harvested. Existing format 7 saves retain edits and planted gardens. Follow the [pre-production compatibility policy](../README.md#pre-production-compatibility-policy). The server rejects incompatible databases and clients. Deploy the server and browser files together and reload open tabs.
 
 - The native server opens `voxel42-v7.sqlite3`. Containers use `/data/world-v7.sqlite3`. If you already use a persistent volume, keep it mounted. Earlier files stay separate.
 - For a custom `VOXEL42_DB`, choose a new path when changing formats. Renaming a previous database does not convert it. Keep the same path for subsequent restarts of this build.

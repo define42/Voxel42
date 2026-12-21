@@ -8,7 +8,8 @@ use voxel42_world::{
     player::Position,
 };
 
-const VERSION: u8 = 15;
+// Both peers must generate the same wild plants for targeting and harvesting.
+const VERSION: u8 = 16;
 const MIN_RADIUS: u8 = 2;
 pub const MAX_RADIUS: u8 = 8;
 
@@ -412,7 +413,7 @@ mod tests {
         let mut start = welcome(42, u32::MAX, true, 256, 0x010203);
         assert_eq!(
             start,
-            [17, 15, 42, 0, 0, 0, 255, 255, 255, 255, 1, 0, 1, 3, 2, 1, 0]
+            [17, 16, 42, 0, 0, 0, 255, 255, 255, 255, 1, 0, 1, 3, 2, 1, 0]
         );
         snapshot(&mut start, &change);
         assert_eq!(start.len(), 46);
