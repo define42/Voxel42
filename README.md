@@ -36,8 +36,6 @@ The first build downloads the Rust WebAssembly target and dependencies. If the m
 
 With Docker installed, you can also build from a clean checkout using `docker build -t voxel42:local .`. The [hosting guide](docs/hosting.md#docker-or-podman-on-linux) shows how to persist a world on disk.
 
-For a [DigitalOcean App Platform demo](docs/hosting.md#digitalocean-app-platform), select the root Dockerfile and HTTP port 8080. App Platform discards local SQLite saves when it replaces the container.
-
 | Command | Result |
 | --- | --- |
 | `make` or `make build` | Build the browser client without starting a server. |
@@ -48,6 +46,14 @@ For a [DigitalOcean App Platform demo](docs/hosting.md#digitalocean-app-platform
 | `make standalone` | Build a single file for offline play at `dist/Voxel42.html`. |
 | `make clean` | Remove build output and project-local tools. Browser saves are unaffected. |
 | `make help` | List the available commands. |
+
+### Deploy to DigitalOcean App Platform
+
+Start a new multiplayer demo using the [deployment template](.do/deploy.template.yaml). The button opens DigitalOcean's setup page so you can review the plan before creating the app.
+
+[![Deploy to DigitalOcean](https://www.deploytodo.com/do-btn-blue.svg)](https://cloud.digitalocean.com/apps/new?repo=https://github.com/define42/Voxel42/tree/main)
+
+**Already have an app?** Use [the app spec](.do/app.yaml) and [update the existing service](docs/hosting.md#fix-an-existing-rust-buildpack-deployment). App Platform discards local SQLite saves when it replaces the container.
 
 ### Worlds and view distance
 

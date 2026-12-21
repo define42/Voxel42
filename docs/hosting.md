@@ -60,7 +60,16 @@ The container user needs read access to the mounted files. On a host using SELin
 
 Use App Platform for a temporary shared world. [App Platform has no persistent volumes](https://docs.digitalocean.com/products/app-platform/details/limits/#storage-limits) and a redeploy or container replacement loses the local SQLite database. For a lasting world, run the [Docker commands above](#docker-or-podman-on-linux) on a Droplet with a named volume and configure HTTPS for remote players. The current server supports SQLite only.
 
-The [example app spec](../.do/app.yaml) defines one web service. Automatic deploys on push are off in the example to avoid resetting the demo on every commit. Each instance has its own players and world. Anyone with access to the URL can edit the world.
+Both files in `.do/` define one service that builds the root Dockerfile and listens on port 8080. Each instance has its own players and world. Anyone with access to the URL can edit the world.
+
+- **New app** — The [README button](../README.md#deploy-to-digitalocean-app-platform) loads [`.do/deploy.template.yaml`](../.do/deploy.template.yaml) from the public repository. Review the plan before creating the app.
+- **Existing app** — Use [`.do/app.yaml`](../.do/app.yaml) in the [App Spec editor](https://docs.digitalocean.com/products/app-platform/how-to/update-app-spec/) or with `doctl`. A Git push alone does not update the saved app spec. The example disables automatic deployments on push to avoid resetting the demo on every commit.
+
+If you want the complete repository spec to replace the existing configuration, set `APP_ID` to your app's ID and run the following command from the repo root with an authenticated `doctl`. This redeploys the app. If you have custom names, domains, environment variables, or other components, merge the service changes below instead.
+
+```sh
+doctl apps update "$APP_ID" --spec .do/app.yaml
+```
 
 ### Fix an existing Rust buildpack deployment
 

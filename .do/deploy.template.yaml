@@ -1,0 +1,22 @@
+# Used by the README button for a new App Platform demo.
+# Keep the service and ingress settings in sync with .do/app.yaml.
+spec:
+  name: voxel42
+  services:
+    - name: game
+      git:
+        repo_clone_url: https://github.com/define42/Voxel42.git
+        branch: main
+      source_dir: /
+      dockerfile_path: Dockerfile
+      http_port: 8080
+      instance_count: 1
+      health_check:
+        http_path: /index.html
+  ingress:
+    rules:
+      - component:
+          name: game
+        match:
+          path:
+            prefix: /
