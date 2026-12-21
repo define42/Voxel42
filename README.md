@@ -62,7 +62,7 @@ Start a new multiplayer demo using the [deployment template](.do/deploy.template
 
 ### Fighting monsters
 
-For your first fight in single-player, look down and to the right for the green **Mireling**. Aim at its body to see its health. When the crosshair turns gold, you're within striking distance. Left-click or press **Q** to strike once. Hold **X** to keep swinging without digging if your target moves away. On a touch screen, tap **Attack**.
+For your first fight in single-player, look down and to the right for the green **Mireling** on the near bank. If it wanders out of reach, follow it or wait for it to turn back. Aim at its body to see its health. When the crosshair turns gold, you're within striking distance. Left-click or press **Q** to strike once. Hold **X** to keep swinging without digging if your target moves away. On a touch screen, tap **Attack**.
 
 ![A fanged green Mireling, an armored Cinderhorn with glowing fissures and a skull-faced Riftwing with purple wings at dusk](docs/monsters.jpg)
 
@@ -88,7 +88,15 @@ For your first fight in single-player, look down and to the right for the green 
 
 Monsters flinch on impact, and cuts deepen as they lose health. Their eyes and markings glow after dark.
 
-**Monsters patrol their territory between fights.** Mirelings pace along the bank, Cinderhorns take wider turns and Riftwings change altitude as they fly. Wild monsters roam up to about six blocks from home. The trio at the crossing stays closer, so the first Mireling remains within striking distance. Ground monsters turn away from drops, water and walls. A monster can pause to watch you, aim or prepare a charge.
+**Monsters patrol their territory between fights.** The trio at the crossing stays closer to home. These patrol limits measure horizontal distance from each monster's own home. Ground monsters turn away from drops, water and walls, so terrain can shorten their routes. Riftwings change altitude as they fly.
+
+| Monster | Patrol radius at the crossing | Patrol radius in the wild |
+| --- | ---: | ---: |
+| Mireling | 4 blocks | 12 blocks |
+| Cinderhorn | 6 blocks | 16 blocks |
+| Riftwing | 8 blocks | 24 blocks |
+
+**To escape a chase**, move more than **32 blocks** horizontally from the monster's home or break its line of sight. A monster still needs to spot you at close range to start chasing. Give a charging Cinderhorn room to finish its rush.
 
 **Every monster has a home.** You can spot monsters out to your terrain view distance (2–8 chunks, or 32–128 blocks), with fog at the horizon. To find the Riftwing below, start the game locally and open either view on seed 42. Look slightly up toward the north.
 
@@ -96,7 +104,7 @@ Monsters flinch on impact, and cuts deepen as they lose health. Their eyes and m
 | --- | --- |
 | ![A purple Riftwing above the crosshair on the far bank, with a Cinderhorn on the left](docs/riftwing-38-blocks.jpg) | ![The Riftwing patrolling above flowers near its home on the far bank](docs/riftwing-12-blocks.jpg) |
 
-The crossing and Ember Isles have hand-picked homes. Elsewhere, the world seed determines up to one home per 24×24 area on clear, dry ground. Mirelings favor meadows and wetlands, Cinderhorns favor savannas and deserts, and Riftwings favor mountains and colder forests. Monsters leave you alone near spawn unless you attack them. Move more than 14 blocks from a monster's home and it breaks off the chase.
+The crossing and Ember Isles have hand-picked homes. Elsewhere, the world seed determines up to one home per 24×24 area on clear, dry ground. Mirelings favor meadows and wetlands, Cinderhorns favor savannas and deserts, and Riftwings favor mountains and colder forests. Monsters leave you alone near spawn unless you attack them.
 
 Each swing can hit one monster within **3.5 blocks**. Solid walls block attacks in both directions. In [multiplayer](docs/hosting.md#multiplayer-combat), friends fight the same monsters and can't hurt each other. The player who lands the final blow gets credit. The crossed swords beside your hearts show your kill count.
 

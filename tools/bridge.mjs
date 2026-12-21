@@ -59,6 +59,15 @@ async function join(browser, url, side, startupDelay = 0) {
     page, errors, welcome, tick, records, lastMove, radius,
     changes: () => records("edit").map(e => e.cell),
     snapshot: () => records("snapshot").map(e => e.cell),
+    async mine() {
+      // Q attacks a monster in front of the block. Let a passing patrol
+      // clear the crosshair before mining, just as a builder would.
+      await until(async () => {
+        await tick();
+        return page.locator("#enemy").isHidden();
+      }, "clear mining sight line");
+      await page.keyboard.press("q");
+    },
     async walk(frames) {
       await page.keyboard.down("w");
       for (let i = 0; i < frames; i++) await tick();
@@ -139,7 +148,8 @@ export async function testBridge(url, restart, extraArgs = []) {
     const cedar = 3 | (5 << 21);
     const expected = [];
     async function edit(client, z, value) {
-      await client.page.keyboard.press(value === 0 ? "q" : "e");
+      if (value) await client.page.keyboard.press("e");
+      else await client.mine();
       expected.push([0n, 5n, BigInt(z), value]);
       await until(() => pair.every(p => p.changes().length >= expected.length), "edit " + expected.length);
       for (const p of pair) assert.deepEqual(p.changes(), expected);
@@ -176,8 +186,7 @@ export async function testBridge(url, restart, extraArgs = []) {
       }
     }
     console.log("Both clients received all placements and the removal in order.");
-    // Test ordinary slopes, then shallow leaves in the same cell. Stay
-    // clear of the Mireling's patrol so Q removes the piece every time.
+    // Test ordinary slopes, then shallow leaves in the same cell.
     // Leave an inverted upper corner in place during the restart.
     const near = new URL(url);
     near.searchParams.set("x", "2");
@@ -193,7 +202,8 @@ export async function testBridge(url, restart, extraArgs = []) {
       for (const key of keys) await builder.page.keyboard.press(key);
       const placed = id | ((id === 94 ? 6 : 4) << 21);
       for (const value of id === 94 ? [placed] : [placed, 0]) {
-        await builder.page.keyboard.press(value ? "e" : "q");
+        if (value) await builder.page.keyboard.press("e");
+        else await builder.mine();
         pieces.push([2n, 6n, 10n, value]);
         await until(() => builder.changes().length >= pieces.length &&
           pair.every(p => p.changes().length >= expected.length + pieces.length), "slope edit");
@@ -255,7 +265,7 @@ export async function testBridge(url, restart, extraArgs = []) {
       await visitor.page.keyboard.down("ArrowDown");
       for (let i = 0; i < 9; i++) await visitor.tick();
       await visitor.page.keyboard.up("ArrowDown");
-      await visitor.page.keyboard.press("q");
+      await visitor.mine();
       await until(() => visitor.changes().length, "distant edit acknowledgement");
       const change = visitor.changes()[0];
       assert.deepEqual(change, [x, change[1], z, 0]);
@@ -299,7 +309,7 @@ export async function testBridge(url, restart, extraArgs = []) {
     const target = mower.page.locator("#plant-target span");
     assert.equal(await target.isVisible(), true);
     assert.equal(await target.textContent(), "Long grass");
-    await mower.page.keyboard.press("q");
+    await mower.mine();
     await until(() => [a,b,mower].every(p => p.changes().length), "shared grass removal");
     for (const p of [a,b,mower]) {
       assert.deepEqual(p.changes(), [[5n,6n,15n,0]]);
@@ -311,7 +321,7 @@ export async function testBridge(url, restart, extraArgs = []) {
     assert.equal(await mower.page.locator("#slots .plant b").last().textContent(), "1");
     assert.equal(await target.isVisible(), true);
     assert.equal(await target.textContent(), "Long grass");
-    await mower.page.keyboard.press("q");
+    await mower.mine();
     await until(() => [a,b,mower].every(p => p.changes().length === 2), "second grass removal");
     for (const p of [a,b,mower]) assert.deepEqual(p.changes()[1], [5n,6n,14n,0]);
     assert.deepEqual(mower.errors, []);
@@ -353,7 +363,7 @@ async function testWater(url, restart) {
     const baseline = visitors.map(p => p.snapshot().length);
     await visitors[0].aim(2.62);
     await visitors[0].page.keyboard.press("=");
-    await visitors[0].page.keyboard.press("q");
+    await visitors[0].mine();
     await until(() => visitors.every(p => p.changes().length), "spring removal");
     const drained = ordered(flow.map(([x, y, z]) => [x, y, z, 0]));
     for (const [i, p] of visitors.entries()) {

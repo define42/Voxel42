@@ -1320,7 +1320,8 @@ fn shared_strikes_are_aimed_rate_limited_and_credited_once() {
         room.advance_combat(0.05);
     }
     room.flush();
-    assert_eq!(room.battle.terrain.len(), 9);
+    // Both players share the same five-by-six area beside the X seam.
+    assert_eq!(room.battle.terrain.len(), 30);
     let starter = starter_mireling(&room).unwrap();
     let id = starter.id;
     for session in [&mut a, &mut b] {
@@ -1366,6 +1367,33 @@ fn shared_strikes_are_aimed_rate_limited_and_credited_once() {
 }
 
 #[test]
+fn patrol_and_chase_terrain_tracks_both_edges_inside_one_column() {
+    let mut room = Room::open(":memory:", 42).unwrap();
+    let player = room.join(wire::Hello::default());
+    // Keep the entire walk inside one column at negative and positive
+    // coordinates too large for a floating point world position.
+    let start = i64vec3(1 << 60, 6, -(1 << 60));
+    for (x, z, count) in [(8, 8, 25), (0, 8, 30), (0, 15, 36), (15, 0, 36), (8, 8, 25)] {
+        let feet = start + i64vec3(x, 0, z);
+        room.apply(player.id, travel(feet, 2)).unwrap();
+        room.advance_combat(0.05);
+        assert_eq!(room.battle.terrain.len(), count);
+        for offset in [-34, -32, -24, 24, 32, 34] {
+            for axis in [I64Vec3::X, I64Vec3::Z] {
+                assert!(room.world.is_loaded(column(feet + axis * offset)));
+            }
+        }
+    }
+    // The extra columns needed at the corners are evicted on returning
+    // to the middle, even though the player's view didn't change.
+    for axis in [I64Vec2::X, I64Vec2::Y] {
+        for side in [-3, 3] {
+            assert!(!room.world.is_loaded(column(start) + axis * side));
+        }
+    }
+}
+
+#[test]
 fn distant_homes_follow_each_view_without_loading_their_terrain() {
     let mut room = Room::open(":memory:", 42).unwrap();
     let mut short = room.join(wire::Hello::default());
@@ -1389,7 +1417,8 @@ fn distant_homes_follow_each_view_without_loading_their_terrain() {
         .unwrap();
     assert!(!roster_includes(&near[3..], distant.id));
     let first = roster_entry(&far[3..], distant.id).unwrap();
-    assert_eq!(room.battle.terrain.len(), 9);
+    // A longer view doesn't expand the shared collision area.
+    assert_eq!(room.battle.terrain.len(), 30);
     assert!(!room.world.is_loaded(column(distant.feet.block)));
 
     // Increase the shorter view without moving. The same resident should

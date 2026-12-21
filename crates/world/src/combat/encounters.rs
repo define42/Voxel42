@@ -1,5 +1,7 @@
 mod behavior;
 mod patrol;
+#[cfg(test)]
+mod reach_tests;
 use super::*;
 use crate::{
     SIDE, chunk_of, in_bounds, noise, spawn,
@@ -9,6 +11,7 @@ use behavior::Mind;
 pub(super) use behavior::Shot;
 use glam::{I64Vec2, I64Vec3, Vec3Swizzles, i64vec3};
 use patrol::Patrol;
+use std::collections::BTreeSet;
 
 pub(super) type Region = [i64; 2];
 
@@ -18,9 +21,17 @@ pub(super) fn region(p: I64Vec3) -> Region {
         .to_array()
 }
 
+// Include every possible home of an actor or a player it is chasing.
+// Compute the exact region range in integer space, even at distant cells.
+pub(super) fn nearby_homes(p: I64Vec3) -> impl Iterator<Item = Region> {
+    let reach = I64Vec3::splat(CHASE_RADIUS as i64);
+    let [x0, z0] = region(p - reach);
+    let [x1, z1] = region(p + reach);
+    (x0..=x1).flat_map(move |x| (z0..=z1).map(move |z| [x, z]))
+}
+
 pub(super) struct Pack {
     pub slots: Vec<Slot>,
-    visible: bool,
 }
 
 pub(super) struct Slot {
@@ -91,10 +102,7 @@ impl Pack {
                 }
             }
         }
-        Self {
-            slots,
-            visible: true,
-        }
+        Self { slots }
     }
 }
 
@@ -132,21 +140,31 @@ impl Combat {
         if self.views == views {
             return;
         }
+        let mut visible = BTreeSet::new();
         for (&[x, z], &view) in &views {
             let reach = i64::from(view.clamp(2, 8)) * SIDE + 2;
             let radius = (reach + REGION_SIZE - 1) / REGION_SIZE;
             for a in x - radius..=x + radius {
                 for b in z - radius..=z + radius {
-                    let key = [a, b];
-                    self.packs
-                        .entry(key)
-                        .or_insert_with(|| Pack::new(world, key))
-                        .visible = true;
+                    visible.insert([a, b]);
                 }
             }
         }
-        self.packs
-            .retain(|_, pack| std::mem::take(&mut pack.visible));
+        for &key in &visible {
+            self.packs
+                .entry(key)
+                .or_insert_with(|| Pack::new(world, key));
+        }
+        // A chase can carry a resident into a visible region from a home
+        // outside the horizon. Keep that actor until its body also leaves.
+        self.packs.retain(|key, pack| {
+            visible.contains(key)
+                || pack.slots.iter().any(|slot| {
+                    slot.live
+                        .as_ref()
+                        .is_some_and(|actor| visible.contains(&region(actor.body.feet.block)))
+                })
+        });
         self.views = views;
     }
 
@@ -159,8 +177,7 @@ impl Combat {
             self.now_ms = self.now_ms.saturating_add((dt * 1000.).round() as u64);
         }
         self.cooldowns.retain(|_, until| *until > self.now_ms);
-        // Distribute players to the nine regions that could interact with
-        // them, rather than scanning the horizon for every player.
+        // Index players by the homes that can interact with them.
         let mut nearby = BTreeMap::<Region, Vec<usize>>::new();
         let mut views = BTreeMap::<Region, u8>::new();
         for (i, player) in players.iter_mut().enumerate() {
@@ -168,11 +185,8 @@ impl Combat {
             player.immunity = (player.immunity - dt).max(0.);
             player.provoked = (player.provoked - dt).max(0.);
             let key = region(player.feet.block);
-            let [x, z] = key;
-            for a in x - 1..=x + 1 {
-                for b in z - 1..=z + 1 {
-                    nearby.entry([a, b]).or_default().push(i);
-                }
+            for home in nearby_homes(player.feet.block) {
+                nearby.entry(home).or_default().push(i);
             }
             let view = views.entry(key).or_default();
             *view = (*view).max(player.view);
@@ -214,6 +228,11 @@ impl Combat {
                     continue;
                 }
                 let actor = slot.live.as_mut().unwrap();
+                // Proximity and terrain activation follow the creature even
+                // after it leaves its home region.
+                let observers = nearby
+                    .get(&region(actor.body.feet.block))
+                    .map_or(&[][..], Vec::as_slice);
                 let active = (!observers.is_empty() || world.seed().is_none())
                     && resident(world, actor.body.feet.block);
                 if !active {

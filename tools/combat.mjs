@@ -38,8 +38,6 @@ async function enter(mobile) {
   await page.waitForSelector("#hud");
   assert.equal(await page.getAttribute("body", "data-backend"), webgpu ? "WebGPU" : "WebGL 2");
   const tick = (ms = 100) => page.clock.fastForward(ms);
-  await tick();
-  assert.equal(await page.locator("#hearts svg:not(.empty)").count(), 10);
   return { page, tick, updates };
 }
 
@@ -52,11 +50,13 @@ function position(record, id) {
 }
 
 async function roamingMireling(updates, witness) {
+  for (let i = 0; i < 30 && !updates.length; i++) await sleep(100);
   const first = updates[0];
+  assert.ok(first, "Missing first combat snapshot");
   const frog = first.ids.find((id, i) => {
     if (first.poses[i * MONSTER_STRIDE + 4] !== 0) return false;
     const [x, , z] = position(first, id);
-    return Math.hypot(x - home[0], z - home[2]) < 2;
+    return Math.hypot(x - home[0], z - home[2]) < 4.1;
   });
   assert.ok(frog, "Expected a Mireling on the near bank");
   assert.ok(first.ids.some((_, i) => Math.abs(Number(first.blocks[3*i])) > 32));
@@ -68,22 +68,32 @@ async function roamingMireling(updates, witness) {
     const [a, , b] = position(records.at(-1), frog);
     return Math.hypot(a - x, b - z) > 0.1;
   }
-  for (let i = 0; i < 30; i++) {
-    if (moved(updates) && moved(witness.updates)) return frog;
+  // A full patrol can carry the Mireling beyond melee range. Wait until
+  // it's close enough for a strike with room to move during the screenshot.
+  for (let i = 0; i < 300; i++) {
+    const [x, , z] = position(updates.at(-1), frog);
+    if (moved(updates) && moved(witness.updates) && Math.hypot(x - 0.5, 10.5 - z) < 3.4) return frog;
     await sleep(100);
   }
-  assert.fail("Expected both players to see the Mireling roam before combat");
+  assert.fail("Expected both players to see the Mireling roam into reach");
 }
 
 try {
-  const { page, tick, updates } = await enter(touch);
+  const player = await enter(touch);
   const witness = online && await enter(false);
+  // The room starts moving the monsters on the first player pose. Load
+  // both browsers before sending it so GPU startup can't steal the hunt.
+  await Promise.all((online ? [player, witness] : [player]).map(async client => {
+    await client.tick();
+    assert.equal(await client.page.locator("#hearts svg:not(.empty)").count(), 10);
+  }));
+  const { page, tick, updates } = player;
   const frog = online && await roamingMireling(updates, witness);
   const shot = label => page.screenshot({
     path: "dist/combat/" + label + (online ? "-room" : "") + (touch ? "-touch" : "") + (webgpu ? "-webgpu" : "") + ".png"
   });
   // Solo time is paused next to the home. In a room the monster can keep
-  // moving while the second player joins or we capture a screenshot.
+  // moving while we capture a screenshot.
   let dx = 0, dy = 0;
   async function aim() {
     const [x, y, z] = online ? position(updates.at(-1), frog) : home;
@@ -103,7 +113,7 @@ try {
   for (let i = 0; i < 10; i++) {
     await aim();
     await tick();
-    if (await page.locator("#enemy").isVisible()) break;
+    if (await page.locator("#crosshair.hostile").count()) break;
   }
   assert.equal(await page.textContent("#enemy strong"), "Mireling");
   assert.equal(await page.textContent("#enemy span"), "3 / 3");
@@ -142,6 +152,7 @@ try {
   }
   await page.keyboard.up("x");
   assert.equal(await page.textContent("#kills"), "1");
+  const defeatedAt = await page.evaluate(() => Date.now());
   assert.equal(await page.locator("#enemy").isVisible(), false);
   assert.match(await page.textContent("#message"), /Mireling defeated/);
   if (online) await sleep(700);
@@ -165,8 +176,8 @@ try {
     });
     assert.deepEqual(sizes, [0, 12]);
   }
-  // Turn north and approach the Riftwing to the west. Stay in its reach
-  // without fighting back, then verify both health and location after death.
+  // Wait on the Riftwing's route to the west. It may have flown to the
+  // far edge of its patrol by the time the Mireling goes down.
   await page.keyboard.press("r");
   for (const [key, steps] of [["a", 7], ["w", 6]]) {
     await page.keyboard.down(key);
@@ -174,7 +185,7 @@ try {
     await page.keyboard.up(key);
   }
   let damaged = false;
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 180; i++) {
     if (online) await sleep(220);
     await tick(250);
     if (await page.locator("#hearts .empty").count()) damaged = true;
@@ -202,11 +213,14 @@ try {
     await tick();
     assert.equal(await page.locator("#enemy").isVisible(), false);
     await shot("fallen-reloaded");
-    await tick(120_000);
+    // Measure both deadlines from the kill, regardless of how long it
+    // took the next monster to find us.
+    const advanceTo = async ms => tick(defeatedAt + ms - await page.evaluate(() => Date.now()));
+    await advanceTo(120_100);
     await shot("cleared");
-    await tick(150_000);
+    await advanceTo(299_900);
     assert.equal(await page.locator("#enemy").isVisible(), false);
-    await tick(30_000);
+    await advanceTo(300_100);
     assert.equal(await page.locator("#enemy").isVisible(), true);
     assert.equal(await page.textContent("#enemy strong"), "Mireling");
     assert.equal(await page.textContent("#enemy span"), "3 / 3");

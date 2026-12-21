@@ -1,8 +1,15 @@
 //! Keep a defeated monster's pose and deadline together until it respawns.
 //! The world seed still determines where living monsters start.
-use super::{Connection, Fighter, I64Vec2, PI, Position, Room, column, spawn, unix_ms};
+use super::{Connection, Fighter, I64Vec2, I64Vec3, PI, Position, Room, column, spawn, unix_ms};
 use std::collections::HashSet;
-use voxel42_world::combat::{Combat, Death, HomeId, RESPAWN_MS};
+use voxel42_world::combat::{CHASE_RADIUS, Combat, Death, HomeId, RESPAWN_MS};
+
+// Include the widest body and one movement step beyond the chase radius.
+// Expand in blocks first, so only players near a seam need an extra column.
+pub(super) fn terrain_bounds(block: I64Vec3) -> (I64Vec2, I64Vec2) {
+    let reach = I64Vec3::splat(CHASE_RADIUS.ceil() as i64 + 2);
+    (column(block - reach), column(block + reach))
+}
 
 #[derive(Default)]
 pub(super) struct Battle {
@@ -116,16 +123,21 @@ impl Battle {
 }
 
 impl Room {
-    /// Keep a one-column ring around each active player for creature
-    /// movement and line of sight. A crowd shares one ring. Newly activated
-    /// columns leave the edit LRU so a distant edit cannot evict them.
+    /// Keep terrain for nearby creatures independent of client view distance.
+    /// Share overlapping areas and remove them from the edit cache so a
+    /// distant edit cannot evict terrain under a moving monster.
     fn encounter_terrain(&mut self) {
+        let areas: HashSet<_> = self
+            .battle
+            .fighters
+            .iter()
+            .map(|fighter| terrain_bounds(fighter.feet.block))
+            .collect();
         let mut next = HashSet::new();
-        for fighter in &self.battle.fighters {
-            let center = column(fighter.feet.block);
-            for z in -1..=1 {
-                for x in -1..=1 {
-                    next.insert(center + I64Vec2::new(x, z));
+        for (lo, hi) in areas {
+            for z in lo.y..=hi.y {
+                for x in lo.x..=hi.x {
+                    next.insert(I64Vec2::new(x, z));
                 }
             }
         }

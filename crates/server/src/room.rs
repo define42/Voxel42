@@ -338,8 +338,9 @@ impl Room {
         {
             return Err("Invalid attack direction");
         }
-        self.battle.moved |=
-            peer.revision == 0 || column(peer.fighter.feet.block) != column(feet.block);
+        self.battle.moved |= peer.revision == 0
+            || battle::terrain_bounds(peer.fighter.feet.block)
+                != battle::terrain_bounds(feet.block);
         peer.fighter.feet = feet;
         peer.fighter.view = action.radius;
         peer.yaw = yaw;

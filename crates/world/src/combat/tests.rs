@@ -88,7 +88,12 @@ fn all_nine_ember_isles_residents_roam_near_their_fixed_homes() {
             let m = sim.monsters[i];
             assert_eq!(m.kind, kind);
             let d = m.feet.relative_to(home.block) - home.offset;
-            assert!(d.with_y(0.).length() < 5.7);
+            let radii = if encounters::region(home.block) == [0, 0] {
+                [4., 6., 8.]
+            } else {
+                [12., 16., 24.]
+            };
+            assert!(d.with_y(0.).length() <= radii[kind as usize]);
             furthest[i] = furthest[i].max(d.with_y(0.).length());
         }
     }
@@ -235,9 +240,16 @@ fn solid_blocks_stop_melee_in_both_directions() {
     let mut world = valley();
     let mut players = [Fighter::new(1, vec3(4.35, 6., 7.85).into())];
     let mut sim = Combat::default();
-    for y in 6..8 {
-        for z in 7..=8 {
-            world.set(i64vec3(3, y, z), Block::STONE);
+    // Keep the Mireling within melee reach on its side of the wall.
+    // It would otherwise be free to patrol around the end of the wall.
+    for x in 0..=3 {
+        for z in 6..=9 {
+            world.set(i64vec3(x, 5, z), Block::STONE);
+            if x == 0 || x == 3 || z == 6 || z == 9 {
+                for y in 6..8 {
+                    world.set(i64vec3(x, y, z), Block::STONE);
+                }
+            }
         }
     }
     for _ in 0..100 {
@@ -381,7 +393,7 @@ fn distant_homes_are_visible_before_approach_and_independent_of_entry_direction(
             (first.kind, id, first.variant)
         );
         let offset = seen.feet.relative_to(first.feet.block) - first.feet.offset;
-        assert!(offset.length() < 5.7);
+        assert!(offset.with_y(0.).length() <= [12., 16., 24.][seen.kind as usize]);
         let motion = seen.feet.relative_to(last.block) - last.offset;
         assert!(motion.length() < 0.15, "{motion:?}");
         last = seen.feet;

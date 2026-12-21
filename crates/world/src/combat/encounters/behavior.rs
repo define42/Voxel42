@@ -17,6 +17,7 @@ pub(super) struct Mind {
     mode: Mode,
     starter: bool,
     range: f32,
+    target: Option<u32>,
     ranged: bool,
 }
 
@@ -27,6 +28,7 @@ impl Mind {
             mode: Mode::Roam,
             starter,
             range: 0.,
+            target: None,
             ranged: false,
         };
         if !starter {
@@ -46,6 +48,7 @@ impl Mind {
     }
 
     fn plan(&mut self) {
+        self.target = None;
         self.ranged = self.roll() < 0.45;
         self.range = if self.ranged {
             8. + self.roll() * 4.
@@ -201,8 +204,8 @@ impl Actor {
             Mode::Flee(away, left) => {
                 // Turn toward home at the boundary, keeping that heading
                 // for the rest of the retreat to avoid pacing over the line.
-                let escape = if home.length_squared() > 13. * 13. {
-                    home.normalize()
+                let escape = if home.xz().length_squared() > (CHASE_RADIUS - 1.).powi(2) {
+                    home.with_y(0.).normalize()
                 } else {
                     away
                 };
@@ -212,7 +215,6 @@ impl Actor {
                 } else if left > dt {
                     Mode::Flee(escape, left - dt)
                 } else if self.mind.roll() < 0.6 {
-                    self.mind.range = 14.;
                     self.mind.ranged = self.mind.roll() < 0.4;
                     Mode::Pursue
                 } else {
@@ -243,6 +245,7 @@ impl Actor {
         let mut delta = home;
         let mut stop = 0.;
         if let Some((i, torso)) = visible {
+            self.mind.target = Some(players[i].id);
             delta = players[i].feet.relative_to(feet.block) - feet.offset;
             look = Some(delta);
             if self.mind.watching(dt, self.body.hurt > 0.) {
@@ -310,12 +313,18 @@ impl Actor {
             let delta = player.feet.relative_to(feet.block) - feet.offset;
             let dist = delta.length_squared();
             let angry = player.provoked > 0. && player.opponent == self.body.id;
-            // Keep pursuit local to the monster's home.
+            // Only a player already spotted can draw the monster into a long
+            // chase. A stranger at the same distance still needs to get closer.
+            let sight = if self.mind.target == Some(player.id) {
+                CHASE_RADIUS
+            } else {
+                range
+            };
+            let from_home = player.feet.relative_to(self.home.block) - self.home.offset;
             if dist >= best
-                || dist > range * range
+                || dist > sight * sight
                 || player.immunity > 1.
-                || (player.feet.relative_to(self.home.block) - self.home.offset).length_squared()
-                    > 14. * 14.
+                || from_home.xz().length_squared() > CHASE_RADIUS * CHASE_RADIUS
                 || (!angry && sanctuary(player.feet))
             {
                 continue;
@@ -359,10 +368,19 @@ impl Actor {
         if let Some(dir) = look {
             self.body.yaw = dir.x.atan2(-dir.z);
         }
-        let next = self.advance(world, direction, sprint, dt);
+        let previous = self.walker.clone();
+        let mut next = self.advance(world, direction, sprint, dt);
+        let offset = next.relative_to(self.home.block) - self.home.offset;
+        if offset.xz().length_squared() > CHASE_RADIUS * CHASE_RADIUS {
+            // A committed charge or a dodge can overshoot the target. Stop
+            // at the last legal step and turn back without losing this actor.
+            self.walker = previous;
+            self.charge = None;
+            self.mind.mode = Mode::Return(1.);
+            next = self.advance(world, Vec3::ZERO, false, dt);
+        }
         self.body.feet = next;
-        next.is_valid()
-            && (next.relative_to(self.home.block) - self.home.offset).length_squared() < 24. * 24.
+        next.is_valid() && offset.y.abs() <= CHASE_RADIUS
     }
 
     fn advance(&mut self, world: &World, direction: Vec3, sprint: bool, dt: f32) -> Position {

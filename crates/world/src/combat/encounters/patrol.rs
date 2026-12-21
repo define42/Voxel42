@@ -55,6 +55,16 @@ impl Patrol {
 }
 
 impl Actor {
+    // Horizontal radius and speed in blocks per second.
+    fn patrol_limits(&self) -> (f32, f32) {
+        let kind = self.body.kind as usize;
+        if region(self.home.block) == [0, 0] {
+            [(4., 0.65), (6., 0.96), (8., 1.9)][kind]
+        } else {
+            [(12., 1.12), (16., 0.96), (24., 1.9)][kind]
+        }
+    }
+
     // The server does not load terrain out to the horizon. Wild homes have
     // a guaranteed 3x3 clearing with a flat center. For residents that have
     // moved away, keep the same support cell and stay inside the last known
@@ -93,6 +103,16 @@ impl Actor {
             block: feet.block,
             offset: vec3(dest.x, feet.offset.y, dest.y),
         };
+        // A player can leave while this resident is at the edge of its
+        // patrol or returning from a chase. Keep it from drifting farther.
+        if feet.block != self.home.block {
+            let home = self.home.relative_to(feet.block).xz();
+            let (radius, _) = self.patrol_limits();
+            if dest.distance_squared(home) > pos.distance_squared(home).max(radius * radius) {
+                self.patrol.course += PI;
+                return;
+            }
+        }
         if !world.edits.is_empty()
             && (!clear_body(next, m.radius(), m.height(), |p| {
                 world
@@ -130,19 +150,7 @@ impl Actor {
         let kind = m.kind as usize;
         let feet = m.feet;
         let home = self.home.relative_to(feet.block) - feet.offset;
-        // The small starting bank leaves just enough room to pace by the
-        // water within reach of a new player. Wild residents range farther.
-        let crossing = region(self.home.block) == [0, 0];
-        let radius = if crossing {
-            [0.55, 2.1, 3.2][kind]
-        } else {
-            [3.7, 4.4, 5.5][kind]
-        };
-        let speed = if crossing && kind == 0 {
-            0.65
-        } else {
-            [1.12, 0.96, 1.9][kind]
-        };
+        let (radius, speed) = self.patrol_limits();
         self.patrol.circle_home(home, radius, speed, dt);
         let turn = if self.patrol.bend >= 0. {
             FRAC_PI_3
@@ -156,8 +164,7 @@ impl Actor {
             let step = vec3(s, 0., -c) * distance;
             // Keep the patrol bounded even while finding a way around a
             // wall. Chases can end outside this circle, so allow a way back.
-            if (step - home).xz().length_squared()
-                > home.xz().length_squared().max((radius + distance).powi(2))
+            if (step - home).xz().length_squared() > home.xz().length_squared().max(radius * radius)
             {
                 continue;
             }
@@ -266,6 +273,33 @@ mod tests {
     }
 
     #[test]
+    fn all_six_patrol_radii_are_reachable_and_bounded_on_open_ground() {
+        let mut world = World::default();
+        for (center, radii) in [(0, [4., 6., 8.]), (64, [12., 16., 24.])] {
+            for x in center - 26..=center + 26 {
+                for z in center - 26..=center + 26 {
+                    world.set(i64vec3(x, 5, z), Block::STONE);
+                }
+            }
+            for (kind, radius) in radii.into_iter().enumerate() {
+                let mut m = patrol(kind as u8).body;
+                m.feet = Position::new(i64vec3(center, 6, center), vec3(0.5, 0., 0.5));
+                let mut actor = Actor::new(m, 11, false);
+                let mut furthest = 0f32;
+                for _ in 0..1800 {
+                    assert!(actor.roam(&world, &[], &[], 0.05));
+                    let d = actor.body.feet.relative_to(m.feet.block) - m.feet.offset;
+                    furthest = furthest.max(d.xz().length());
+                }
+                assert!(
+                    furthest <= radius + 1e-4 && furthest >= radius * 0.85,
+                    "kind {kind} at {center}: reached {furthest} of {radius}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn ground_patrol_turns_at_water_a_wall_and_a_drop() {
         let mut world = World::default();
         for x in 37..=44 {
@@ -321,6 +355,22 @@ mod tests {
             altitude = altitude.max((feet.relative_to(actor.home.block) - actor.home.offset).y);
         }
         assert!(altitude > 0.4);
+    }
+
+    #[test]
+    fn distant_patrol_cannot_drift_out_past_the_boundary() {
+        let world = World::seeded(42);
+        let mut actor = patrol(2);
+        let home = actor.home;
+        actor.body.feet = Position::new(home.block, home.offset + Vec3::X * 23.99);
+        let mut moved_inward = false;
+        for _ in 0..200 {
+            actor.pace_at_distance(&world, 0.05);
+            let offset = actor.body.feet.relative_to(home.block) - home.offset;
+            assert!(offset.xz().length() <= 24.);
+            moved_inward |= offset.x < 23.98;
+        }
+        assert!(moved_inward);
     }
 
     #[test]

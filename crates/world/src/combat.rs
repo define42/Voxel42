@@ -18,6 +18,8 @@ use encounters::{Pack, Region};
 pub const HEARTS: u8 = 10;
 pub const SWING: f32 = 0.45;
 pub const REACH: f32 = 3.5;
+/// Maximum horizontal distance of a chase from the monster's home.
+pub const CHASE_RADIUS: f32 = 32.;
 /// Health of a regular-sized monster, before applying its size.
 pub const BASE_HEALTH: [u8; 3] = [3, 5, 4];
 pub const RESPAWN_MS: u64 = 5 * 60 * 1000;
@@ -171,18 +173,15 @@ impl Combat {
         }
         let eye = Player::new(player.feet).eye();
         let hit = *target(world, eye, dir, &self.monsters)?;
-        // A live creature never travels more than one region from its home.
-        let [x, z] = encounters::region(hit.feet.block);
-        let slot = (x - 1..=x + 1)
-            .flat_map(|a| (z - 1..=z + 1).map(move |b| [a, b]))
-            .find_map(|key| {
-                self.packs
-                    .get(&key)?
-                    .slots
-                    .iter()
-                    .position(|slot| slot.live.as_ref().is_some_and(|a| a.body.id == hit.id))
-                    .map(|index| (key, index))
-            })?;
+        // A chase may cross more than one home region.
+        let slot = encounters::nearby_homes(hit.feet.block).find_map(|key| {
+            self.packs
+                .get(&key)?
+                .slots
+                .iter()
+                .position(|slot| slot.live.as_ref().is_some_and(|a| a.body.id == hit.id))
+                .map(|index| (key, index))
+        })?;
         let slot = &mut self.packs.get_mut(&slot.0)?.slots[slot.1];
         let actor = slot.live.as_mut()?;
         player.swing = SWING;
