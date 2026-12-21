@@ -57,11 +57,9 @@ fn angle(i: usize, sides: usize) -> f32 {
 impl Model {
     fn face(&mut self, verts: [Vec3; 4], normal: Vec3, color: u32) {
         let n = normal.normalize_or_zero();
-        let key = n.dot(vec3(-0.49, 0.84, 0.22)).max(0.);
-        let rim = n.dot(vec3(0.46, 0.30, -0.83)).max(0.);
-        let light = vec3(0.64, 0.67, 0.77)
-            + vec3(1., 0.95, 0.80) * key * 0.49
-            + vec3(0.14, 0.093, 0.046) * rim;
+        // A little more skylight reaches upward-facing leaves. Directional
+        // lighting is evaluated after the plant turns and bends in the breeze.
+        let light = 0.94 + 0.10 * n.y.max(0.);
         let rgb = vec3(
             (color >> 16) as f32,
             ((color >> 8) & 255) as f32,

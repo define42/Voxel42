@@ -279,6 +279,7 @@ export function monitor(game, radius) {
         "View " + radius.value + " · " + visible + "/" + chunks + " chunks · " + pending + " queued",
         triangles.toLocaleString() + " triangles",
         "Skylight " + sky + " · RGB " + [red, green, blue].join(" "),
+        game.lighting_info(),
         ...inspection,
         xyz.join().length > 30 ? xyz.map((v,i) => "XYZ"[i] + "  " + v).join("\n") : "XYZ  " + xyz.join("  "),
       ].join("\n");

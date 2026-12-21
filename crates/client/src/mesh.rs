@@ -3,7 +3,7 @@ use crate::{
     texture,
 };
 use bytemuck::{Pod, Zeroable};
-use glam::{I64Vec3, IVec3, Vec3, i64vec3, ivec3, vec3};
+use glam::{I64Vec3, IVec3, Vec3, i64vec3, vec3};
 use voxel42_world::{Block, Mapping, SIDE, Shape, World, noise};
 
 pub mod explorer;
@@ -102,18 +102,15 @@ struct CornerLight {
     ao: f32,
 }
 
-/// Cache the chunks needed by face, occlusion and shadow samples. Meshing a
+/// Cache the chunks needed by face and occlusion samples. Meshing a
 /// solid chunk now does 27 hash lookups instead of at least 24,576.
 struct Neighbors<'a> {
     cells: [Option<&'a [Block]>; 27],
-    // Rays start on the grid, so adjoining faces share their results.
-    shadows: [u8; (SIDE as usize + 1).pow(3)],
 }
 
 impl<'a> Neighbors<'a> {
     fn new(world: &'a World, key: I64Vec3) -> Self {
         Self {
-            shadows: [u8::MAX; (SIDE as usize + 1).pow(3)],
             cells: std::array::from_fn(|i| {
                 let i = i as i64;
                 world.chunk_blocks(key + i64vec3(i % 3, i / 9, i / 3 % 3) - I64Vec3::ONE)
@@ -129,34 +126,6 @@ impl<'a> Neighbors<'a> {
         let slot = 13 + key.x + 3 * key.z + 9 * key.y;
         let index = p.x + side * (p.z + side * p.y);
         self.cells[slot as usize].map_or(Block::AIR, |c| c[index as usize])
-    }
-
-    // Two rays straddling a vertex soften sun shadows without storing a
-    // second volume. Taper the last few samples at the eight-cell cutoff.
-    fn shadow(&mut self, corner: IVec3) -> f32 {
-        let edge = SIDE as i32 + 1;
-        let slot = (corner.x + edge * (corner.z + edge * corner.y)) as usize;
-        if self.shadows[slot] == u8::MAX {
-            let cast = |x| {
-                for d in 1..=8 {
-                    let block = self.get(corner + ivec3(x, (d - 1) / 2, -d));
-                    if !block.is_solid() {
-                        continue;
-                    }
-                    if block.shape() != Shape::Cube {
-                        let u = if x == 0 { 0.25 } else { 0.75 };
-                        let y = if d % 2 == 0 { 0.75 } else { 0.25 };
-                        if y < block.bottom_height(u, 0.5) || y > block.surface_height(u, 0.5) {
-                            continue;
-                        }
-                    }
-                    return (9 - d).min(4) as u8;
-                }
-                0
-            };
-            self.shadows[slot] = cast(-1) + cast(0);
-        }
-        f32::from(self.shadows[slot]) / 8.
     }
 
     // Only the occupied end of a slope darkens an adjacent corner.
@@ -214,17 +183,6 @@ impl<'a> Neighbors<'a> {
     }
 }
 
-fn face_light(normal: IVec3) -> Vec3 {
-    match normal {
-        IVec3::Y => vec3(1.14, 1.06, 0.96),
-        IVec3::NEG_Y => vec3(0.47, 0.49, 0.66),
-        IVec3::NEG_Z => vec3(1.18, 0.99, 0.86),
-        IVec3::NEG_X => vec3(0.93, 0.88, 0.91),
-        IVec3::X => vec3(0.75, 0.74, 0.85),
-        _ => vec3(0.63, 0.65, 0.81),
-    }
-}
-
 /// Keep every vertex relative to this chunk. Only the integer noise function
 /// uses the absolute cell, so crossing a chunk boundary never invalidates a mesh.
 pub fn build_chunk(
@@ -234,7 +192,7 @@ pub fn build_chunk(
 ) -> (Vec<Vertex>, Vec<foliage::Plant>) {
     let mut vertices = Vec::new();
     let mut plants = Vec::new();
-    let mut neighbors = Neighbors::new(world, key);
+    let neighbors = Neighbors::new(world, key);
     for (p, block) in world.blocks(key) {
         let local = (p - key * SIDE).as_ivec3();
         if block.is_plant() {
@@ -308,8 +266,6 @@ pub fn build_chunk(
                 };
                 ((1 - local_y) as i8, tex_v.cross(normal), tex_v)
             };
-            let daylight = face_light(normal);
-            let sun_facing = top || normal == IVec3::NEG_Z;
             let quad = CORNERS.map(|(i, j)| {
                 let (du, dv) = (u * i, v * j);
                 let corner = du + dv;
@@ -321,26 +277,12 @@ pub fn build_chunk(
                     rgb,
                     ao,
                 } = neighbors.corner_light(lights, outer, du, dv, point);
-                let shadow = if direct > 0. || (sky > 0. && sun_facing) {
-                    neighbors.shadow(point)
+                // Only diffuse sky and crystal light are cached here. The GPU
+                // resolves sunlight and shadows on the actual triangle plane.
+                let light = if crate::pbr::get(material).emission != [0; 3] {
+                    Vec3::splat(1.12)
                 } else {
-                    0.
-                };
-                let (light, sun) = if crate::pbr::get(material).emission != [0; 3] {
-                    (Vec3::splat(1.12), Vec3::ZERO)
-                } else {
-                    let diffuse_shadow = if sun_facing { shadow } else { 0. };
-                    let face = daylight.lerp(vec3(0.66, 0.76, 0.88), diffuse_shadow);
-                    let light = shade(sky, rgb, face) * ao;
-                    // Only the sun contribution changes direction on a
-                    // folded cap. Keep crystal light and ambient color intact.
-                    let sun = if bent {
-                        (shade(sky, rgb, Vec3::ONE) - shade(sky, rgb, Vec3::ZERO))
-                            * ((1. - diffuse_shadow) * ao * tint)
-                    } else {
-                        Vec3::ZERO
-                    };
-                    (light, sun)
+                    shade(sky, rgb) * ao
                 };
                 let mut vertex = Vertex::new(
                     point.as_vec3(),
@@ -352,9 +294,7 @@ pub fn build_chunk(
                     ],
                     light * tint,
                 );
-                vertex.set_visibility(
-                    [sky * ao, direct * ao * (1. - shadow)].map(|v| (v * 15.).round() as u8),
-                );
+                vertex.set_visibility([sky * ao, direct * ao].map(|v| (v * 15.).round() as u8));
                 vertex.grain = if top && occupant.is_plant() && block.supports_plant() {
                     [(occupant.plant_radius() * 1000.) as i16, 0]
                 } else {
@@ -362,17 +302,13 @@ pub fn build_chunk(
                 };
                 vertex.light[3] = (offset.x + offset.y * 2 + offset.z * 4) as u8
                     | (u8::from(normal == IVec3::NEG_Y) << 3);
-                (vertex, sun)
+                vertex
             });
             if bent {
                 slope::cap(&mut vertices, block, quad);
                 continue;
             }
-            side.emit(
-                &mut vertices,
-                quad.map(|(v, _)| v),
-                slope && material == Block::GRASS,
-            );
+            side.emit(&mut vertices, quad, slope && material == Block::GRASS);
         }
     }
     (vertices, plants)
@@ -405,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn sky_and_sun_visibility_distinguish_scattered_light_and_directional_shadow() {
+    fn sky_and_sun_visibility_distinguish_scattered_light_and_open_sky() {
         let mut world = World::default();
         world.set(I64Vec3::ZERO, Block::GRASS);
         let corner = |w: &World| lit_turf(w, I64Vec3::ZERO)[0].visibility();
@@ -414,15 +350,6 @@ mod tests {
         world.set(i64vec3(-1, 1, 1), Block::STONE);
         assert_eq!(corner(&world), [13, 13]);
         world.set(i64vec3(-1, 1, 1), Block::AIR);
-        // Directional shadows leave the open sky visible.
-        world.set(i64vec3(-1, 2, -2), Block::STONE);
-        assert_eq!(corner(&world), [15, 8]);
-        world.set(I64Vec3::NEG_X, Block::GRASS);
-        assert_eq!(lit_turf(&world, I64Vec3::NEG_X)[1].visibility(), [15, 8]);
-        world.set(i64vec3(0, 2, -2), Block::STONE);
-        assert_eq!(corner(&world), [15, 0]);
-        world.set(i64vec3(-1, 2, -2), Block::AIR);
-        world.set(i64vec3(0, 2, -2), Block::AIR);
         // Cover three of the four sampled columns, then the last one.
         for (x, z) in [(-1, 0), (-1, 1), (0, 1)] {
             world.set(i64vec3(x, 3, z), Block::STONE);
@@ -504,22 +431,22 @@ mod tests {
     }
 
     #[test]
-    fn shadow_rays_share_a_penumbra_across_seams_and_pass_over_low_slopes() {
+    fn moving_shadow_casters_do_not_bake_a_direction_into_the_terrain() {
         let mut world = World::default();
-        let point = i64vec3(0, SIDE, 0);
-        let shadow = |w: &World| {
-            let a = Neighbors::new(w, I64Vec3::ZERO).shadow(point.as_ivec3());
-            let b = Neighbors::new(w, I64Vec3::NEG_X).shadow(ivec3(SIDE as i32, SIDE as i32, 0));
-            assert_eq!(a, b);
-            a
+        for p in [I64Vec3::ZERO, I64Vec3::NEG_X] {
+            world.set(p, Block::GRASS);
+        }
+        let seam = |w: &World| {
+            let a = lit_turf(w, I64Vec3::ZERO)[0];
+            let b = lit_turf(w, I64Vec3::NEG_X)[1];
+            assert_eq!(a.visibility(), b.visibility());
+            (a.visibility(), a.light)
         };
-        let low = Block::STONE.with_shape(Shape::LowRamp).unwrap();
-        world.set(point + i64vec3(0, 0, -2), low);
-        assert_eq!(shadow(&world), 0.);
-        world.set(point + i64vec3(-1, 1, -3), Block::STONE);
-        assert_eq!(shadow(&world), 0.5);
-        world.set(point + i64vec3(0, 1, -3), Block::STONE);
-        assert_eq!(shadow(&world), 1.);
+        let open = seam(&world);
+        for x in [-1, 0] {
+            world.set(i64vec3(x, 2, -2), Block::STONE);
+        }
+        assert_eq!(seam(&world), open);
     }
 
     #[test]
@@ -591,7 +518,7 @@ mod tests {
         let mut world = World::default();
         let p = I64Vec3::ZERO;
         // Outside the current chunk, but close enough to occlude the side,
-        // darken individual corners and cast a shadow across the top.
+        // and darken individual corners.
         world.set(I64Vec3::NEG_X, Block::STONE);
         world.set(i64vec3(-1, 1, 0), Block::STONE);
         world.set(i64vec3(0, 2, -2), Block::STONE);

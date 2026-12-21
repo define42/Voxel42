@@ -3,7 +3,7 @@ use crate::{
     pbr,
     renderer::Renderer,
     stream::{Stream, prepare_spawn},
-    texture,
+    sun, texture,
 };
 use glam::{I64Vec2, I64Vec3, Vec3, i64vec3, vec3};
 use voxel42_world::{
@@ -147,6 +147,25 @@ impl Game {
 impl Game {
     pub fn backend(&self) -> String {
         self.renderer.backend.into()
+    }
+    /// Freeze the local light for the graphics menu and reproducible captures.
+    pub fn set_sun(&mut self, azimuth: f32, elevation: f32) {
+        if azimuth.is_finite() && elevation.is_finite() {
+            self.renderer.fixed_sun = Some(sun::direction(azimuth, elevation));
+        }
+    }
+    pub fn follow_sun(&mut self) {
+        self.renderer.fixed_sun = None;
+    }
+    pub fn set_effects(&mut self, bloom: bool, shadows: bool, exposure: f32) {
+        self.renderer.bloom = bloom;
+        self.renderer.cast_shadows = shadows;
+        if exposure.is_finite() {
+            self.renderer.exposure = exposure.clamp(0.25, 4.);
+        }
+    }
+    pub fn lighting_info(&self) -> String {
+        self.renderer.lighting_info(self.time)
     }
     pub fn look(&mut self, dx: f32, dy: f32) {
         self.yaw = (self.yaw + dx).rem_euclid(std::f32::consts::TAU);

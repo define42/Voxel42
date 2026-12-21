@@ -1,6 +1,6 @@
 //! Mesh the actual exposed intervals of a cell's four sides. Both the cap
 //! and the collision code use the same corner heights from the world crate.
-use super::{UV_SCALE, Vertex, face_light};
+use super::{UV_SCALE, Vertex};
 use glam::{IVec3, Vec3};
 use voxel42_world::{Block, Shape};
 
@@ -159,7 +159,7 @@ impl Side {
 
 /// Fold corner pieces along the diagonal with unequal heights. A repeated
 /// vertex makes the second indexed triangle of each folded half degenerate.
-pub(super) fn cap(vertices: &mut Vec<Vertex>, block: Block, mut quad: [(Vertex, Vec3); 4]) {
+pub(super) fn cap(vertices: &mut Vec<Vertex>, block: Block, mut quad: [Vertex; 4]) {
     let [bottom, top] = block.bounds_at_corners();
     // Top windings start SW, SE, NE, NW. Downward normals reverse X.
     let heights = if block.inverted() {
@@ -169,38 +169,21 @@ pub(super) fn cap(vertices: &mut Vec<Vertex>, block: Block, mut quad: [(Vertex, 
         let [nw, ne, se, sw] = top;
         [sw, se, ne, nw]
     };
-    let cell_y = quad[0].0.position[1] - if block.inverted() { 0. } else { 1. };
-    for ((v, _), h) in quad.iter_mut().zip(heights) {
+    let cell_y = quad[0].position[1] - if block.inverted() { 0. } else { 1. };
+    for (v, h) in quad.iter_mut().zip(heights) {
         v.position[1] = cell_y + h;
         // A bent underside is visible from the side as well as below.
         v.light[3] = (v.light[3] & !10) | (u8::from(h == 1.) << 1);
     }
-    let mut emit = |face: [(Vertex, Vec3); 4]| {
-        let [a, b, c, _] = face.map(|(v, _)| Vec3::from_array(v.position));
-        let outward = (b - a).cross(c - a).with_y(0.);
-        let direction = (outward * 2.).as_ivec3().signum();
-        let base = if block.inverted() {
-            IVec3::NEG_Y
-        } else {
-            IVec3::Y
-        };
-        let change = (face_light(direction) - face_light(base)) * (outward.length() * 0.5 * 200.);
-        vertices.extend(face.map(|(mut v, sun)| {
-            for (channel, delta) in v.light.iter_mut().zip((sun * change).to_array()) {
-                *channel = (f32::from(*channel) + delta).round() as u8;
-            }
-            v
-        }));
-    };
     if block.shape().profile() == Shape::Ramp {
-        emit(quad);
+        vertices.extend(quad);
     } else {
         if heights[0] == heights[2] {
             quad.rotate_left(1);
         }
         let [a, b, c, d] = quad;
-        emit([a, b, c, c]);
-        emit([a, c, d, d]);
+        vertices.extend([a, b, c, c]);
+        vertices.extend([a, c, d, d]);
     }
 }
 

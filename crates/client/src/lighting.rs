@@ -36,7 +36,7 @@ impl Light {
     }
 
     pub fn color(self) -> Vec3 {
-        shade(self.sky() as f32 / 15., self.rgb(), Vec3::ONE)
+        shade(self.sky() as f32 / 15., self.rgb())
     }
 
     fn dim(self) -> Self {
@@ -56,8 +56,8 @@ impl Light {
 
 /// Keep a faint cool silhouette in darkness. Artificial light reaches every
 /// face, including undersides that receive very little directional sunlight.
-pub fn shade(sky: f32, rgb: Vec3, face: Vec3) -> Vec3 {
-    let natural = vec3(0.06, 0.07, 0.10).lerp(face, sky * sky);
+pub fn shade(sky: f32, rgb: Vec3) -> Vec3 {
+    let natural = vec3(0.06, 0.07, 0.10).lerp(Vec3::ONE, sky * sky);
     natural + rgb * (0.25 + 0.75 * rgb) * (Vec3::splat(1.13) - natural * 0.9)
 }
 

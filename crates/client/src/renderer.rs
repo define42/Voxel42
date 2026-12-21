@@ -1,10 +1,13 @@
+mod post;
+mod shadows;
+
 use crate::{
     lighting::{Light, LightMap, Lighting},
     mesh::{
         self, Vertex, foliage,
         view::{Bounds, View},
     },
-    pbr, texture,
+    pbr, sun, texture,
 };
 use glam::{I64Vec2, I64Vec3, Mat4, Vec3, i64vec3};
 use std::collections::{HashMap, HashSet};
@@ -24,6 +27,8 @@ impl rwh::HasDisplayHandle for WebDisplay {
     }
 }
 
+// Camera in voxel.wgsl, including the sun and three cascade transforms.
+const CAMERA_ROWS: usize = 11 + 13;
 const DEPTH: TextureFormat = TextureFormat::Depth24Plus;
 // Terrain colors are baked into its existing vertices. Shared plant and
 // explorer meshes carry light in the same instance upload as their position.
@@ -143,6 +148,14 @@ pub struct Renderer {
     two_sided: DrawPipeline,
     camera: Buffer,
     depth: TextureView,
+    post: post::Post,
+    shadows: shadows::Shadows,
+    revision: u64,
+    hdr: bool,
+    pub bloom: bool,
+    pub exposure: f32,
+    pub cast_shadows: bool,
+    pub fixed_sun: Option<Vec3>,
     sky: Buffer,
     indices: Buffer,
     offsets: Buffer,
@@ -214,6 +227,12 @@ impl Renderer {
         } else {
             "WebGPU"
         };
+        // WebGL 2 devices without a renderable half-float format use RGBM.
+        let float = adapter.get_texture_format_features(TextureFormat::Rgba16Float);
+        let hdr = float
+            .allowed_usages
+            .contains(TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING)
+            && float.flags.contains(TextureFormatFeatureFlags::FILTERABLE);
         let (device, queue) = adapter
             .request_device(&DeviceDescriptor {
                 required_limits: Limits::downlevel_webgl2_defaults()
@@ -227,6 +246,8 @@ impl Renderer {
             .ok_or("Unsupported canvas format")?;
         surface.configure(&device, &config);
         let scope = device.push_error_scope(ErrorFilter::Validation);
+        let post = post::Post::new(&device, &config, hdr);
+        let shadows = shadows::Shadows::new(&device);
         let shader = device.create_shader_module(include_wgsl!("voxel.wgsl"));
         let mut descriptor = RenderPipelineDescriptor {
             label: Some("plants and sky"),
@@ -261,7 +282,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("fragment"),
                 compilation_options: Default::default(),
-                targets: &[Some(config.format.into())],
+                targets: &[Some(post::scene_format(hdr).into())],
             }),
             multiview_mask: None,
             cache: None,
@@ -272,12 +293,9 @@ impl Renderer {
         descriptor.label = Some("terrain and explorers");
         descriptor.primitive.cull_mode = Some(Face::Back);
         let solid = device.create_render_pipeline(&descriptor);
-        if let Some(e) = scope.pop().await {
-            return Err(e.to_string());
-        }
         let camera = device.create_buffer(&BufferDescriptor {
             label: Some("camera"),
-            size: 10 * 16,
+            size: (CAMERA_ROWS * 16) as u64,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -337,6 +355,14 @@ impl Renderer {
                         binding: 4,
                         resource: BindingResource::TextureView(&detail),
                     },
+                    BindGroupEntry {
+                        binding: 5,
+                        resource: BindingResource::TextureView(&shadows.view),
+                    },
+                    BindGroupEntry {
+                        binding: 6,
+                        resource: BindingResource::Sampler(&shadows.sampler),
+                    },
                 ],
             });
             DrawPipeline { pipeline, group }
@@ -354,8 +380,19 @@ impl Renderer {
             contents: bytemuck::cast_slice(&mesh::quad_indices()),
             usage: BufferUsages::INDEX,
         });
+        if let Some(e) = scope.pop().await {
+            return Err(e.to_string());
+        }
         Ok(Self {
             surface,
+            post,
+            shadows,
+            hdr,
+            revision: 0,
+            bloom: true,
+            cast_shadows: true,
+            exposure: 1.,
+            fixed_sun: None,
             plants: foliage::models()
                 .map(|vertices| PlantBatch {
                     mesh: Batch::upload(&device, &vertices),
@@ -382,11 +419,30 @@ impl Renderer {
         })
     }
 
+    pub fn lighting_info(&self, time: f32) -> String {
+        let format = if self.hdr { "HDR16F" } else { "HDR RGBM" };
+        let shadows = if self.cast_shadows {
+            "3 cascades"
+        } else {
+            "Shadows off"
+        };
+        let sun = self.fixed_sun.unwrap_or_else(|| sun::daylight(time));
+        format!(
+            "{format} · {shadows} · Sun {:.0}°",
+            sun.y.asin().to_degrees()
+        )
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
+        let (width, height) = (width.max(1), height.max(1));
+        if (width, height) == (self.config.width, self.config.height) {
+            return;
+        }
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
         self.depth = depth_view(&self.device, &self.config);
+        self.post.resize(&self.device, &self.config);
     }
 
     pub fn set_distance(&mut self, radius: i32) {
@@ -399,11 +455,13 @@ impl Renderer {
     }
 
     pub fn remove_column(&mut self, column: I64Vec2) {
+        self.revision = self.revision.wrapping_add(1);
         self.columns.remove(&column);
         self.lighting.remove(column);
     }
 
     pub fn update_column(&mut self, world: &World, column: I64Vec2) {
+        self.revision = self.revision.wrapping_add(1);
         let meshes = self.columns.entry(column).or_default();
         meshes.clear();
         self.lighting.load(world, column);
@@ -424,7 +482,9 @@ impl Renderer {
         streamed: bool,
     ) {
         // A subscription snapshot can change thousands of cells at once.
-        // Include AO samples and shadows, then rebuild each chunk only once.
+        // The mesh only needs a one-cell margin for AO and adjacency.
+        // Changes to distant shadows only invalidate the depth atlas.
+        self.revision = self.revision.wrapping_add(1);
         let mut dirty = HashSet::new();
         for &p in edits {
             // Ember Isles can expand into empty space without a streaming
@@ -433,8 +493,8 @@ impl Renderer {
                 let key = chunk_of(p);
                 self.columns.entry(I64Vec2::new(key.x, key.z)).or_default();
             }
-            let lo = chunk_of(p - i64vec3(1, 5, 1));
-            let hi = chunk_of(p + i64vec3(1, 1, 8));
+            let lo = chunk_of(p - I64Vec3::ONE);
+            let hi = chunk_of(p + I64Vec3::ONE);
             for z in lo.z..=hi.z {
                 for x in lo.x..=hi.x {
                     for y in lo.y..=hi.y {
@@ -461,6 +521,7 @@ impl Renderer {
     }
 
     pub fn set_players(&mut self, players: &[(u32, Position, f32)]) {
+        let mut changed = self.players.len() != players.len();
         for &(id, feet, yaw) in players {
             if let Some(player) = self.players.get_mut(&id) {
                 player.seen = true;
@@ -469,6 +530,7 @@ impl Renderer {
                 if delta == Vec3::ZERO && player.yaw == yaw && !player.moving {
                     continue;
                 }
+                changed = true;
                 let distance = delta.with_y(0.).length().min(3.);
                 player.phase = (player.phase + distance * 3.) % std::f32::consts::TAU;
                 player.moving = distance > 0.001;
@@ -484,6 +546,7 @@ impl Renderer {
                 self.queue
                     .write_buffer(&player.batch.buffer, 0, bytemuck::cast_slice(&vertices));
             } else {
+                changed = true;
                 let vertices = mesh::explorer::build(id, yaw, 0.);
                 self.players.insert(
                     id,
@@ -497,6 +560,9 @@ impl Renderer {
                     },
                 );
             }
+        }
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
         }
         // Remove avatars outside the new view in one pass, even in crowds.
         self.players
@@ -523,13 +589,14 @@ impl Renderer {
             p.saturating_sub(eye.block).as_vec3() + 0.5
         });
         self.eye_light = self.lighting.sample(world, eye.block);
-        let uniforms = [
+        let sun = self.fixed_sun.unwrap_or_else(|| sun::daylight(time));
+        let camera = [
             vp.x_axis,
             vp.y_axis,
             vp.z_axis,
             vp.w_axis,
             eye.offset.extend(time),
-            front.extend(self.config.format.is_srgb() as u8 as f32),
+            front.extend(self.hdr as u8 as f32),
             (right * scale * aspect).extend(0.),
             (up * scale).extend(0.),
             target.extend(self.radius),
@@ -538,12 +605,8 @@ impl Renderer {
                 .rem_euclid(I64Vec3::splat(256))
                 .as_vec3()
                 .extend(self.eye_light.sky() as f32 / 15.),
+            sun.extend(self.cast_shadows as u8 as f32),
         ];
-        self.queue.write_buffer(
-            &self.camera,
-            0,
-            bytemuck::cast_slice(&uniforms.map(|v| v.to_array())),
-        );
         use CurrentSurfaceTexture::*;
         let frame = match self.surface.get_current_texture() {
             Success(f) | Suboptimal(f) => f,
@@ -558,11 +621,32 @@ impl Renderer {
         };
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut uniforms = [[0f32; 4]; CAMERA_ROWS];
+        uniforms[..camera.len()].copy_from_slice(&camera.map(|v| v.to_array()));
+        if self.cast_shadows {
+            let maps = self.shadows.update(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                shadows::Scene {
+                    eye,
+                    sun,
+                    radius: self.radius,
+                    revision: self.revision,
+                    columns: &self.columns,
+                    players: &self.players,
+                    indices: &self.indices,
+                },
+            );
+            uniforms[camera.len()..].copy_from_slice(&maps);
+        }
+        self.queue
+            .write_buffer(&self.camera, 0, bytemuck::cast_slice(&uniforms));
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("world"),
                 color_attachments: &[Some(RenderPassColorAttachment {
-                    view: &view,
+                    view: &self.post.scene,
                     depth_slice: None,
                     resolve_target: None,
                     ops: Operations {
@@ -678,6 +762,8 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.sky.slice(..));
             pass.draw(0..3, 0..1);
         }
+        self.post
+            .draw(&mut encoder, &self.queue, &view, self.bloom, self.exposure);
         self.queue.submit([encoder.finish()]);
         frame.present();
         Ok(())

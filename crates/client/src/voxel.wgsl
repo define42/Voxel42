@@ -6,6 +6,9 @@ struct Camera {
     up: vec4f,
     selected: vec4f,
     phase: vec4f,
+    sun: vec4f, // direction toward the sun and shadow enable flag
+    shadow_vp: array<mat4x4f, 3>,
+    shadow_ranges: vec4f, // three radial splits, inverse tile size
 }
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -19,6 +22,8 @@ struct Material {
 }
 @group(0) @binding(3) var<uniform> materials: array<Material, 31>;
 @group(0) @binding(4) var surface_atlas: texture_2d<f32>;
+@group(0) @binding(5) var shadow_map: texture_depth_2d;
+@group(0) @binding(6) var shadow_filter: sampler_comparison;
 
 // Plant templates follow the 24 cedar orientations.
 const cutout = 26;
@@ -67,7 +72,7 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
     var out: VertexOut;
     out.uv = uv;
     out.exposure = vec2f((material.xy >> vec2u(4u)) & vec2i(15)) / 15.;
-    if mapping >= cutout {
+    if mapping >= cutout || tile.y == -3. {
         out.exposure = vec2f(instance_light.w, step(0.99, instance_light.w));
     }
     out.tile = vec3f(tile, f32(mapping));
@@ -151,28 +156,34 @@ fn noise(p: vec2f) -> f32 {
                mix(hash(g+vec2f(0.,1.)),hash(g+vec2f(1.)),uv.x),uv.y);
 }
 
-const sun = vec3f(0.085,0.16,-0.9835);
 const peach = vec3f(1.,0.68,0.52);
 
 fn sky(ray: vec3f) -> vec3f {
+    let sun = camera.sun.xyz;
+    let high = smoothstep(0.14, 0.84, sun.y);
     let altitude = ray.y;
     let d = distance(ray, sun);
     let pink = mix(peach, vec3f(0.99,0.51,0.55), smoothstep(0.01,0.26,altitude));
     var color = mix(pink, vec3f(0.30,0.29,0.64), smoothstep(0.14,0.51,altitude));
     color = mix(color, vec3f(0.26,0.29,0.55), smoothstep(0.0,0.48,-altitude));
+    let blue = mix(vec3f(0.84,0.87,0.98),vec3f(0.23,0.49,0.85),smoothstep(0.04,0.78,altitude));
+    color = mix(color, blue, high);
     color += vec3f(0.32,0.24,0.065)*exp(-d*d*5.0) + vec3f(0.62,0.42,0.22)*exp(-d*10.);
     // Quantize the disc and the cloud banks in angular space for crisp pixel edges.
     let q = floor(ray*170.0)/170.;
-    if distance(q, sun) < 0.071 { color = vec3f(1.0,1.0,0.85); }
+    if distance(q, sun) < 0.071 {
+        return mix(vec3f(8.,6.2,3.8), vec3f(9.,8.7,8.1), high);
+    }
     if altitude > 0.02 {
         let p = q.xz * (1.45/(q.y+0.07)) + vec2f(camera.eye_time.w * 0.018,0.);
         let mass = noise(p)*0.63 + noise(p*2.7)*0.27 + noise(p*6.)*0.10;
         let opacity = smoothstep(0.02,0.11,altitude)*smoothstep(0.07,0.2,d);
         let edge = mix(vec3f(1.0,0.72,0.58),vec3f(1.,0.93,0.72),exp(-d*2.));
         let cloud = mix(edge,vec3f(0.68,0.38,0.61),smoothstep(0.54,0.88,mass));
-        if mass > 0.56 { color = mix(color,cloud,opacity*0.87); }
+        let daylight = mix(cloud,vec3f(1.,0.98,0.97),high*0.83);
+        if mass > 0.56 { color = mix(color, daylight, opacity*0.87); }
     }
-    return color;
+    return pow(color, vec3f(2.2));
 }
 
 struct Surface {
@@ -280,27 +291,73 @@ fn fifth(x: f32) -> f32 {
     return square*square*x;
 }
 
+// The three orthographic shadow maps share one depth texture. A linear
+// comparison sampler filters four depths per tap, even on WebGL 2.
+fn cascade_visibility(index: u32, p: vec3f, face: vec3f) -> f32 {
+    let texel = camera.shadow_ranges.w;
+    let world_texel = 2. * (camera.shadow_ranges[index] + 2.) * texel;
+    // Bias along the geometric normal only. The microscopic grain cannot
+    // change the silhouette or displace a shadow when the camera turns.
+    let point = p + face * (world_texel * 0.32);
+    let clip = camera.shadow_vp[index] * vec4f(point, 1.);
+    let uv = clip.xy * vec2f(0.5,-0.5) + 0.5;
+    let tile = vec2f(f32(index), 0.);
+    let pad = vec2f(0.5 * texel);
+    var lit = 0.;
+    for (var i = 0u; i < 4u; i++) {
+        let offset = (vec2f(f32(i & 1u),f32(i >> 1u)) - 0.5) * texel;
+        let tap = clamp(uv + offset, pad, 1. - pad);
+        lit += textureSampleCompareLevel(shadow_map, shadow_filter,
+            (tile + tap) / vec2f(3.,1.), clip.z - 0.00001);
+    }
+    return lit * 0.25;
+}
+
+fn sunlight(ray: vec3f, face: vec3f, exposure: vec2f) -> f32 {
+    if exposure.x <= 0. || dot(face, camera.sun.xyz) <= 0. { return 0.; }
+    let distance_to_eye = length(ray);
+    let ranges = camera.shadow_ranges;
+    if camera.sun.w < 0.5 || distance_to_eye >= ranges.z { return exposure.y; }
+    let i = select(select(0u, 1u, distance_to_eye >= ranges.x), 2u, distance_to_eye >= ranges.y);
+    let p = ray + camera.eye_time.xyz;
+    var lit = cascade_visibility(i, p, face);
+    // Allow oblique sunlight to reach under an overhang. Reduce it with
+    // depth in a cave and fall back to vertical sky outside the last map.
+    let open = max(exposure.y, exposure.x * smoothstep(0.38, 0.92, exposure.x));
+    let blend = smoothstep(0.86 * ranges[i], ranges[i], distance_to_eye);
+    if i == 2u { return mix(open * lit, exposure.y, blend); }
+    if blend > 0. { lit = mix(lit, cascade_visibility(i + 1u, p, face), blend); }
+    return open * lit;
+}
+
+// The cached light includes colored emitters and diffuse sky. Only direct
+// sunlight follows the moving sun and the shadow depth comparisons.
+fn irradiance(face: vec3f, n: vec3f, sky: f32, direct: f32) -> vec3f {
+    let high = smoothstep(0.12,0.83,camera.sun.y);
+    let ambient = mix(vec3f(0.20,0.21,0.30), vec3f(0.50,0.62,0.78), face.y * 0.5 + 0.5);
+    let sun_color = mix(vec3f(1.40,0.95,0.48), vec3f(1.06,1.02,0.90), high);
+    let incidence = max(0., dot(n,camera.sun.xyz));
+    let diffuse = incidence + 0.28 * max(face.y,0.) * (1.-high);
+    return mix(vec3f(1.), ambient, smoothstep(0.,0.74,sky)) + direct * diffuse * sun_color;
+}
+
 // GGX distribution with height-correlated Smith visibility and Schlick Fresnel.
 // Here the sky is an analytic environment. It never samples nearby geometry.
 fn shade(m: Material, s: Surface, light: vec3f, exposure: vec2f,
-         v: vec3f, face: vec3f, n: vec3f, detail: f32) -> vec3f {
+         v: vec3f, face: vec3f, n: vec3f, detail: f32, direct: f32) -> vec3f {
+    let sun = camera.sun.xyz;
     let base = pow(max(s.albedo, vec3f(0.)), vec3f(2.2));
     let rough = clamp(m.surface.x + detail * m.emission.w * s.variation, 0.065, 1.);
     let metal = m.surface.y;
     let f0 = mix(vec3f(m.surface.z), base, metal);
     let nv = clamp(dot(n, v), 0.001, 1.);
     let nl = max(dot(n, sun), 0.);
-    let direct = exposure.y * smoothstep(0., 0.07, dot(face, sun));
-
-    // The light volume and face tint already include diffuse sunlight. Change
-    // only its local slope here, preserving occlusion and colored cave light.
-    let slope = (nl - max(dot(face, sun), 0.)) * direct;
-    let irradiance = pow(light, vec3f(2.2)) * (1. + 0.9 * slope);
-    var result = base * irradiance * (1. - metal) * (1. - f0);
+    let baked = pow(light, vec3f(2.2));
+    var result = base * baked * irradiance(face, n, exposure.x, direct) * (1. - metal) * (1. - f0);
     if any(m.emission.rgb > vec3f(0.)) {
-        // Emissive texels stay luminous even in a sealed cavern.
+        // Bright facets cross the bloom threshold even in a sealed cavern.
         let pulse = 1. + 0.1 * sin(camera.eye_time.w * 2.);
-        result = base * m.emission.rgb * irradiance * (pulse * pulse);
+        result = base * m.emission.rgb * baked * (1.65 * pulse * pulse);
     }
     if nl * direct > 0. {
         let h = normalize(v + sun);
@@ -312,19 +369,21 @@ fn shade(m: Material, s: Surface, light: vec3f, exposure: vec2f,
         let visibility = 0.5 / max(0.00001,
             nl * sqrt(nv*nv*(1. - a2) + a2) + nv * sqrt(nl*nl*(1. - a2) + a2));
         let fresnel = f0 + (1. - f0) * fifth(1. - vh);
-        result += vec3f(0.84, 0.64, 0.43) * (direct * nl * distribution * visibility) * fresnel;
+        result += mix(vec3f(0.96, 0.71, 0.43), vec3f(1.), sun.y) * (direct * nl * distribution * visibility) * fresnel;
     }
     let reflected = reflect(-v, n);
     let horizon = mix(vec3f(0.06,0.05,0.09), peach*peach, smoothstep(-0.15,0.03,reflected.y));
     let sky_tint = mix(horizon, vec3f(0.09,0.09,0.41), smoothstep(0.05,0.60,reflected.y));
-    let environment = mix(sky_tint, vec3f(0.30,0.21,0.29), rough * rough);
+    let tint = mix(sky_tint, vec3f(0.24,0.42,0.74), smoothstep(0.14,0.84,sun.y));
+    let environment = mix(tint, vec3f(0.30,0.26,0.36), rough * rough);
     let fresnel = f0 + (max(vec3f(1. - rough), f0) - f0) * fifth(1. - nv);
     result += environment * fresnel * (0.42 * exposure.x * exposure.x);
-    return pow(max(result, vec3f(0.)), vec3f(1./2.2));
+    return max(result, vec3f(0.));
 }
 
 @fragment
 fn fragment(in: VertexOut) -> @location(0) vec4f {
+    let sun = camera.sun.xyz;
     let ray = normalize(in.ray);
     let dist = length(in.ray);
     // Take derivatives before any divergent control flow or cutout discard.
@@ -336,11 +395,19 @@ fn fragment(in: VertexOut) -> @location(0) vec4f {
     if in.tile.y == -1. {
         color = sky(ray);
     } else {
+        // Reconstruct each triangle's true plane, including folded caps and
+        // two-sided blades. Project the pattern gradient onto that plane.
+        let area = cross(dx, dy);
+        let area2 = max(dot(area, area), 1e-20);
+        let unit = area * inverseSqrt(area2);
+        let face = select(unit, -unit, dot(unit, ray) > 0.);
+        let direct = sunlight(in.ray, face, in.exposure);
         if in.tile.y == -3. {
             // Use the stone grain for subtle shading on explorers' dyed fabric.
             let texel = vec2f(0.,32.) + clamp(in.uv*16.,vec2f(0.01),vec2f(15.99));
             let grain = textureSampleLevel(atlas,pixels,texel/vec2f(textureDimensions(atlas)),0.).r;
-            color = in.light * (0.73 + grain*0.50);
+            color = pow(in.light * (0.73 + grain*0.50), vec3f(2.2))
+                  * irradiance(face, face, in.exposure.x, direct);
         } else {
             let plant = in.tile.z >= f32(cutout);
             let m = materials[u32(in.tile.y)];
@@ -370,29 +437,24 @@ fn fragment(in: VertexOut) -> @location(0) vec4f {
                 }
                 s = Surface(texel.rgb, vec3f(relief.xy, 0.), relief.z);
             }
-            // Reconstruct each triangle's true plane, including folded caps and
-            // two-sided blades. Project the pattern gradient onto that plane.
-            let area = cross(dx, dy);
-            let area2 = max(dot(area, area), 1e-20);
-            let unit = area * inverseSqrt(area2);
-            let face = select(unit, -unit, dot(unit, ray) > 0.);
             let gradient = (cross(dy, area) * dot(px, s.gradient)
                           + cross(area, dx) * dot(py, s.gradient)) / area2;
             let detail = 1. - smoothstep(0.03, 0.12, max(length(dx), length(dy)));
             let n = normalize(face - gradient * (m.surface.w * detail));
-            color = shade(m, s, light, in.exposure, -ray, face, n, detail);
+            color = shade(m, s, light, in.exposure, -ray, face, n, detail, direct);
             if in.edge.x > -0.5 {
                 // A selected plant glows only on the visible silhouette.
                 let outline = any(abs(in.edge - 0.5) > vec3f(0.478));
                 let glow = select(select(0.08, 0.87, outline), 0.145, plant);
-                color = mix(color, vec3f(1.,0.96,0.71), glow);
+                color = mix(color, vec3f(1.,0.91,0.46), glow);
             }
         }
         // Avoid sun glare and pink horizon fog on the walls of a sealed
         // cavern. The fourth phase component carries skylight at the eye.
         let daylight = smoothstep(0.,0.9,camera.phase.w);
         let sky_haze = mix(vec3f(0.67,0.47,0.74), peach, clamp(dot(ray,sun),0.,1.));
-        let haze = mix(vec3f(0.026,0.033,0.065), sky_haze, daylight);
+        let tinted = mix(sky_haze, vec3f(0.75,0.83,0.97), smoothstep(0.14,0.84,sun.y));
+        let haze = pow(mix(vec3f(0.026,0.033,0.065), tinted, daylight), vec3f(2.2));
         let glow = pow(max(dot(ray,sun),0.),14.);
         let fog = 1.-exp(-pow(max(dist-4.,0.)*0.022,1.45));
         color = mix(color,haze, fog*0.94) + vec3f(0.22,0.096,0.016)*glow*min(dist*0.055,1.)*daylight;
@@ -400,9 +462,12 @@ fn fragment(in: VertexOut) -> @location(0) vec4f {
         let edge = smoothstep(0.70,0.98,length(in.ray.xz) / camera.selected.w);
         if edge > 0. { color = mix(color,mix(haze,sky(ray),daylight),edge); }
     }
-    // Sky, fog and outlines use display space. Only convert on an sRGB attachment.
-    if camera.front.w > 0.5 {
-        color = pow(max(color,vec3f(0.)), vec3f(2.2));
+    // A shared multiplier retains values above 1 on WebGL implementations
+    // without half-float color attachments. The post pass decodes per texel.
+    if camera.front.w < 0.5 {
+        let c = clamp(color, vec3f(0.), vec3f(16.));
+        let m = max(1., ceil(max(c.r,max(c.g,c.b)) * (255./16.))) / 255.;
+        return vec4f(c/(16.*m), m);
     }
-    return vec4f(color,1.);
+    return vec4f(min(color, vec3f(65504.)), 1.);
 }

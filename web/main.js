@@ -139,6 +139,38 @@ async function boot() {
   }
 
   const performancePanel = monitor(game, distance);
+  const bloom = el("bloom"), shadows = el("shadows"), exposure = el("exposure");
+  const sunAngles = { low: [4.94, 9.2], morning: [90, 28], midday: [180, 63], evening: [270, 14] };
+  // Graphics preferences belong to the device. A fixed sun is a temporary
+  // local preview and never changes the world or other players' settings.
+  const graphicsKey = "voxel42-lighting";
+  try {
+    const saved = JSON.parse(localStorage.getItem(graphicsKey));
+    if (typeof saved?.bloom === "boolean") bloom.checked = saved.bloom;
+    if (typeof saved?.shadows === "boolean") shadows.checked = saved.shadows;
+    if (Number.isFinite(saved?.exposure)) exposure.value = saved.exposure;
+  } catch { /* Storage is optional, including in the offline edition. */ }
+  function applyLighting() {
+    el("exposure-value").value = exposure.valueAsNumber.toFixed(1) + "×";
+    game.set_effects(bloom.checked, shadows.checked, exposure.valueAsNumber);
+  }
+  applyLighting();
+  el("lighting").oninput = event => {
+    if (event.target.id === "sun-position") {
+      const angles = sunAngles[event.target.value];
+      if (angles) game.set_sun(...angles);
+      else game.follow_sun();
+    } else {
+      applyLighting();
+      try {
+        localStorage.setItem(graphicsKey, JSON.stringify({
+          bloom: bloom.checked, shadows: shadows.checked, exposure: exposure.valueAsNumber,
+        }));
+      } catch { /* Keep using the session settings. */ }
+    }
+    // The menu pauses movement. Render the preview without advancing time.
+    game.frame(0, 0, 0, false, false);
+  };
   distance.oninput = () => {
     el("radius").value = distance.value;
     game.set_distance(distance.valueAsNumber);

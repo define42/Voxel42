@@ -1,6 +1,6 @@
 //! Shared plant geometry. A resident chunk records four bytes per plant,
 //! irrespective of the number of triangles in the nearby model.
-use super::{CORNERS, Vertex, face_light, plant, texture};
+use super::{CORNERS, Vertex, plant, texture};
 use glam::{IVec3, Vec3, vec3};
 use voxel42_world::Block;
 
@@ -104,7 +104,7 @@ fn cutout(block: Block) -> Vec<Vertex> {
         Vec3::Y * (h * height),
         Vec3::X * (r * width),
         Vec3::NEG_Z * (r * width),
-        face_light(IVec3::Y),
+        Vec3::ONE,
     );
     vertices
 }

@@ -2,14 +2,25 @@
 // resolution and seed so only the view distance changes between samples.
 import { chromium } from "playwright";
 
-const origin = process.argv[2] || "http://localhost:8080";
+const args = process.argv.slice(2);
+const origin = args.find(arg => !arg.startsWith("--")) || "http://localhost:8080";
+const radius = args.find(arg => arg.startsWith("--distance="))?.split("=")[1];
+const distances = radius === undefined ? [2, 4, 8] : [Number(radius)];
+if (!distances.every(n => Number.isInteger(n) && n >= 2 && n <= 8)) {
+  throw Error("Use a whole number from 2 to 8 for --distance");
+}
+const settings = { bloom: !args.includes("--no-bloom"), shadows: !args.includes("--no-shadows") };
 const browser = await chromium.launch({
   args: ["--disable-webgpu", "--enable-unsafe-swiftshader", "--use-angle=swiftshader"],
 });
 try {
   console.log("Chromium", browser.version(), "· 800×450 · seed 42 · WebGL 2");
-  for (const distance of [2, 4, 8]) {
+  console.log(settings);
+  for (const distance of distances) {
     const page = await browser.newPage({ viewport: {width: 800, height: 450}, deviceScaleFactor: 1 });
+    await page.addInitScript(effects => {
+      localStorage.setItem("voxel42-lighting", JSON.stringify(effects));
+    }, settings);
     await page.goto(origin + "/?seed=42&backend=webgl&stats&distance=" + distance);
     await page.waitForFunction(() => document.getElementById("stats").textContent.includes("· 0 queued"),
       null, {timeout: 180000});
@@ -34,7 +45,7 @@ try {
     const sorted = result.samples.sort((a,b) => a - b);
     const median = (sorted[19] + sorted[20]) / 2;
     const p95 = sorted[37];
-    if (distance === 2) console.log(result.renderer);
+    if (distance === distances[0]) console.log(result.renderer);
     console.log(result.stats, "\nMedian", median.toFixed(1), "ms · p95", p95.toFixed(1), "ms");
     await page.close();
   }

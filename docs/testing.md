@@ -80,7 +80,7 @@ node tools/materials.mjs http://localhost:8080
 node tools/materials.mjs http://localhost:8080 --webgpu
 ```
 
-The test builds a 3×3 cedar square across a chunk boundary, joins an isolated corner, removes the centre and reloads the IndexedDB save. It compares pixels on a surviving block and checks that deliberately clearing the offsets changes those pixels. It also checks that a rotated piece starts fresh. Both WebGL 2 and WebGPU use Chromium's software renderer. Screenshots go to `dist/materials/`.
+The test builds a 3×3 cedar square across a chunk boundary, joins an isolated corner, removes the centre and reloads the IndexedDB save. It compares pixels on a surviving block and checks that deliberately clearing the offsets changes those pixels. It disables cast shadows and bloom so light from the changed geometry cannot affect the pixel comparison. It also checks that a rotated piece starts fresh. Both WebGL 2 and WebGPU use Chromium's software renderer. Screenshots go to `dist/materials/`.
 
 ## Dynamic lighting
 
@@ -108,11 +108,31 @@ node tools/pbr.mjs http://localhost:8080 --webgpu
 
 The test builds a [sunlit terrace](pbr.png) and observes the same tile from two directions at equal distance and elevation. One camera looks into the sun's reflection. The other looks across the path. Switching between slate, grass and sun crystal isolates the material response from the warm horizon haze. The test requires slate to brighten more than grass and the crystal to retain a highlight. Captures go to `dist/pbr-art/`.
 
-In a Chromium software rendering run, the mean of the three color channels on the slate patch increased by 50 on a 0–255 scale on both backends. Grass increased by 15. With the previous shader, slate increased by 4 and grass by 8–9.
+With HDR and moving sunlight, the mean of the three color channels on the slate patch increased by 43 on a 0–255 scale on both backends. Grass increased by 18. The earlier 7.2 reference results were 50 and 15 respectively.
 
 The [shader](../crates/client/src/voxel.wgsl) reconstructs each triangle's normal from camera-relative position derivatives. Gradients in the same coordinates as the pigment perturb that normal and fade as the projected detail gets smaller. This keeps rotated grain and clipped faces aligned. The shader combines the existing diffuse light with GGX highlights, Smith visibility, Schlick Fresnel and a sky approximation in linear color space. Sky and direct sun visibility occupy the upper four bits of the two existing UV bytes. No additional terrain passes or vertex bytes are required.
 
 The [registry](../crates/client/src/pbr.rs) uploads two four-component vectors per atlas row (992 bytes total). An additional 48×176 RGBA8 texture stores height gradients and roughness offsets for tiled materials (33 KiB). Both are generated locally. Rust tests check the shader's table layout, block and plant lookups, clipped UVs, visibility, emission and texture data.
+
+## Sunlight and shadows
+
+Run the following against `make run` to test both backends and simulate WebGL 2 without floating-point color attachments.
+
+```sh
+node tools/sunlight.mjs http://localhost:8080
+node tools/sunlight.mjs http://localhost:8080 --webgpu
+node tools/sunlight.mjs http://localhost:8080 --rgbm
+```
+
+The test renders the [sun garden](sun-garden.png) with fixed sunlight and compares pixels under a crystal with bloom enabled and disabled. It halves exposure and resizes to 961×561, then moves the sun from east to west over three pillars. Each pillar casts a shadow in a different cascade. Disabling shadows and removing the pillars must both restore the lit ground. The test saves its captures in `dist/sunlight/`.
+
+In Chromium with SwiftShader, bloom raised the mean RGB value on the post from 80 to 86 in half-float mode and to 85 in RGBM. Halving exposure reduced the path from 165 to 121. The three pairs of ground samples darkened by 25–48 points under cast shadows. Removing the pillars restored all six samples to their unshadowed values.
+
+The [post-processing passes](../crates/client/src/renderer/post.wgsl) extract highlights from linear scene color and combine glow at ¼, ⅛, ¹⁄₁₆ and ¹⁄₃₂ resolution. The final pass applies exposure, rolls highlights toward white and encodes the output for the canvas. The default scene format is RGBA16Float. The RGBM fallback stores radiance up to 16 using an 8-bit multiplier in alpha and decodes each pixel before filtering. The HUD stays outside these passes.
+
+The [shadow pass](../crates/client/src/renderer/shadows.rs) draws terrain and remote explorers into three 512×512 regions in a depth atlas. At four chunks the cascades extend to 10, 32 and 64 blocks. The far limit is 96 blocks at larger distances. Four filtered depth comparisons soften edges. The outer 14% of each range blends into the next map or the skylight estimate. Small plants receive shadows and retain local contact shading.
+
+The renderer reuses the atlas until the sun direction, integer eye position, draw distance or caster revision changes. The [projection tests](../crates/client/src/cascade.rs) cover off-screen casters, depth ordering and shadow grid alignment during camera movement beyond 2⁵³. The [daylight tests](../crates/client/src/sun.rs) verify the full local loop. Moving light does not remesh terrain or change saves and network messages.
 
 ## Rendering benchmark
 
@@ -120,17 +140,20 @@ Run `make run`, then use a second terminal.
 
 ```sh
 node tools/benchmark.mjs http://localhost:8080
+node tools/benchmark.mjs http://localhost:8080 --distance=4 --no-bloom --no-shadows
 ```
 
-The benchmark uses a stationary camera at the seed 42 spawn with terrain generator 4. For each radius it waits until the mesh queue is empty, skips six warmup frames and samples 40 animation frame intervals. The table shows a run with physically based shading, dynamic lighting, connected materials and 3D vegetation on headless Chromium 161 with WebGL 2 and ANGLE SwiftShader at 800×450 and device pixel ratio 1. This measures browser frame intervals on a software renderer. Results on physical GPUs will differ.
+The benchmark uses a stationary camera at the seed 42 spawn with terrain generator 4. For each radius it waits until the mesh queue is empty, skips six warmup frames and samples 40 animation frame intervals. The table shows a run with HDR16F, bloom, moving sunlight and cascaded shadows on headless Chromium 161 with WebGL 2 and ANGLE SwiftShader at 800×450 and device pixel ratio 1. This measures browser frame intervals on a software renderer. Results on physical GPUs will differ.
 
 | Radius in chunks | Median frame | 95th percentile | Visible / resident meshes | Submitted triangles |
 | --- | ---: | ---: | ---: | ---: |
-| 2 | 66.6 ms | 66.7 ms | 12 / 40 | 20,912 |
-| 4 | 83.4 ms | 100.0 ms | 42 / 136 | 51,184 |
-| 8 | 166.6 ms | 183.4 ms | 140 / 510 | 159,800 |
+| 2 | 116.7 ms | 133.4 ms | 12 / 40 | 20,912 |
+| 4 | 183.3 ms | 183.4 ms | 42 / 136 | 51,184 |
+| 8 | 299.9 ms | 566.6 ms | 140 / 510 | 159,800 |
 
-At radius 4, the previous 7.1 reference run measured 66.7 ms median. With 7.2 shading, the median was 116.6 ms before back-face culling and 83.4 ms with it enabled. The rasterizer skips back faces on solid terrain and explorers. Both sides of plant leaves and cutouts remain visible.
+At radius 4, the 7.2 reference run measured 83.4 ms median. With the new lighting enabled, the median was 183.3 ms. Turning off bloom and cascaded shadows reduced it to 166.7 ms while keeping HDR and tone mapping. Triangle counts cover the main world pass and exclude the shadow atlas and full-screen passes.
+
+The rasterizer skips back faces on solid terrain and explorers. Both sides of plant leaves and cutouts remain visible.
 
 The renderer combines four packed vertices per face with one shared index buffer. It skips buried faces, culls distant meshes and meshes outside the camera frustum, and submits visible geometry front to back. The client prioritizes nearby terrain and keeps an extra border of CPU blocks for lighting and face checks. On a block edit it rebuilds only meshes that can be affected.
 

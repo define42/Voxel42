@@ -95,6 +95,18 @@ The [material registry](crates/client/src/pbr.rs) defines the finish of each sol
 
 Both WebGPU and WebGL 2 use the same [physically based shading](docs/testing.md#material-rendering). Surface normals follow the geometry and fine details such as brick mortar, wood grain and mineral veins. The reflected color comes from the sun and a simplified sky. Reflections of nearby objects are planned for 7.6.
 
+### Sunlight and shadows
+
+Open **M → Lighting** to adjust the scene. Place a pillar beside a path, switch between **Morning** and **Evening**, and watch its shadow cross the path. Mine the pillar to see the sunlight return. Choose **Moving** to resume the local 20-minute daylight loop. The sun starts low in the north, rises toward the south and circles back above the horizon. Each player controls their own light until the shared day and night cycle in 7.5.
+
+![The sun framed by a ring of slate, brick and sun crystals above a garden path](docs/sun-garden.png)
+
+- **Exposure** adjusts brightness from 0.5× to 2×. High dynamic range (HDR) rendering keeps the sun and crystal highlights bright until tone mapping fits them to the screen.
+- **Bloom** adds a soft glow around the brightest highlights. Try toggling it beside a crystal in a dark shelter.
+- **Cascaded shadows** give nearby terrain finer shadow detail than distant terrain. Blocks and other players cast shadows. Small plants receive shadows and keep their soft contact shading at the roots.
+
+The browser remembers exposure, bloom and shadow settings when local storage is available. The sun position resets to **Moving** on reload. Press **F3** to see the HDR format, shadow status and sun elevation. On slower devices, try disabling shadows or bloom and lowering view distance. The [sun garden tests](docs/testing.md#sunlight-and-shadows) cover WebGPU, WebGL 2 and a fallback for devices without floating-point render targets.
+
 ### Growing and harvesting plants
 
 Select **7** for wildflowers, **8** for mushrooms, **9** for berry bushes, **0** for wheat or **−** (minus) for long grass. Aim at a clear, flat patch of grass or soil and press **E**, right-click or tap **Plant**. Seeds are unlimited.
@@ -272,12 +284,10 @@ The Phase 6 browser test covers the following sequence. It restarts the server i
 
 The prototype implements the goals for Phases 1–6. See [the hosting guide](docs/hosting.md) for multiplayer limits and [the tests](docs/testing.md) for what has been verified.
 
-**Phase 7 is in progress.** Vegetation, [7.1 dynamic lighting](#lighting-a-shelter) and [7.2 physically based materials and surface normals](#material-finishes) are playable.
+**Phase 7 is in progress.** Vegetation, [7.1 dynamic lighting](#lighting-a-shelter), [7.2 physically based materials and surface normals](#material-finishes), [7.3 HDR, tone mapping and bloom](#sunlight-and-shadows) and [7.4 moving sunlight and cascaded shadows](#sunlight-and-shadows) are playable.
 
 | Milestone | Planned work |
 | --- | --- |
-| 7.3 | High dynamic range (HDR) rendering, tone mapping and bloom |
-| 7.4 | Moving sunlight and cascaded shadow maps |
 | 7.5 | Day and night synchronized across players |
 | 7.6 | Reflections of the surrounding world and improved ambient occlusion |
 | 7.7 | Atmosphere and volumetric light |

@@ -27,6 +27,9 @@ try {
       const save = await openSave(42);
       const game = await start(document.querySelector("canvas"), !webgpu, save.edits, 42, false, 2);
       if (game.backend() !== (webgpu ? "WebGPU" : "WebGL 2")) throw Error("Unexpected backend");
+      // Isolate grain from the changing light around the mined cell. The
+      // sundial test checks bloom and moving shadows with both enabled.
+      game.set_effects(false, false, 1);
       // Stand above the grass outside selection range so no outline covers the grain.
       game.apply(-4n, 10n, 6n, 2);
       if (!game.visit(-4n, 6n)) throw Error("Missing observation point");

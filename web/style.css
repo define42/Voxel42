@@ -157,8 +157,12 @@ select { width: 40%; min-width: 9.5em; font: inherit; color: var(--gold); backgr
 #online { right: var(--pad); display: flex; align-items: center; gap: 7px; font-size: 13px }
 #online span { width: 8px; height: 8px; border-radius: 50%; background: #64f3c7; box-shadow: 0 0 7px #64f3c778 }
 #stats { left: var(--pad); font: 12px/1.5 monospace; white-space: pre; user-select: text }
-#radius { color: var(--gold); margin-right: auto; margin-left: .55em }
-#metrics, #inverted { width: 17px; height: 17px; margin-right: 0 }
+#radius, #exposure-value { color: var(--gold); margin-right: auto; margin-left: .55em }
+dialog input[type=checkbox] { width: 17px; height: 17px; margin-right: 0 }
+#lighting { margin-top: 6px; border-block: var(--line); padding-block: 10px }
+#lighting summary { cursor: pointer; color: var(--gold); padding-block: 4px }
+#lighting label { margin-top: 8px; min-height: 28px }
+#lighting select { width: 52%; min-width: 0 }
 #seed { border: var(--line); padding: 8px; color: inherit; border-radius: 6px; background: var(--glass); width: 54%; user-select: text }
 #open-world { display: grid; gap: 16px }
 #open-world button { background: var(--gold); color: #231d34 }
