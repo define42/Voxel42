@@ -77,7 +77,13 @@ impl Terrain {
         }
     }
 
-    pub(super) fn understory(&self, world: &mut World, ground: I64Vec3, biome: Biome) {
+    pub(super) fn understory(
+        &self,
+        world: &mut World,
+        ground: I64Vec3,
+        biome: Biome,
+        gentle: bool,
+    ) {
         use Biome::*;
         if biome == Meadows || (ground.x.abs() <= 16 && (ground.z - 4).abs() <= 22) {
             world.wild_plant(ground);
@@ -92,7 +98,7 @@ impl Terrain {
         {
             return;
         }
-        // Weights per 500 level, unoccupied sites. All wild plants are
+        // Eligible sites must be level and unoccupied. All wild plants are
         // mature individual blocks and can be harvested like garden plants.
         let (grass, flower, mushroom, bush) = match biome {
             AutumnForest => (21, 7, 9, 6),
@@ -105,7 +111,15 @@ impl Terrain {
             Mountains | Snowlands => (8, 3, 1, 1),
             Meadows => unreachable!(),
         };
-        let roll = self.hash(i64vec2(ground.x, ground.z), 373) % WILD_PLANT_ROLLS;
+        // Extending slopes across two cells leaves fewer flat patches.
+        // On gentler terrain concentrate the understory on the remaining
+        // level ground, preserving the relative weights of each species.
+        let rolls = if gentle {
+            WILD_PLANT_ROLLS * 3 / 4
+        } else {
+            WILD_PLANT_ROLLS
+        };
+        let roll = self.hash(i64vec2(ground.x, ground.z), 373) % rolls;
         let species = if roll < grass {
             Block::LONG_GRASS
         } else if roll < grass + flower {

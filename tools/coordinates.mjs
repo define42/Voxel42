@@ -12,7 +12,7 @@ try {
   const home = origin + "/?seed=42&backend=webgl&distance=2&stats";
   await page.goto(home);
   await page.waitForSelector("#hud");
-  // The old grass ramp and the new snow cube both have raw value 11.
+  // The same coordinates can have different ground in each generator.
   // Exercise the same keys in both databases in a disposable profile.
   const pieces = Object.values(solids).flatMap(id => Object.values(shape).map(code =>
     packed(id, { shape: code, state: 31, orientation: code >= shape.lowRamp ? 14 : 12 })));
@@ -22,11 +22,13 @@ try {
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
-    const request = indexedDB.open("voxel42-blocks-v7", 1);
+    const request = indexedDB.open("voxel42-blocks-v8", 1);
     request.onupgradeneeded = () => request.result.createObjectStore("edits");
     const old = await result(request);
     const key = [73, "100", "5", "10"];
-    await result(old.transaction("edits", "readwrite").objectStore("edits").put([...key.slice(1), 11n], key));
+    const edits = old.transaction("edits", "readwrite").objectStore("edits");
+    edits.put([...key.slice(1), 11n], key);
+    await result(edits.put(["0", "5", "10", 2n], ["isles", "0", "5", "10"]));
     const save = await openSave(73);
     if (save.edits.length) throw Error("Loaded an incompatible save");
     const records = pieces.flatMap((value, i) => [BigInt(100+i), 5n, 10n, BigInt(value)]);
@@ -36,7 +38,7 @@ try {
     old.close();
     if (previous[3] !== 11n) throw Error("The old save was overwritten");
   }, pieces);
-  console.log("Restored", pieces.length, "solid shapes and preserved a separate v7 save.");
+  console.log("Restored", pieces.length, "solid shapes and preserved a separate v8 save.");
   const x = 9007199254740993n, z = -9223372036854770700n;
   // Keep the entire packed block at coordinates that a JS Number would round.
   const cedar = packed(solids.cedar, { state: 31, orientation: 23 });
@@ -50,9 +52,10 @@ try {
       x, 32766n, z, 3,
       x - 1n, 32767n, z, 4,
     ]);
-    for (const seed of [0, undefined]) {
+    // The hand-built islands still use their original v8 edit.
+    for (const [seed, expected] of [[0, ""], [undefined, "0,5,10,2"]]) {
       const other = await openSave(seed);
-      if (other.edits.length) throw Error("Seeds and islands must have independent saves");
+      if (other.edits.join() !== expected) throw Error("Seeds and islands must have independent saves");
       await other.putBatch([0n, 5n, 10n, 4]);
       if ((await openSave(seed)).edits.join() !== "0,5,10,4") throw Error("Missing row");
     }

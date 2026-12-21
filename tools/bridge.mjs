@@ -53,7 +53,7 @@ async function join(browser, url, side, startupDelay = 0) {
   assert.ok(await page.locator("#weather").isDisabled(), "Weather must follow the shared clock");
   assert.ok(sent.every(Buffer.isBuffer));
   const radius = Number(new URL(url).searchParams.get("distance") || 4);
-  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 17, radius]);
+  assert.deepEqual([...sent[0].subarray(0, 3)], [1, 18, radius]);
   const records = type => frames.flatMap(frame => frame.records.filter(r => r.type === type));
   const lastMove = () => sent.findLast(b => b[0] === 2);
   let dy = 0;

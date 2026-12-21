@@ -3,6 +3,7 @@
 use super::{Biome, SIDE, Terrain, WATER_LEVEL};
 use crate::{HORIZONTAL_LIMIT, player::Position};
 use glam::{I64Vec2, Vec3Swizzles, i64vec2, i64vec3, vec3};
+use std::cell::OnceCell;
 
 pub(crate) const REGION_SIZE: i64 = 24;
 pub(crate) const REGION_OFFSET: I64Vec2 = i64vec2(12, 8);
@@ -50,29 +51,34 @@ fn candidate(seed: u32, region: [i64; 2]) -> Option<(u8, Position)> {
         if p.abs().max_element() >= HORIZONTAL_LIMIT {
             continue;
         }
-        let point = terrain.point(p);
-        let h = point.elevation;
-        if h < WATER_LEVEL
+        // Nine cells share four rows of corners. Grading needs at most
+        // one more point on either side. Sample each location only once
+        // and skip the rest of the patch when the center is unsuitable.
+        let patch = [const { [const { OnceCell::new() }; 6] }; 6];
+        let at = |q: I64Vec2| {
+            let d = q - p + 2;
+            *patch[d.y as usize][d.x as usize].get_or_init(|| terrain.point(q))
+        };
+        let (site, ground) = terrain.surface_piece(p, at);
+        let h = site.elevation;
+        if ground.shape() != crate::Shape::Cube
+            || h < WATER_LEVEL
             || (z - 1..=z + 1)
                 .any(|j| (x - 1..=x + 1).any(|i| lowest[j as usize][i as usize] <= h + 3))
         {
             continue;
         }
-        // A 3×3 footprint shares a 4×4 lattice of corner heights. The
-        // center must be flat and no neighbor may rise into the creature.
-        if !(-1..=2).all(|dz| {
-            (-1..=2).all(|dx| {
-                let y = terrain.point(p + i64vec2(dx, dz)).elevation;
-                if (0..=1).contains(&dx) && (0..=1).contains(&dz) {
-                    y == h
-                } else {
-                    y <= h
-                }
+        // A home needs a flat floor and a clear 3×3 footprint. Use the
+        // actual graded surface, including its half-height corners.
+        if (-1..=1).any(|dz| {
+            (-1..=1).any(|dx| {
+                (dx != 0 || dz != 0)
+                    && terrain.surface_piece(p + i64vec2(dx, dz), at).0.elevation > h
             })
         }) {
             continue;
         }
-        let favorite = match point.at(h).biome {
+        let favorite = match site.biome {
             Biome::Meadows | Biome::Wetlands | Biome::Coast | Biome::TropicalForest => 0,
             Biome::Desert | Biome::Savanna | Biome::AutumnForest => 1,
             Biome::Mountains | Biome::Snowlands | Biome::PineForest => 2,
@@ -150,11 +156,11 @@ mod tests {
         for region in [
             [-32, -32],
             [-32, -31],
-            [-32, -26],
+            [-32, -27],
+            [-32, -15],
             [-32, -14],
             [-32, -12],
             [-32, -11],
-            [-32, -2],
             [-32, 9],
             [-27, 9],
             [-25, 21],

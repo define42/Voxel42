@@ -149,9 +149,9 @@ impl Game {
         raycast(&self.world, self.player.eye(), self.direction(), 7.)
     }
 
-    fn surface(&self, x: i64, z: i64) -> Option<Position> {
+    fn surface(&self, x: i64, z: i64) -> Option<Player> {
         let y = self.world.surface_y(x, z)?;
-        Some(Position::new(i64vec3(x, y + 1, z), vec3(0.5, 0., 0.5)))
+        Some(Player::standing_on(&self.world, i64vec3(x, y, z)))
     }
 
     fn stream_terrain(&mut self, initial: bool) {
@@ -317,8 +317,8 @@ impl Game {
             return false;
         }
         prepare_spawn(&mut self.world, Position::new(p, Vec3::ZERO));
-        if let Some(feet) = self.surface(x, z) {
-            self.player = Player::new(feet);
+        if let Some(player) = self.surface(x, z) {
+            self.player = player;
             self.stream_terrain(true);
             return true;
         }
@@ -337,8 +337,8 @@ impl Game {
             self.yaw = 0.31;
             self.pitch = -0.092;
             for x in [0, 1, -1, 2, -2, 3, -3, 4, -4] {
-                if let Some(feet) = self.surface(x, 10) {
-                    self.player = Player::new(feet);
+                if let Some(player) = self.surface(x, 10) {
+                    self.player = player;
                     return;
                 }
             }

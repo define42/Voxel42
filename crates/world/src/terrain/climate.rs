@@ -1,4 +1,4 @@
-//! Shared climate and terrain fields for version 8. The sampled fields drive
+//! Shared climate and terrain fields for version 9. The sampled fields drive
 //! relief continuously. Biome boundaries only choose vegetation and pigment.
 use super::{Terrain, WATER_LEVEL, mix, ramp};
 use crate::{Block, HORIZONTAL_LIMIT};
@@ -55,6 +55,7 @@ pub fn climate(seed: u32, p: I64Vec2) -> Climate {
 #[derive(Clone, Copy)]
 pub(super) struct Point {
     pub elevation: i64,
+    pub gentle: bool,
     temperature: i64,
     humidity: i64,
     continent: i64,
@@ -108,9 +109,7 @@ impl Climate {
 
 impl Terrain {
     pub(super) fn climate(&self, p: I64Vec2) -> Climate {
-        let corners = [I64Vec2::ZERO, I64Vec2::X, I64Vec2::ONE, I64Vec2::Y];
-        self.surface_piece(p, corners.map(|delta| self.point(p + delta)))
-            .0
+        self.surface_at(p).0
     }
 
     pub(super) fn point(&self, p: I64Vec2) -> Point {
@@ -130,8 +129,12 @@ impl Terrain {
         let continent = field(251, 85, 144);
         let erosion = field(137, 53, 155);
         let mut elevation = if wild < 256 { self.height(p) } else { 0 };
+        let mut gentle = false;
         if wild != 0 {
             let broad = self.sample(p, 48);
+            // Erosion softens broad hills and sheltered shores. Keep the
+            // detailed height field on exposed ridges and around spawn.
+            gentle = wild >= 128 && (continent < 76 || erosion + broad / 2 >= 136);
             let detail = self.sample(p, 16);
             let rock = self.sample(p, 8);
             let hills = 8 + (broad * 5 + detail * 2 + rock) / 256;
@@ -168,6 +171,7 @@ impl Terrain {
             continent,
             erosion,
             elevation,
+            gentle,
         }
     }
 

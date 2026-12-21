@@ -32,7 +32,7 @@ make multiplayer   # Shared world, with a Rust server and SQLite
 
 Open [localhost:8080](http://localhost:8080/) and click the world to look around. Press **Ctrl+C** in the terminal to stop the server. If the port is busy, run `make run PORT=9000` and open [localhost:9000](http://localhost:9000/).
 
-For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42-v8.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
+For a multiplayer test on one machine, open the same URL in two browser windows. Each player gets a separate explorer. The server stores the seed and edits in `voxel42-v9.sqlite3`, so the world survives restarts. See [hosting a shared world](docs/hosting.md) for other computers, HTTPS, Docker, Podman, and offline deployment.
 
 The multiplayer server defaults to a **1,024-player limit**. To change it, start the server with `VOXEL42_MAX_PLAYERS=64 make multiplayer`. The online counter shows the whole world. Each browser receives updates for nearby players, monsters and terrain changes. Use the [load test](docs/testing.md#multiplayer-load-test) to check capacity on your hardware.
 
@@ -137,26 +137,30 @@ Your health and kills reset when you reload or reconnect. Your builds stay in th
 
 In a seeded single-player world, press **M → Worlds** and choose a biome under **Explore this seed**. You arrive on the highest solid block at that location, sometimes in the treetops. **R** takes you back to the river. The picker searches around spawn and lists the biomes it finds. In multiplayer, explore on foot or share the same starting coordinates in a server link.
 
+All ten biomes use the same [ramps and corners you can build with](#block-format). Gentle slopes rise one block over two cells (26.6°). Steeper ridges rise one block per cell (45°). Inner and outer corners turn the slope around a hollow or a ridge. Terrain too steep for a single piece can still form a vertical cliff.
+
+Try the [seed 42 shoreline](http://localhost:8080/?seed=42&x=2&z=-443&weather=clear). Face north toward the water and follow the sand down. The two ramps at X 2, Z −445 and −446 meet halfway up a block. Press **F3** and aim at either piece to inspect its shape. You can mine them individually.
+
 ![Ten views of seed 42, from flower meadows and pine forests to snow-covered ridges, wetlands and a sandy coast](docs/biomes.jpg)
 
 With `make run` active, open any of these locations in seed 42.
 
 | Biome | X, Z | What to look for |
 | --- | --- | --- |
-| Meadows | [−125, 44](http://localhost:8080/?seed=42&x=-125&z=44) | Open grassland, wildflowers and scattered amber trees |
+| Meadows | [−123, 40](http://localhost:8080/?seed=42&x=-123&z=40) | Open grassland, wildflowers and scattered amber trees |
 | Autumn forest | [0, −96](http://localhost:8080/?seed=42&x=0&z=-96) | Overlapping red and amber crowns with mushrooms beneath |
 | Pine forest | [−143, 139](http://localhost:8080/?seed=42&x=-143&z=139) | Dark, tiered evergreen branches |
-| Desert | [96, 96](http://localhost:8080/?seed=42&x=96&z=96) | Dunes, layered sandstone and branching cacti |
+| Desert | [95, 96](http://localhost:8080/?seed=42&x=95&z=96) | Dunes, layered sandstone and branching cacti |
 | Savanna | [−47, −103](http://localhost:8080/?seed=42&x=-47&z=-103) | Broad acacia canopies, golden grass and thorn bushes |
 | Mountains | [216, −71](http://localhost:8080/?seed=42&x=216&z=-71) | Steep stone ridges and snowy peaks |
 | Snowlands | [−168, 176](http://localhost:8080/?seed=42&x=-168&z=176) | Snowfields and white-capped pines |
 | Wetlands | [−48, 144](http://localhost:8080/?seed=42&x=-48&z=144) | Shallow channels, willow trees, mud and reeds |
-| Tropical forest | [187, −161](http://localhost:8080/?seed=42&x=187&z=-161) | Tall green crowns, hanging vines and thick undergrowth |
-| Coast | [1, −436](http://localhost:8080/?seed=42&x=1&z=-436) | Sandy beaches, palms and rocky headlands |
+| Tropical forest | [192, −162](http://localhost:8080/?seed=42&x=192&z=-162) | Tall green crowns, hanging vines and thick undergrowth |
+| Coast | [72, −408](http://localhost:8080/?seed=42&x=72&z=-408) | Sandy beaches, palms and rocky headlands |
 
 Press **F3** to inspect the original terrain under your feet. Elevation is the top terrain cell's Y before trees, water and player edits. Temperature, humidity, continentalness and erosion are indices from 0 to 100. Higher continentalness favors inland terrain. Low erosion allows sharper ridges, and higher elevations cool the local climate.
 
-The [generator](crates/world/src/terrain/climate.rs) blends these fields across chunk boundaries and keeps the river crossing clear on every seed. The browser and server use the same Rust code and integer coordinates. The database only needs the seed, version and player changes to reconstruct the landscape.
+The [climate fields](crates/world/src/terrain/climate.rs) guide [slope selection](crates/world/src/terrain/relief.rs). Adjacent chunks share corner heights, including at the boundary between two materials. The spawn valley keeps its original river crossing. The browser and server use the same Rust code and integer coordinates. The database only needs the seed, version and player changes to reconstruct the landscape.
 
 ### Regional weather
 
@@ -174,7 +178,7 @@ Rain at the crossing can turn to snow as you travel into colder country. Clouds 
 
 Voxel42 supports only the current save format, terrain generator and multiplayer protocol during development. Breaking changes can require a fresh world. We keep version checks and skip automatic migrations.
 
-**World format 8 requires multiplayer protocol 17.** This release moves block shapes into their own field and reassigns several material IDs. The default database paths start fresh worlds and leave earlier files untouched. If you set `VOXEL42_DB`, choose a new file. Deploy the [server and browser together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs.
+**Seeded worlds now use generator 9 and multiplayer protocol 18.** The new slopes change ground heights. The default paths start fresh seeded worlds and leave older saves separate. If you set `VOXEL42_DB`, choose a new file. Deploy the [server and browser together](docs/hosting.md#upgrading-a-shared-world) and reload open tabs. Ember Isles keeps its existing single-player save.
 
 ### Lighting a shelter
 
@@ -494,7 +498,7 @@ The prototype implements the goals for Phases 1–6. See [the hosting guide](doc
 | 7.7 | [Atmosphere and volumetric light](#atmosphere-and-volumetric-light) | Playable |
 | 7.8 | [Water and swimming](#water-and-swimming) | Playable |
 | 7.9 | Biomes and weather | In progress |
-| 7.9.1 | [Seeded climate, terrain and biome vegetation](#exploring-biomes) | Playable |
+| 7.9.1 | [Seeded climate, sloped terrain and biome vegetation](#exploring-biomes) | Playable |
 | 7.9.2 | [Weather shared by players in the same region](#regional-weather) | Playable |
 | 7.9.3 | Wind and vegetation movement during weather changes | Next |
 | 7.9.4 | Material response to weather | Planned |

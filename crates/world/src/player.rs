@@ -112,6 +112,14 @@ impl Player {
         Self::with_dimensions(feet.into(), MAX.x, MAX.y)
     }
 
+    /// Center the player on a solid cell with clear headroom. The uphill
+    /// edge of the footprint can be higher than the middle of a ramp.
+    pub fn standing_on(world: &World, cell: I64Vec3) -> Self {
+        let mut player = Self::new(Position::new(cell, Vec3::new(0.5, 1., 0.5)));
+        player.grounded = player.move_vertical(world, -1.);
+        player
+    }
+
     /// The same swept ramp and wall collision serves every grounded creature.
     pub(crate) fn with_dimensions(feet: Position, radius: f32, height: f32) -> Self {
         Self {
@@ -712,6 +720,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn landing_on_slopes_matches_the_first_physics_step() {
+        let mut world = World::default();
+        let ground = I64Vec3::new(1 << 60, -16, -(1 << 60));
+        for shape in Shape::ALL {
+            for facing in [0, 4, 8, 12] {
+                let surface = Block::shaped(Block::SNOW.id(), 0, facing, shape).unwrap();
+                world.set(ground, surface);
+                let mut player = Player::standing_on(&world, ground);
+                let start = player.feet.relative_to(ground);
+                assert!(player.grounded && !player.overlaps_block(ground, surface));
+                if shape != Shape::Cube {
+                    assert!(start.y > surface.surface_height(0.5, 0.5) && start.y < 1.);
+                }
+                player.step(&world, Vec3::ZERO, false, false, 1. / 60.);
+                assert!(player.grounded);
+                assert!(player.feet.relative_to(ground).abs_diff_eq(start, EPS));
+            }
+        }
+    }
+
+    #[test]
+    fn both_respawn_paths_settle_on_edited_slopes() {
+        let mut world = World::default();
+        let ramp = Block::SAND.with_shape(Shape::LowRamp).unwrap();
+        world.set(I64Vec3::new(0, 5, 10), ramp);
+        assert!(
+            world
+                .safe_spawn(false)
+                .abs_diff_eq(vec3(0.5, 5.4, 10.5), EPS)
+        );
+        // A roof makes the original spawn unsafe. The fallback selects its top.
+        world.set(I64Vec3::new(0, 7, 10), ramp);
+        assert!(
+            world
+                .safe_spawn(false)
+                .abs_diff_eq(vec3(0.5, 7.4, 10.5), EPS)
+        );
     }
 
     #[test]

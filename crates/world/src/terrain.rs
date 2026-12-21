@@ -1,9 +1,10 @@
-//! Version 8 of the seeded landscape. Generation only reads world coordinates
+//! Version 9 of the seeded landscape. Generation only reads world coordinates
 //! and the seed, never the load order or contents of neighboring columns.
 mod climate;
 pub(super) mod crown;
 mod flora;
 pub(crate) mod habitat;
+mod relief;
 
 pub use climate::{Biome, Climate, climate};
 
@@ -37,19 +38,25 @@ impl World {
     pub fn safe_spawn(&self, opposite: bool) -> Vec3 {
         let home = spawn(opposite);
         let z = home.z.floor() as i64;
+        let feet = |p| {
+            crate::player::Player::standing_on(self, p)
+                .feet
+                .relative_to(I64Vec3::ZERO)
+        };
         let clear = |p: I64Vec3| {
             self.solid(p) && !self.solid(p + I64Vec3::Y) && !self.solid(p + 2 * I64Vec3::Y)
         };
         for x in [0, 1, -1, 2, -2, 3, -3] {
-            if clear(i64vec3(x, 5, z)) {
-                return home + Vec3::X * x as f32;
+            let p = i64vec3(x, 5, z);
+            if clear(p) {
+                return feet(p);
             }
         }
         for dz in 0..=12 {
             for x in -12..=12 {
                 let col_z = z + if opposite { -dz } else { dz };
                 if let Some(y) = self.surface_y(x, col_z) {
-                    return vec3(x as f32 + 0.5, (y + 1) as f32, col_z as f32 + 0.5);
+                    return feet(i64vec3(x, y, col_z));
                 }
             }
         }
@@ -75,15 +82,10 @@ impl World {
         let surface: [Surface; (SIDE * SIDE) as usize] = std::array::from_fn(|i| {
             let (x, z) = (i % SIDE as usize, i / SIDE as usize);
             let p = origin + i64vec2(x as i64, z as i64);
-            let (site, top) = terrain.surface_piece(
-                p,
-                [
-                    lattice[z][x],
-                    lattice[z][x + 1],
-                    lattice[z + 1][x + 1],
-                    lattice[z + 1][x],
-                ],
-            );
+            let (site, top) = terrain.surface_piece(p, |q| {
+                let d = q - origin;
+                lattice[d.y as usize][d.x as usize]
+            });
             let soil = 1 + (terrain.hash(p, 41) % 2) as i64;
             let subsoil = match site.biome {
                 Biome::Desert | Biome::Coast => Block::SANDSTONE,
@@ -148,7 +150,8 @@ impl World {
                 s.height,
                 origin.y + i as i64 / SIDE,
             );
-            terrain.understory(self, ground, s.biome);
+            let gentle = lattice[i / SIDE as usize][i % SIDE as usize].gentle;
+            terrain.understory(self, ground, s.biome, gentle);
         }
         // Player edits take precedence over terrain and decorations, even if a
         // change targets a high, otherwise empty chunk or removes a tree.
@@ -172,27 +175,6 @@ struct Surface {
 struct Terrain(u32);
 
 impl Terrain {
-    /// Corners run clockwise from the north-west. One-block rises fit in one
-    /// surface piece. Keep the original column height at cliffs and saddles
-    /// where no single ramp or corner can join all edges.
-    fn surface_piece(&self, p: I64Vec2, corners: [climate::Point; 4]) -> (Climate, Block) {
-        let nw = corners[0];
-        if let Some((height, top)) = beach(p) {
-            return (nw.at(height), top);
-        }
-        let heights = corners.map(|point| point.elevation);
-        let high = *heights.iter().max().unwrap();
-        if heights.iter().all(|&y| high - y <= 1) {
-            let site = nw.at(high);
-            let shape = heights.map(|y| u8::from(y == high));
-            if let Some(top) = Block::from_heights(self.ground(p, site), shape) {
-                return (site, top);
-            }
-        }
-        let site = nw.at(nw.elevation);
-        (site, self.ground(p, site))
-    }
-
     fn hash(&self, p: I64Vec2, channel: i64) -> u32 {
         noise(i64vec3(p.x, channel ^ i64::from(self.0), p.y))
     }
@@ -315,14 +297,14 @@ mod tests {
     use glam::Vec3Swizzles;
 
     #[test]
-    fn seeded_landscape_v8_is_reproducible() {
+    fn seeded_landscape_v9_is_reproducible() {
         // Include vegetation so the client and server agree on every cell.
         for (seed, column, expected) in [
             (42, i64vec2(0, 0), 0x8054_4779_5307_e18d),
             (42, i64vec2(11, 0), 0xf56c_1713_1ba7_84da),
-            (42, i64vec2(2, -8), 0xfd6a_ec71_c9d8_b56a),
-            (u32::MAX, i64vec2(-62_500, 62_499), 0x3a96_1ce3_fe09_dd98),
-            (74_890, i64vec2(2718, -3141), 0x8065_08a3_8772_784f),
+            (42, i64vec2(2, -8), 0xe3a4_c59c_4df8_f025),
+            (u32::MAX, i64vec2(-62_500, 62_499), 0xa581_f141_1086_3610),
+            (74_890, i64vec2(2718, -3141), 0x619b_fe85_a4a0_cfb8),
             (42, i64vec2(1 << 52, -(1 << 55)), 0xb8c2_f87d_8a01_8845),
         ] {
             let mut world = World::seeded(seed);

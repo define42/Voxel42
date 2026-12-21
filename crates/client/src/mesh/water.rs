@@ -206,7 +206,7 @@ mod tests {
     use super::*;
     use crate::{lighting::Light, mesh::build_chunk};
     use glam::{I64Vec3, i64vec3};
-    use voxel42_world::{SIDE, World};
+    use voxel42_world::{SIDE, WATER_LEVEL, World};
 
     #[test]
     fn only_exposed_water_faces_cross_a_chunk_border() {
@@ -296,16 +296,48 @@ mod tests {
     }
 
     #[test]
+    fn shallow_coast_and_marsh_join_across_a_seam_without_a_water_cell() {
+        let mut world = World::seeded(42);
+        let low = i64vec3(SIDE - 1, WATER_LEVEL, 0);
+        let high = low + I64Vec3::X;
+        // The bed climbs east from 0 through 1/2 to 1. The waterline
+        // crosses the upper piece three quarters of the way along it.
+        world.set(
+            low,
+            Block::from_shallow(Block::SAND, [0, 1, 1, 0], false).unwrap(),
+        );
+        world.set(
+            high,
+            Block::from_shallow(Block::MUD, [1, 2, 2, 1], false).unwrap(),
+        );
+        let seam = SIDE as f32;
+        for (p, side, xs) in [(low, 0, [seam - 1., seam]), (high, 1, [0., 0.75])] {
+            let key = voxel42_world::chunk_of(p);
+            let lights = LightMap::build(&world, key);
+            let water = build_chunk(&world, key, &lights).2;
+            assert_eq!(world.water_height(p), 0.875);
+            assert!(water.iter().all(|v| v.material[2] != side));
+            let top: Vec<_> = water.iter().filter(|v| v.material[2] == 2).collect();
+            assert_eq!(top.len(), 4);
+            for x in xs {
+                assert_eq!(top.iter().filter(|v| v.position[0] == x).count(), 2);
+            }
+            for v in top {
+                assert_eq!(v.position[1], WATER_LEVEL as f32 + 0.875);
+                assert_eq!(v.visibility()[0], 15);
+                assert_eq!(v.grain[0], 0, "foam on seam");
+            }
+        }
+    }
+
+    #[test]
     fn seed_42_beach_has_no_water_wall_or_foam_at_the_grid_line() {
         let mut world = World::seeded(42);
         let p = i64vec3(2, 3, -447);
         let key = voxel42_world::chunk_of(p);
         world.load_column(glam::i64vec2(key.x, key.z));
         let local = (p - key * SIDE).as_ivec3();
-        let bed = world.get(p + I64Vec3::Z);
         assert_eq!(world.get(p), Block::WATER);
-        assert_eq!(bed.material(), Block::SAND);
-        assert_eq!(bed.shape(), Shape::Ramp);
         let lights = LightMap::build(&world, key);
         let neighbors = Neighbors::new(&world, key);
         let mut faces = Vec::new();
@@ -313,16 +345,24 @@ mod tests {
         assert!(faces.iter().all(|v| v.material[2] != 4));
         let top = faces.iter().find(|v| v.material[2] == 2).unwrap();
         assert_eq!(top.grain[0] & 8, 0);
-        faces.clear();
-        neighbors.liquid(&mut faces, &lights, local + IVec3::Z, bed);
-        assert!(faces.iter().all(|v| v.material[2] != 5));
-        let surface: Vec<_> = faces.iter().filter(|v| v.material[2] == 2).collect();
-        assert_eq!(surface.len(), 4);
-        for v in surface {
-            let point = Vec3::from_array(v.position) - local.as_vec3();
-            assert_eq!(point.y, 0.875);
-            assert!(point.z == 1. || point.z == 1.875);
-            assert_eq!(v.visibility()[0], 15);
+        // The beach rises half a block per cell. The lower ramp is fully
+        // wet and the upper one reaches the waterline at Z = 2.75.
+        for (dz, shape, end) in [(1, Shape::LowRamp, 2.), (2, Shape::HighRamp, 2.75)] {
+            let bed = world.get(p + dz * I64Vec3::Z);
+            assert_eq!(bed.material(), Block::SAND);
+            assert_eq!(bed.shape(), shape);
+            faces.clear();
+            neighbors.liquid(&mut faces, &lights, local + dz as i32 * IVec3::Z, bed);
+            assert!(faces.iter().all(|v| v.material[2] != 5));
+            let surface: Vec<_> = faces.iter().filter(|v| v.material[2] == 2).collect();
+            assert_eq!(surface.len(), 4);
+            for v in surface {
+                let point = Vec3::from_array(v.position) - local.as_vec3();
+                assert_eq!(point.y, 0.875);
+                assert!(point.z == dz as f32 || point.z == end);
+                assert_eq!(v.visibility()[0], 15);
+                assert_eq!(v.grain[0] & 4, 0);
+            }
         }
     }
 

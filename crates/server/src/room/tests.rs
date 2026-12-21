@@ -273,8 +273,7 @@ fn incompatible_saves_are_rejected_without_writing() {
     let path = std::env::temp_dir().join(format!("voxel42-format-{}.sqlite3", std::process::id()));
     for version in [WORLD_VERSION - 1, WORLD_VERSION + 1] {
         let room = Room::open(&path, 123).unwrap();
-        // A grass ramp in version 7 has the same value as snow in version 8.
-        // The format guard must fire before interpreting this valid ID.
+        // Even a well-formed edit belongs to its original terrain generator.
         room.db
             .execute("INSERT INTO edits(x,y,z,value) VALUES (0, 6, 8, 11)", [])
             .unwrap();

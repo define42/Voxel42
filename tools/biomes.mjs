@@ -32,23 +32,28 @@ try {
     window.visit = (x, z) => {
       resize(96, 64);
       if (!game.visit(x, z)) throw Error("Location unavailable");
+      const feet = () => Number(game.block()[1]) + game.pose()[1];
+      const height = feet();
+      if (!game.frame(1 / 60, 0, 0, false, false) || Math.abs(height - feet()) > 1e-5) {
+        throw Error("Biome visit did not land directly on the surface");
+      }
       game.set_time_of_day(160);
       for (let i = 0; i < 80 && game.stats()[3]; i++) draw();
       if (game.stats()[3]) throw Error("Stream did not finish");
       resize(innerWidth, innerHeight);
       draw();
-      return { climate: Array.from(game.climate()), block: Array.from(game.block()), triangles: game.stats()[2] };
+      return { climate: Array.from(game.climate()), block: Array.from(game.block()), height, triangles: game.stats()[2] };
     };
     return Array.from(game.biome_sites());
   }, webgpu);
   assert.equal(sites.length, 30);
   for (let i = 0; i < sites.length; i += 3) {
     const [id, x, z] = sites.slice(i, i + 3);
-    const { climate, block, triangles } = await page.evaluate(([x, z]) => window.visit(x, z), [x, z]);
+    const { climate, block, height, triangles } = await page.evaluate(([x, z]) => window.visit(x, z), [x, z]);
     assert.equal(Number(id), i / 3);
     assert.equal(climate[0], Number(id));
     assert.deepEqual([block[0], block[2]], [x, z]);
-    assert.ok(block[1] > climate[3] && climate[3] >= 3);
+    assert.ok(height > climate[3] && climate[3] >= 3);
     assert.ok(triangles > 0);
     for (const index of [1, 2, 4, 5]) assert.ok(climate[index] >= 0 && climate[index] <= 100);
     console.log("Site", Number(id), block.join(), "climate", climate.join(), "triangles", triangles);
