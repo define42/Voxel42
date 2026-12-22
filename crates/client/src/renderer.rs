@@ -172,6 +172,8 @@ pub struct Renderer {
     pub weather: Weather,
     terrain_revision: u64,
     air: air::Air,
+    pub animate_grass: bool,
+    pub animate_leaves: bool,
     pub volumetrics: bool,
     shadows: shadows::Shadows,
     revision: u64,
@@ -485,6 +487,8 @@ impl Renderer {
             revision: 0,
             bloom: true,
             air,
+            animate_grass: true,
+            animate_leaves: true,
             volumetrics: true,
             cast_shadows: true,
             exposure: 1.,
@@ -776,6 +780,12 @@ impl Renderer {
             field.extend(f32::from(self.reflections)),
             sky.air(eye).extend(f32::from(rays)),
             glam::vec4(weather.cloud, weather.rain, weather.snow, weather.fog),
+            glam::vec4(
+                f32::from(self.animate_grass),
+                f32::from(self.animate_leaves),
+                0.,
+                0.,
+            ),
         ];
         use CurrentSurfaceTexture::*;
         let frame = match self.surface.get_current_texture() {

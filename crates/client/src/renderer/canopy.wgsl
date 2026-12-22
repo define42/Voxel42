@@ -31,7 +31,8 @@ fn leaf_color(row: f32, t: f32) -> vec3f {
 
 // Both waves make whole turns over the 256-block pattern wrap. Sprig tips
 // follow the same wind as the pigment below them. The solid shell stays put.
-fn leaf_wind(p: vec3f) -> vec3f {
+fn plant_wind(p: vec3f, enabled: f32) -> vec3f {
+    if enabled == 0. { return vec3f(0.); }
     let a = p * (6.2831853 / 256.);
     let time = camera.eye_time.w;
     let gust = sin(1.65 * time + dot(a, vec3f(22., 3., 11.)));
@@ -48,7 +49,7 @@ fn sprig_offset(origin: vec3f, pos: vec3f, grain: vec2i) -> vec3f {
     let along = axis * dot(pos, axis);
     let rotated = along + (pos - along) * cos(turn) + cross(axis, pos) * sin(turn);
     let fade = 1. - smoothstep(11., 18., length(origin - camera.eye_time.xyz));
-    return (rotated * (0.88 + 0.20 * seed) + leaf_wind(anchor) * (f32(grain.x) * 0.001)) * fade;
+    return (rotated * (0.88 + 0.20 * seed) + plant_wind(anchor, camera.animation.y) * (f32(grain.x) * 0.001)) * fade;
 }
 
 fn sprig_surface(tile: vec2f, uv: vec2f, footprint: f32) -> Surface {
@@ -132,7 +133,7 @@ fn leaf_layer(under: Field, p: vec3f, row: f32, u: vec3f, v: vec3f,
 }
 
 fn canopy(point: vec3f, row: f32, footprint: f32) -> Surface {
-    let p = point - leaf_wind(point) * (1. - smoothstep(0.045, 0.15, footprint));
+    let p = point - plant_wind(point, camera.animation.y) * (1. - smoothstep(0.045, 0.15, footprint));
     let shade = grain_noise(p.xz + vec2f(0.5, -0.75) * p.y);
     let dapple = grain_noise(vec2f(3. * p.x + 4. * p.z, 4. * p.y - 2. * p.x + p.z));
     let broad = 0.42 * (shade.x - 0.5);

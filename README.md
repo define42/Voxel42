@@ -274,6 +274,8 @@ Look straight down to see the shallows, then lower your viewing angle to see the
 
 Visit the [meadow](http://localhost:8080/?seed=42&x=-125&z=44) or the [savanna](http://localhost:8080/?seed=42&x=-47&z=-103). Look across a hillside to see the breeze pass through short green blades or golden straw. The tips bend with the trees, moving a little farther in rain and snow. The roots stay on the ground, even on a sloping corner.
 
+Open **M → Lighting and weather** to turn off **Grass and straw animation** or **Leaf animation** independently. The first also controls long grass, reeds and wheat. The second covers trees and bushes. Both settings start on and are saved on this device.
+
 ![The meadow before and after adding short grass, with views of a grassy slope and golden straw](docs/grass.jpg)
 
 Short grass is part of the ground. You can build and plant through it. The taller **Long grass** clumps grow separately and can still be harvested one at a time. When you cut a clump, the short blades underneath remain.
