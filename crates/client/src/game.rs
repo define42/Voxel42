@@ -225,6 +225,9 @@ impl Game {
     pub fn set_reflections(&mut self, enabled: bool) {
         self.renderer.reflections = enabled;
     }
+    pub fn set_short_grass(&mut self, visible: bool) {
+        self.renderer.show_short_grass = visible;
+    }
     pub fn set_vegetation_animation(&mut self, grass: bool, leaves: bool) {
         self.renderer.animate_grass = grass;
         self.renderer.animate_leaves = leaves;

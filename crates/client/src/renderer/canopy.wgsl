@@ -49,7 +49,7 @@ fn sprig_offset(origin: vec3f, pos: vec3f, grain: vec2i) -> vec3f {
     let along = axis * dot(pos, axis);
     let rotated = along + (pos - along) * cos(turn) + cross(axis, pos) * sin(turn);
     let fade = 1. - smoothstep(11., 18., length(origin - camera.eye_time.xyz));
-    return (rotated * (0.88 + 0.20 * seed) + plant_wind(anchor, camera.animation.y) * (f32(grain.x) * 0.001)) * fade;
+    return (rotated * (0.88 + 0.20 * seed) + plant_wind(anchor, camera.vegetation.y) * (f32(grain.x) * 0.001)) * fade;
 }
 
 fn sprig_surface(tile: vec2f, uv: vec2f, footprint: f32) -> Surface {
@@ -133,7 +133,7 @@ fn leaf_layer(under: Field, p: vec3f, row: f32, u: vec3f, v: vec3f,
 }
 
 fn canopy(point: vec3f, row: f32, footprint: f32) -> Surface {
-    let p = point - plant_wind(point, camera.animation.y) * (1. - smoothstep(0.045, 0.15, footprint));
+    let p = point - plant_wind(point, camera.vegetation.y) * (1. - smoothstep(0.045, 0.15, footprint));
     let shade = grain_noise(p.xz + vec2f(0.5, -0.75) * p.y);
     let dapple = grain_noise(vec2f(3. * p.x + 4. * p.z, 4. * p.y - 2. * p.x + p.z));
     let broad = 0.42 * (shade.x - 0.5);

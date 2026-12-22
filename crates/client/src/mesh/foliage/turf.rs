@@ -143,6 +143,16 @@ mod tests {
     use voxel42_world::{Shape, World, player::Position};
 
     #[test]
+    fn short_grass_filter_keeps_garden_plants() {
+        for kind in KINDS {
+            assert!(Plant::turf(IVec3::ZERO, kind).is_turf());
+        }
+        for (species, ground) in crate::mesh::plant::appearances() {
+            assert!(!Plant::new(IVec3::ZERO, species, ground).is_turf());
+        }
+    }
+
+    #[test]
     fn corner_codes_follow_every_upright_fold_across_negative_coordinates() {
         let local = IVec3::splat(15);
         for b in KINDS {

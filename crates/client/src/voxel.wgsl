@@ -11,7 +11,7 @@ struct Camera {
     volume: vec4f, // integer eye offset inside reflection field and enable flag
     air: vec4f, // wind-relative wrapped XZ, eye height, volumetric light enabled
     weather: vec4f, // cloud cover, rain, snow, fog
-    animation: vec4f, // grass and straw, leaves, unused, unused
+    vegetation: vec4f, // grass motion, leaf motion, short grass visibility, unused
     shadow_vp: array<mat4x4f, 3>,
     shadow_ranges: vec4f, // three radial splits, inverse tile size
 }
@@ -144,8 +144,8 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
             // Keep roots fixed. All faces of a blade bend in unison.
             // Each growth stage repeats the five atlas rows starting at flower.
             let species = (material.w - 19) % 5;
-            let motion = select(1., camera.animation.y, species == 2); // bush
-            let enabled = select(motion, camera.animation.x, species >= 3); // wheat, long grass
+            let motion = select(1., camera.vegetation.y, species == 2); // bush
+            let enabled = select(motion, camera.vegetation.x, species >= 3); // wheat, long grass
             let breeze = plant_wind(phase + vec3f(xz.x, 0., xz.y), enabled).xz;
             let bent = xz + breeze * pos.y * pos.y * (f32(grain.x) * 0.032);
             p = vec3f(bent.x, pos.y, bent.y);

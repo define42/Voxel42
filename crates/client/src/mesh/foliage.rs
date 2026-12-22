@@ -48,6 +48,10 @@ impl Plant {
         }
     }
 
+    pub fn is_turf(self) -> bool {
+        usize::from(self.variant) >= TURF
+    }
+
     pub fn offset(self) -> Vec3 {
         Vec3::from_array(self.local.map(f32::from)) / 16.
     }
@@ -57,7 +61,7 @@ impl Plant {
     /// one-cell lighting margin belong to the chunk containing the solid.
     pub fn visible(self, view: &View, base: Vec3, eye: Vec3) -> Option<(usize, Vec3, IVec3)> {
         let variant = usize::from(self.variant);
-        if variant >= TURF {
+        if self.is_turf() {
             return self.visible_turf(view, base, eye);
         }
         let local = self.offset();

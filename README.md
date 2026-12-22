@@ -274,7 +274,9 @@ Look straight down to see the shallows, then lower your viewing angle to see the
 
 Visit the [meadow](http://localhost:8080/?seed=42&x=-125&z=44) or the [savanna](http://localhost:8080/?seed=42&x=-47&z=-103). Look across a hillside to see the breeze pass through short green blades or golden straw. The tips bend with the trees, moving a little farther in rain and snow. The roots stay on the ground, even on a sloping corner.
 
-Open **M → Lighting and weather** to turn off **Grass and straw animation** or **Leaf animation** independently. The first also controls long grass, reeds and wheat. The second covers trees and bushes. Both settings start on and are saved on this device.
+Open **M → Lighting and weather** and uncheck **Show short grass and straw** to hide the small blades on green and dry grass blocks. Planted grass and crops stay visible.
+
+**Grass and straw animation** controls the sway of short grass, long grass, reeds and wheat. **Leaf animation** controls trees and bushes. All three settings start on and are saved on this device.
 
 ![The meadow before and after adding short grass, with views of a grassy slope and golden straw](docs/grass.jpg)
 

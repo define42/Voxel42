@@ -172,6 +172,7 @@ pub struct Renderer {
     pub weather: Weather,
     terrain_revision: u64,
     air: air::Air,
+    pub show_short_grass: bool,
     pub animate_grass: bool,
     pub animate_leaves: bool,
     pub volumetrics: bool,
@@ -487,6 +488,7 @@ impl Renderer {
             revision: 0,
             bloom: true,
             air,
+            show_short_grass: true,
             animate_grass: true,
             animate_leaves: true,
             volumetrics: true,
@@ -783,7 +785,7 @@ impl Renderer {
             glam::vec4(
                 f32::from(self.animate_grass),
                 f32::from(self.animate_leaves),
-                0.,
+                f32::from(self.show_short_grass),
                 0.,
             ),
         ];
@@ -875,6 +877,9 @@ impl Renderer {
                     {
                         let lights = self.lighting.map(world, chunk_of(origin.block));
                         for plant in &chunk.plants {
+                            if !self.show_short_grass && plant.is_turf() {
+                                continue;
+                            }
                             if let Some((model, position, sample)) =
                                 plant.visible(&frustum, base, eye.offset)
                             {

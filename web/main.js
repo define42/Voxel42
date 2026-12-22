@@ -171,6 +171,7 @@ async function boot() {
   const performancePanel = monitor(game, distance, bar);
   const bloom = el("bloom"), shadows = el("shadows"), exposure = el("exposure");
   const reflections = el("reflections"), sunPosition = el("sun-position");
+  const shortGrass = el("short-grass");
   const grassAnimation = el("grass-animation"), leafAnimation = el("leaf-animation");
   const volumetrics = el("volumetrics");
   const weather = el("weather");
@@ -196,6 +197,7 @@ async function boot() {
     if (typeof saved?.shadows === "boolean") shadows.checked = saved.shadows;
     if (typeof saved?.reflections === "boolean") reflections.checked = saved.reflections;
     if (typeof saved?.volumetrics === "boolean") volumetrics.checked = saved.volumetrics;
+    if (typeof saved?.shortGrass === "boolean") shortGrass.checked = saved.shortGrass;
     if (typeof saved?.grassAnimation === "boolean") grassAnimation.checked = saved.grassAnimation;
     if (typeof saved?.leafAnimation === "boolean") leafAnimation.checked = saved.leafAnimation;
     if (Number.isFinite(saved?.exposure)) exposure.value = saved.exposure;
@@ -205,6 +207,7 @@ async function boot() {
     game.set_reflections(reflections.checked);
     volumetrics.disabled = !shadows.checked;
     el("rays-help").hidden = shadows.checked;
+    game.set_short_grass(shortGrass.checked);
     game.set_vegetation_animation(grassAnimation.checked, leafAnimation.checked);
     game.set_volumetrics(volumetrics.checked);
     game.set_effects(bloom.checked, shadows.checked, exposure.valueAsNumber);
@@ -225,6 +228,7 @@ async function boot() {
       try {
         localStorage.setItem(graphicsKey, JSON.stringify({
           bloom: bloom.checked, shadows: shadows.checked, reflections: reflections.checked,
+          shortGrass: shortGrass.checked,
           grassAnimation: grassAnimation.checked, leafAnimation: leafAnimation.checked,
           volumetrics: volumetrics.checked, exposure: exposure.valueAsNumber,
         }));
