@@ -9,7 +9,7 @@ fn air_horizon(ray: vec3f) -> vec3f {
     let w = camera.weather;
     let grey = mix(vec3f(0.044,0.076,0.125),vec3f(0.63,0.75,0.86),camera.cycle.w);
     let deck = grey * (1.-0.45*w.y+0.19*w.z);
-    return mix(clear,deck,max(0.88*w.x,w.w));
+    return mix(clear,deck,max(0.88*cloud_cover(),w.w));
 }
 
 fn clear_day(ray: vec3f, mu: f32, high: f32, horizon: vec3f) -> vec3f {
@@ -99,8 +99,8 @@ fn sky(ray: vec3f) -> vec3f {
     }
     // Veil the solar disc and stars even behind a gap in a thick deck.
     let fog = camera.weather.w * air_density(camera.air.z);
-    c = mix(c,horizon,smoothstep(0.,1.,max(camera.weather.x,0.8*fog)));
-    if ray.y > 0.045 { c = cloud_layer(ray,high,c,horizon); }
+    c = mix(c,horizon,smoothstep(0.,1.,max(cloud_cover(),0.8*fog)));
+    if camera.weather.x >= 0. && ray.y > 0.045 { c = cloud_layer(ray,high,c,horizon); }
     c = mix(c,horizon,fog * (1. - 0.35*smoothstep(0.,0.68,ray.y)));
     return c;
 }

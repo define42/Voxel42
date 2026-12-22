@@ -229,6 +229,9 @@ impl Game {
         self.renderer
             .set_terrain_lighting(&self.world, ambient_occlusion, leaf_transmission);
     }
+    pub fn set_clouds(&mut self, visible: bool) {
+        self.renderer.show_clouds = visible;
+    }
     pub fn set_fog(&mut self, visible: bool) {
         self.renderer.show_fog = visible;
     }

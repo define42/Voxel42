@@ -10,7 +10,7 @@ struct Camera {
     cycle: vec4f, // solar direction, day fraction
     volume: vec4f, // integer eye offset inside reflection field and enable flag
     air: vec4f, // wind-relative wrapped XZ, eye height, volumetric light enabled
-    weather: vec4f, // cloud cover, rain, snow, fog
+    weather: vec4f, // cloud cover (negative hides clouds), rain, snow, fog
     grass_motion: f32,
     leaf_motion: f32,
     show_short_grass: f32,
@@ -208,6 +208,10 @@ fn noise(p: vec2f) -> f32 {
 
 const peach = vec3f(1.,0.68,0.52);
 
+fn cloud_cover() -> f32 {
+    return max(0., camera.weather.x);
+}
+
 // The shadow maps track whichever light is above the horizon. Both the sun
 // and moon fade out before the maps switch direction at dawn and dusk.
 fn direct_power() -> f32 {
@@ -215,14 +219,14 @@ fn direct_power() -> f32 {
     let power = smoothstep(0., 0.145, h) + 0.115 * smoothstep(0., 0.27, -h);
     // Apply the same transmission to shadows, specular glints and shafts.
     let w = camera.weather;
-    return power * (1.-0.86*w.x) * (1.-0.86*max(w.y,w.z)) * (1.-0.82*w.w);
+    return power * (1.-0.86*cloud_cover()) * (1.-0.86*max(w.y,w.z)) * (1.-0.82*w.w);
 }
 
 // Scattered skylight is blue-grey under rain and brighter under snow.
 // Keep local emitters and the light inside sealed rooms independent.
 fn sky_filter() -> vec3f {
     let w = camera.weather;
-    let overcast = vec3f(1.) - vec3f(0.13,0.07,0.04) * w.x;
+    let overcast = vec3f(1.) - vec3f(0.13,0.07,0.04) * cloud_cover();
     return overcast - vec3f(0.24,0.19,0.12) * w.y + vec3f(0.22,0.18,0.16) * w.z;
 }
 

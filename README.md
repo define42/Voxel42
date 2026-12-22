@@ -174,6 +174,8 @@ Rain at the crossing can turn to snow as you travel into colder country. Clouds 
 
 **Nearby players share the weather.** Every 96 blocks the game samples the original climate to decide how wet or cold the region is. Forecasts blend gradually between neighboring regions and repeat each [20-minute day](#day-and-night). On seed 42 at noon it rains at the crossing, snows at X −168, Z 176 and stays dry in the desert at X 96, Z 96. Check **F3** for local conditions.
 
+Uncheck **M → Lighting and weather → Show clouds** to hide clouds in the sky and reflections and remove their dimming effect. This preference is saved on your device. Rain, snow and fog still follow the forecast.
+
 Uncheck **M → Lighting and weather → Show fog** to remove distance haze and weather fog on this device. This also makes the edge of the loaded terrain visible. Rain, snow, clouds and light shafts keep their own settings. The shared forecast stays the same.
 
 **Try it in single-player.** Open **M → Lighting and weather → Weather** or use the local preview links for [clear skies](http://localhost:8080/?weather=clear), [clouds](http://localhost:8080/?weather=cloudy), [rain](http://localhost:8080/?weather=rain), [snow](http://localhost:8080/?weather=snow) and [fog](http://localhost:8080/?weather=fog). Select **Regional** to return to the current forecast. Time and weather previews work independently. Neither changes your save. Multiplayer always follows the shared forecast.

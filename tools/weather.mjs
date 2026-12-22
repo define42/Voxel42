@@ -46,6 +46,10 @@ try {
       game.preview_weather(preset);
       return draw(elapsed);
     };
+    window.setClouds = enabled => {
+      game.set_clouds(enabled);
+      return draw();
+    };
     window.setFog = enabled => {
       game.set_fog(enabled);
       return draw();
@@ -78,6 +82,11 @@ try {
   const cloudy = await shot("clouds", 165);
   assert.equal(cloudy.label, "Cloudy");
   assert.equal(cloudy.triangles, clear.triangles);
+  const overcast = await page.screenshot();
+  assert.deepEqual(await page.evaluate(() => setClouds(false)), cloudy);
+  assert.ok(!overcast.equals(await page.screenshot()), "Hiding clouds should change the view");
+  assert.deepEqual(await page.evaluate(() => setClouds(true)), cloudy);
+  assert.ok(overcast.equals(await page.screenshot()), "Restoring clouds should restore the view");
   const rain = await shot("rain", 100);
   assert.equal(rain.label, "Rain");
   assert.ok(rain.triangles > clear.triangles);

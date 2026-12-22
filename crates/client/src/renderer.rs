@@ -179,6 +179,7 @@ pub struct Renderer {
     pub weather: Weather,
     terrain_revision: u64,
     air: air::Air,
+    pub show_clouds: bool,
     pub show_fog: bool,
     pub show_short_grass: bool,
     pub animate_grass: bool,
@@ -497,6 +498,7 @@ impl Renderer {
             revision: 0,
             bloom: true,
             air,
+            show_clouds: true,
             show_fog: true,
             show_short_grass: true,
             animate_grass: true,
@@ -829,7 +831,8 @@ impl Renderer {
             field.extend(f32::from(self.reflections)),
             sky.air(eye).extend(f32::from(rays)),
             glam::vec4(
-                weather.cloud,
+                // Zero cover still draws fair-weather clouds. Negative skips the layer.
+                if self.show_clouds { weather.cloud } else { -1. },
                 weather.rain,
                 weather.snow,
                 if self.show_fog { weather.fog } else { 0. },
