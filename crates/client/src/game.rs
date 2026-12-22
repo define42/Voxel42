@@ -225,6 +225,10 @@ impl Game {
     pub fn set_reflections(&mut self, enabled: bool) {
         self.renderer.reflections = enabled;
     }
+    pub fn set_terrain_lighting(&mut self, ambient_occlusion: bool, leaf_transmission: bool) {
+        self.renderer
+            .set_terrain_lighting(&self.world, ambient_occlusion, leaf_transmission);
+    }
     pub fn set_fog(&mut self, visible: bool) {
         self.renderer.show_fog = visible;
     }

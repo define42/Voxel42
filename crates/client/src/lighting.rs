@@ -73,7 +73,9 @@ fn illuminate(natural: Vec3, rgb: Vec3) -> Vec3 {
 }
 
 pub fn affects_light(before: Block, after: Block) -> bool {
-    before.is_solid() != after.is_solid() || Light::emission(before) != Light::emission(after)
+    before.is_solid() != after.is_solid()
+        || before.is_foliage() != after.is_foliage()
+        || Light::emission(before) != Light::emission(after)
 }
 
 #[derive(PartialEq, Eq)]
@@ -106,6 +108,9 @@ impl LightMap {
 /// occupied height, including roofs thousands of empty blocks above a cave.
 #[derive(Default)]
 struct Solver {
+    leaf_transmission: bool,
+    // Highest leaf and highest opaque surface in each vertical shaft.
+    canopy: Vec<i32>,
     roof: Vec<i32>,
     solid: Vec<bool>,
     field: Vec<Light>,
@@ -159,6 +164,10 @@ impl Solver {
     fn prepare(&mut self, world: &World, origin: I64Vec2, size: I64Vec2) {
         let width = size.x as usize * N;
         let layer = width * size.y as usize * N;
+        self.canopy.clear();
+        if self.leaf_transmission {
+            self.canopy.resize(layer, (MIN_Y - 1) as i32);
+        }
         self.roof.clear();
         self.roof.resize(layer, (MIN_Y - 1) as i32);
         for dz in 0..size.y as usize {
@@ -177,11 +186,20 @@ impl Solver {
                             let roof = &mut self.roof[base + x + width * z];
                             if *roof < MIN_Y as i32 {
                                 let i = x + N * z;
-                                if let Some(y) =
-                                    (0..N).rev().find(|&y| blocks[i + y * N * N].is_solid())
-                                {
-                                    *roof = (key.y * SIDE) as i32 + y as i32;
+                                for y in (0..N).rev() {
+                                    let block = blocks[i + y * N * N];
+                                    if !block.is_solid() {
+                                        continue;
+                                    }
+                                    let height = (key.y * SIDE) as i32 + y as i32;
+                                    if self.leaf_transmission && block.is_foliage() {
+                                        let canopy = &mut self.canopy[base + x + width * z];
+                                        *canopy = (*canopy).max(height);
+                                        continue;
+                                    }
+                                    *roof = height;
                                     remaining -= 1;
+                                    break;
                                 }
                             }
                         }
@@ -230,8 +248,17 @@ impl Solver {
                                 let block = blocks.map_or(Block::AIR, |b| b[start + x]);
                                 if !block.is_solid() {
                                     self.solid[i] = false;
-                                    if bottom + h as i32 > self.roof[base + x] {
-                                        self.field[i] = Light::SKY;
+                                    let height = bottom + h as i32;
+                                    if height > self.roof[base + x] {
+                                        // Filter once per canopy. Level 14 brightens the ground
+                                        // without treating the shaft as exposed to direct sun.
+                                        self.field[i] = if self.leaf_transmission
+                                            && height < self.canopy[base + x]
+                                        {
+                                            Light::SKY.dim()
+                                        } else {
+                                            Light::SKY
+                                        };
                                     }
                                 } else {
                                     let source = Light::emission(block);
@@ -250,14 +277,17 @@ impl Solver {
         // Only the edges of direct sky seed the flood. Clear air straight
         // down a shaft is already at full intensity, regardless of depth.
         for i in layer..layer * (height - 1) {
-            if !self.solid[i]
-                && self.field[i] == Light::DARK
-                && [i - 1, i + 1, i - width, i + width]
+            if !self.solid[i] && self.field[i] == Light::DARK {
+                // Filtered shafts also light adjacent cave mouths.
+                let sky = [i - 1, i + 1, i - width, i + width]
                     .into_iter()
-                    .any(|j| self.field[j] == Light::SKY)
-            {
-                self.field[i] = Light(14);
-                self.queue.push(i);
+                    .map(|j| self.field[j].sky())
+                    .max()
+                    .unwrap();
+                if sky == 15 || (self.leaf_transmission && sky == 14) {
+                    self.field[i] = Light(u16::from(sky - 1));
+                    self.queue.push(i);
+                }
             }
         }
         let mut cursor = 0;
@@ -300,7 +330,13 @@ impl Solver {
 
 // Only an unobstructed shaft can transmit a change in direct sunlight all
 // the way down. Stop at the first unchanged blocker below the edit span.
-fn sunlight_floor(world: &World, xz: I64Vec2, bottom: i64, top: i64) -> i64 {
+fn sunlight_floor(
+    world: &World,
+    xz: I64Vec2,
+    bottom: i64,
+    top: i64,
+    leaf_transmission: bool,
+) -> i64 {
     let column = xz.div_euclid(I64Vec2::splat(SIDE));
     let local = xz - column * SIDE;
     let i = (local.x + SIDE * local.y) as usize;
@@ -315,7 +351,11 @@ fn sunlight_floor(world: &World, xz: I64Vec2, bottom: i64, top: i64) -> i64 {
         };
         for y in (0..N).rev() {
             let h = base + y as i64;
-            if (h < bottom || h > top) && blocks[i + y * N * N].is_solid() {
+            let block = blocks[i + y * N * N];
+            if (h < bottom || h > top)
+                && block.is_solid()
+                && !(leaf_transmission && block.is_foliage())
+            {
                 if h > top {
                     return bottom;
                 }
@@ -336,6 +376,15 @@ pub struct Lighting {
 }
 
 impl Lighting {
+    pub fn set_leaf_transmission(&mut self, enabled: bool) -> bool {
+        if self.solver.leaf_transmission == enabled {
+            return false;
+        }
+        self.solver.leaf_transmission = enabled;
+        self.maps.clear();
+        true
+    }
+
     pub fn cached(&self, key: I64Vec3) -> Option<&LightMap> {
         self.maps.get(&key.xz())?.get(&key.y)
     }
@@ -387,7 +436,9 @@ impl Lighting {
         }
         let mut regions = HashMap::new();
         for (xz, (bottom, top)) in spans {
-            let low = (sunlight_floor(world, xz, bottom, top) - REACH).div_euclid(SIDE);
+            let low = (sunlight_floor(world, xz, bottom, top, self.solver.leaf_transmission)
+                - REACH)
+                .div_euclid(SIDE);
             let high = (top + REACH).div_euclid(SIDE);
             let start = (xz - REACH).div_euclid(I64Vec2::splat(SIDE));
             let end = (xz + REACH).div_euclid(I64Vec2::splat(SIDE));
@@ -467,6 +518,36 @@ mod tests {
     }
 
     #[test]
+    fn canopy_filters_sky_but_solid_roofs_still_block_it() {
+        let mut world = World::default();
+        for x in -5..=5 {
+            for z in -5..=5 {
+                world.set(i64vec3(x, 32, z), Block::LEAVES);
+            }
+        }
+        let p = I64Vec3::ZERO;
+        let roof = i64vec3(0, 48, 0);
+        world.set(p, Block::AIR);
+        let mut lights = Lighting::default();
+        lights.load(&world, p.xz());
+        let shaded = lights.sample(&world, p);
+        assert!(shaded.sky() < 14);
+        assert!(lights.set_leaf_transmission(true));
+        lights.load(&world, p.xz());
+        assert_eq!(lights.sample(&world, p).sky(), 14);
+        assert!(!lights.set_leaf_transmission(true));
+        assert!(affects_light(Block::STONE, Block::AMBER));
+        for (block, expected) in [(Block::STONE, 13), (Block::AMBER, 14)] {
+            world.set(roof, block);
+            lights.relight(&world, &[roof], &mut HashSet::new());
+            assert_eq!(lights.sample(&world, p).sky(), expected);
+        }
+        assert!(lights.set_leaf_transmission(false));
+        lights.load(&world, p.xz());
+        assert_eq!(lights.sample(&world, p), shaded);
+    }
+
+    #[test]
     fn a_distant_roof_and_a_single_skylight_reach_the_bottom_of_the_world() {
         let mut world = World::default();
         for x in -16..=31 {
@@ -494,8 +575,11 @@ mod tests {
         assert_eq!(lights.sample(&world, floor), Light::DARK);
         // An intervening ceiling cuts off direct rays even after removing the roof.
         world.set(i64vec3(0, 100, 0), Block::STONE);
-        assert_eq!(sunlight_floor(&world, I64Vec2::ZERO, MAX_Y, MAX_Y), 101);
-        assert_eq!(sunlight_floor(&world, I64Vec2::ZERO, 12, 12), 12);
+        assert_eq!(
+            sunlight_floor(&world, I64Vec2::ZERO, MAX_Y, MAX_Y, false),
+            101
+        );
+        assert_eq!(sunlight_floor(&world, I64Vec2::ZERO, 12, 12, false), 12);
     }
 
     #[test]

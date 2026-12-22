@@ -111,8 +111,15 @@ struct Chunk {
 }
 
 impl Chunk {
-    fn upload(device: &Device, world: &World, key: I64Vec3, lights: &LightMap) -> Option<Self> {
-        let (vertices, plants, water) = mesh::build_chunk(world, key, lights);
+    fn upload(
+        device: &Device,
+        world: &World,
+        key: I64Vec3,
+        lights: &LightMap,
+        ambient_occlusion: bool,
+    ) -> Option<Self> {
+        let (vertices, plants, water) =
+            mesh::build_chunk_with_ao(world, key, lights, ambient_occlusion);
         if vertices.is_empty() && plants.is_empty() && water.is_empty() {
             return None;
         }
@@ -191,6 +198,7 @@ pub struct Renderer {
     offsets: Buffer,
     columns: HashMap<I64Vec2, Vec<Chunk>>,
     lighting: Lighting,
+    ambient_occlusion: bool,
     pub eye_light: Light,
     plants: Vec<PlantBatch>,
     players: HashMap<u32, Explorer>,
@@ -518,6 +526,7 @@ impl Renderer {
             indices,
             columns: HashMap::new(),
             lighting: Lighting::default(),
+            ambient_occlusion: true,
             eye_light: Light::SKY,
             players: HashMap::new(),
             monsters: monsters::Monsters::default(),
@@ -592,13 +601,45 @@ impl Renderer {
     pub fn update_column(&mut self, world: &World, column: I64Vec2) {
         self.terrain_changed();
         self.field.column_changed(column);
+        self.lighting.load(world, column);
+        self.mesh_column(world, column);
+    }
+
+    pub fn set_terrain_lighting(
+        &mut self,
+        world: &World,
+        ambient_occlusion: bool,
+        leaf_transmission: bool,
+    ) {
+        let relight = self.lighting.set_leaf_transmission(leaf_transmission);
+        if !relight && self.ambient_occlusion == ambient_occlusion {
+            return;
+        }
+        self.ambient_occlusion = ambient_occlusion;
+        if relight {
+            self.field.invalidate();
+        }
+        // Corner lighting is baked into the resident terrain vertices.
+        // Geometry is unchanged, so the existing shadow maps remain valid.
+        for column in self.columns.keys().copied().collect::<Vec<_>>() {
+            if relight {
+                self.lighting.load(world, column);
+            }
+            self.mesh_column(world, column);
+        }
+    }
+
+    fn mesh_column(&mut self, world: &World, column: I64Vec2) {
         let meshes = self.columns.entry(column).or_default();
         meshes.clear();
-        self.lighting.load(world, column);
         for key in world.column_keys(column) {
-            if let Some(chunk) =
-                Chunk::upload(&self.device, world, key, self.lighting.map(world, key))
-            {
+            if let Some(chunk) = Chunk::upload(
+                &self.device,
+                world,
+                key,
+                self.lighting.map(world, key),
+                self.ambient_occlusion,
+            ) {
                 meshes.push(chunk);
             }
         }
@@ -645,9 +686,13 @@ impl Renderer {
                 continue;
             }
             meshes.retain(|chunk| chunk.y != key.y);
-            if let Some(chunk) =
-                Chunk::upload(&self.device, world, key, self.lighting.map(world, key))
-            {
+            if let Some(chunk) = Chunk::upload(
+                &self.device,
+                world,
+                key,
+                self.lighting.map(world, key),
+                self.ambient_occlusion,
+            ) {
                 meshes.push(chunk);
             }
         }

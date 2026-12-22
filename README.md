@@ -186,11 +186,13 @@ Voxel42 supports only the current save format, terrain generator and multiplayer
 
 ### Lighting a shelter
 
+Open **M → Lighting and weather** and enable **Leaf light transmission** to brighten the ground under trees. Leaves filter skylight to level 14 of 15 and still cast directional shadows. Uncheck **Ambient occlusion** to remove extra shading where blocks meet. Both choices are saved on this device. By default, leaf transmission is off and ambient occlusion is on.
+
 Build a roof and walls around a space, then select **5** and place a **sun crystal**. Its turquoise light spreads through open cells, around corners and across chunk boundaries. Remove it with **Q**, then open a hole in the roof to compare the daylight. Press **F3** to see the skylight and red, green and blue levels at eye height. Each ranges from 0 to 15.
 
 ![A crystal lights a slate staircase while two skylights illuminate the planted beds in the cedar hall](docs/crystal-hall.png)
 
-The [lighting test](docs/testing.md#dynamic-lighting) builds this hall. Direct skylight reaches the bottom of an open shaft at full strength. Indirect skylight and crystal light lose one level per block. Plants let light through. For propagation, each solid piece, including a ramp or corner, blocks its whole cell. Directional shadows follow the slope geometry.
+The [lighting test](docs/testing.md#dynamic-lighting) builds this hall. Direct skylight reaches the bottom of an open shaft at full strength. Indirect skylight and crystal light lose one level per block. Plants let light through. By default each solid piece, including a ramp or corner, blocks its whole cell. Leaf light transmission lets vertical skylight through foliage only. Directional shadows follow the slope geometry.
 
 The client calculates light from the blocks in view and their neighbors. It stores four 4-bit channels separately from the 32-bit block. The server sends the time of day. Clients derive the light levels from the blocks, so a change in sunlight needs no extra save data or per-block messages.
 

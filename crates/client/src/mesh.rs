@@ -117,6 +117,7 @@ struct CornerLight {
 /// Cache the chunks needed by face and occlusion samples. Meshing a
 /// solid chunk now does 27 hash lookups instead of at least 24,576.
 struct Neighbors<'a> {
+    ambient_occlusion: bool,
     cells: [Option<&'a [Block]>; 27],
     sea_y: Option<i64>,
 }
@@ -124,6 +125,7 @@ struct Neighbors<'a> {
 impl<'a> Neighbors<'a> {
     fn new(world: &'a World, key: I64Vec3) -> Self {
         Self {
+            ambient_occlusion: true,
             sea_y: world
                 .seed()
                 .map(|_| voxel42_world::WATER_LEVEL - key.y * SIDE),
@@ -157,7 +159,11 @@ impl<'a> Neighbors<'a> {
     ) -> CornerLight {
         let cells = [outer, outer + du, outer + dv, outer + du + dv];
         let blocks = cells.map(|p| self.get(p));
-        let ao = self.accessibility(cells, blocks, point, recess);
+        let ao = if self.ambient_occlusion {
+            self.accessibility(cells, blocks, point, recess)
+        } else {
+            1.
+        };
         let closed = blocks[1].is_solid() && blocks[2].is_solid();
         // Sum integer levels so neighboring chunks give exactly the same
         // result even when they visit the four cells in a different order.
@@ -189,15 +195,26 @@ impl<'a> Neighbors<'a> {
 
 /// Keep every vertex relative to this chunk. Only the integer noise function
 /// uses the absolute cell, so crossing a chunk boundary never invalidates a mesh.
+#[cfg(test)]
 pub fn build_chunk(
     world: &World,
     key: I64Vec3,
     lights: &LightMap,
 ) -> (Vec<Vertex>, Vec<foliage::Plant>, Vec<Vertex>) {
+    build_chunk_with_ao(world, key, lights, true)
+}
+
+pub fn build_chunk_with_ao(
+    world: &World,
+    key: I64Vec3,
+    lights: &LightMap,
+    ambient_occlusion: bool,
+) -> (Vec<Vertex>, Vec<foliage::Plant>, Vec<Vertex>) {
     let mut water = Vec::new();
     let mut vertices = Vec::new();
     let mut plants = Vec::new();
-    let neighbors = Neighbors::new(world, key);
+    let mut neighbors = Neighbors::new(world, key);
+    neighbors.ambient_occlusion = ambient_occlusion;
     for (p, block) in world.blocks(key) {
         let local = (p - key * SIDE).as_ivec3();
         let wet = (block.is_water() || block.shape() != Shape::Cube)

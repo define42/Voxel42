@@ -96,6 +96,27 @@ mod tests {
     use voxel42_world::{SIDE, World, chunk_of};
 
     #[test]
+    fn disabling_occlusion_leaves_corner_lighting_unscaled() {
+        use crate::lighting::{Light, LightMap};
+        let mut world = World::default();
+        world.set(I64Vec3::ZERO, Block::GRASS);
+        world.set(i64vec3(1, 1, 0), Block::STONE);
+        let lights = LightMap::uniform(Light::SKY);
+        let corner = |enabled| {
+            crate::mesh::build_chunk_with_ao(&world, I64Vec3::ZERO, &lights, enabled)
+                .0
+                .into_iter()
+                .find(|v| v.face() == 0 && v.position == [1., 1., 0.])
+                .unwrap()
+        };
+        let shaded = corner(true);
+        let open = corner(false);
+        assert_eq!(open.visibility(), [15, 15]);
+        assert!(shaded.light[0] < open.light[0]);
+        assert!(shaded.night[2] < open.night[2]);
+    }
+
+    #[test]
     fn near_material_shades_more_than_a_hanging_or_thinner_piece() {
         let piece = |shape, roll| Block::shaped(Block::STONE.id(), 0, roll, shape).unwrap();
         let mut world = World::default();
