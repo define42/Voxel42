@@ -188,7 +188,9 @@ Voxel42 supports only the current save format, terrain generator and multiplayer
 
 ### Lighting a shelter
 
-Open **M → Lighting and weather** and enable **Leaf light transmission** to brighten the ground under trees. Leaves filter skylight to level 14 of 15 and still cast directional shadows. Uncheck **Ambient occlusion** to remove extra shading where blocks meet. Both choices are saved on this device. By default, leaf transmission is off and ambient occlusion is on.
+For even lighting under trees, open **M → Lighting and weather** and uncheck **Terrain shading**. This gives covered ground, interiors and caves the same skylight as open ground. It suspends ambient occlusion, leaf filtering, cascaded shadows and light shafts until you turn shading back on. Uncheck **Crystal lighting** separately to stop sun crystals glowing and lighting nearby surfaces. Both settings start on.
+
+For lighter shade while keeping directional shadows, enable **Leaf light transmission** to brighten the ground under trees. Leaves filter skylight to level 14 of 15 and still cast directional shadows. Uncheck **Ambient occlusion** to remove extra shading where blocks meet. Both choices are saved on this device. By default, leaf transmission is off and ambient occlusion is on.
 
 Build a roof and walls around a space, then select **5** and place a **sun crystal**. Its turquoise light spreads through open cells, around corners and across chunk boundaries. Remove it with **Q**, then open a hole in the roof to compare the daylight. Press **F3** to see the skylight and red, green and blue levels at eye height. Each ranges from 0 to 15.
 
@@ -241,6 +243,8 @@ The browser remembers exposure, bloom, shadows, block reflections and volumetric
 ### Day and night
 
 A full day takes **20 real minutes**. The sun rises in the east at 06:00 and sets in the west at 18:00. At dusk the stars appear, the moon takes over the shadows, and sun crystals keep lighting the ground around them.
+
+For constant daylight, enable **M → Lighting and weather → Fixed daylight** and choose an hour from 07:00 to 17:00. It starts at noon. Your device remembers the setting. The clock and weather keep running for everyone, and turning it off restores the current time or your previous preview.
 
 In a shared world, the server controls time. Players share the same time of day, including after a late join or server restart. In single-player, the day starts shortly after sunrise each time you open the world. You can freeze the light for building or screenshots. These previews leave your save unchanged.
 

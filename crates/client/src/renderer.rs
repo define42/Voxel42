@@ -7,7 +7,7 @@ mod water;
 
 use crate::{
     CAMERA_ROWS,
-    lighting::{Light, LightMap, Lighting, night_shade},
+    lighting::{Light, LightMap, Lighting, LightingOptions, night_shade},
     mesh::{
         self, Vertex, foliage,
         view::{Bounds, View},
@@ -194,6 +194,7 @@ pub struct Renderer {
     pub reflections: bool,
     field: reflections::Field,
     field_texture: Texture,
+    materials: Buffer,
     sky: Buffer,
     indices: Buffer,
     offsets: Buffer,
@@ -380,8 +381,8 @@ impl Renderer {
         );
         let materials = device.create_buffer_init(&BufferInitDescriptor {
             label: Some("surface properties by atlas row"),
-            contents: bytemuck::cast_slice(&pbr::table()),
-            usage: BufferUsages::UNIFORM,
+            contents: bytemuck::cast_slice(&pbr::table(true)),
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         });
         // Creature maps share the terrain detail texture and sampler.
         let mut detail = texture::surface_atlas();
@@ -487,6 +488,7 @@ impl Renderer {
             return Err(e.to_string());
         }
         Ok(Self {
+            materials,
             surface,
             post,
             water,
@@ -611,14 +613,19 @@ impl Renderer {
         &mut self,
         world: &World,
         ambient_occlusion: bool,
-        leaf_transmission: bool,
+        options: LightingOptions,
     ) {
-        let relight = self.lighting.set_leaf_transmission(leaf_transmission);
+        let relight = self.lighting.set_options(options);
         if !relight && self.ambient_occlusion == ambient_occlusion {
             return;
         }
         self.ambient_occlusion = ambient_occlusion;
         if relight {
+            self.queue.write_buffer(
+                &self.materials,
+                0,
+                bytemuck::cast_slice(&pbr::table(!options.disable_crystals)),
+            );
             self.field.invalidate();
         }
         // Corner lighting is baked into the resident terrain vertices.

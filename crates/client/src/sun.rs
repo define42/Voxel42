@@ -24,6 +24,7 @@ fn cloud_turn(phase: f64) -> f32 {
 
 pub struct Clock {
     local: f64,
+    fixed_daylight: Option<Sky>,
     preview: Option<Sky>,
     weather_preview: Option<Weather>,
     // The sample is paired with a monotonic browser timestamp. A suspended
@@ -35,6 +36,7 @@ impl Default for Clock {
     fn default() -> Self {
         Self {
             local: START,
+            fixed_daylight: None,
             preview: None,
             weather_preview: None,
             server: None,
@@ -98,7 +100,19 @@ impl Clock {
             .unwrap_or_else(|| weather::sample(seed, pos, self.seconds(now_ms)))
     }
 
+    pub fn set_fixed_daylight(&mut self, hour: u8) {
+        self.fixed_daylight = (7..=17)
+            .contains(&hour)
+            .then(|| Sky::at((f64::from(hour) - 6.) * PERIOD / 24.));
+    }
+
     pub fn sky(&self, now_ms: f64) -> Sky {
+        if let Some(sky) = self.fixed_daylight {
+            return Sky {
+                cloud_turn: cloud_turn(self.seconds(now_ms).rem_euclid(PERIOD)),
+                ..sky
+            };
+        }
         // A lighting preview pins the sun but leaves the wind running.
         if let Some(sky) = self.preview {
             return Sky {
@@ -175,6 +189,22 @@ impl Sky {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn daylight_override_keeps_the_clock_and_wind_running() {
+        let mut clock = Clock::default();
+        clock.preview(Some(Sky::at(900.)));
+        clock.set_fixed_daylight(7);
+        assert_eq!(clock.sky(0.).display(), "07:00");
+        clock.set_fixed_daylight(0);
+        assert_eq!(clock.sky(0.).display(), "00:00");
+        clock.set_fixed_daylight(12);
+        clock.sync(900., 0.);
+        assert_eq!(clock.sky(50000.).display(), "12:00");
+        assert_ne!(clock.sky(0.).cloud_turn, clock.sky(50000.).cloud_turn);
+        clock.set_fixed_daylight(0);
+        assert_eq!(clock.sky(50000.).display(), "01:00");
+    }
+
     #[test]
     fn weather_follows_the_room_through_late_joins_and_solo_previews() {
         let weather = |c: &Clock, now| c.weather(Some(42), I64Vec2::ZERO, now);

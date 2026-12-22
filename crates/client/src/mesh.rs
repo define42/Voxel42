@@ -335,11 +335,12 @@ pub fn build_chunk_with_ao(
                 } = neighbors.corner_light(lights, outer, du, dv, point, recess);
                 // Only diffuse sky and crystal light are cached here. The GPU
                 // resolves sunlight and shadows on the actual triangle plane.
-                let [light, night] = if crate::pbr::get(material).emission != [0; 3] {
-                    [Vec3::splat(1.12 * tint); 2]
-                } else {
-                    [shade(sky, rgb), night_shade(sky, rgb)].map(|color| color * (ao * tint))
-                };
+                let [light, night] =
+                    if lights.crystal_lighting && crate::pbr::get(material).emission != [0; 3] {
+                        [Vec3::splat(1.12 * tint); 2]
+                    } else {
+                        [shade(sky, rgb), night_shade(sky, rgb)].map(|color| color * (ao * tint))
+                    };
                 let mut vertex = Vertex::new(
                     point.as_vec3(),
                     [

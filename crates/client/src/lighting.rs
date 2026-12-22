@@ -80,6 +80,7 @@ pub fn affects_light(before: Block, after: Block) -> bool {
 
 #[derive(PartialEq, Eq)]
 pub struct LightMap {
+    pub crystal_lighting: bool,
     cells: Box<[Light]>,
 }
 
@@ -96,19 +97,26 @@ impl LightMap {
         solver.single(world, key)
     }
 
-    #[cfg(test)]
     pub fn uniform(light: Light) -> Self {
         Self {
+            crystal_lighting: true,
             cells: vec![light; EDGE.pow(3)].into_boxed_slice(),
         }
     }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct LightingOptions {
+    pub leaf_transmission: bool,
+    pub uniform_sky: bool,
+    pub disable_crystals: bool,
 }
 
 /// Reuse one scratch volume for all chunks. The skyline accounts for every
 /// occupied height, including roofs thousands of empty blocks above a cave.
 #[derive(Default)]
 struct Solver {
-    leaf_transmission: bool,
+    options: LightingOptions,
     // Highest leaf and highest opaque surface in each vertical shaft.
     canopy: Vec<i32>,
     roof: Vec<i32>,
@@ -118,10 +126,23 @@ struct Solver {
 }
 
 impl Solver {
+    fn uniform_map(&self) -> Option<LightMap> {
+        (self.options.uniform_sky && self.options.disable_crystals).then(|| LightMap {
+            crystal_lighting: false,
+            ..LightMap::uniform(Light::SKY)
+        })
+    }
+
     // Neighboring chunks share most of their flood volume. Group work in
     // bounded tiles, breaking at vertical gaps so neither a distant roof nor
     // a shaft through thousands of chunks creates a world-height array.
     fn batch(&mut self, world: &World, keys: &[I64Vec3], mut emit: impl FnMut(I64Vec3, LightMap)) {
+        if self.options.uniform_sky && self.options.disable_crystals {
+            for &key in keys {
+                emit(key, self.uniform_map().unwrap());
+            }
+            return;
+        }
         let Some(start) = keys.iter().map(|k| k.xz()).reduce(I64Vec2::min) else {
             return;
         };
@@ -154,6 +175,9 @@ impl Solver {
     }
 
     fn single(&mut self, world: &World, key: I64Vec3) -> LightMap {
+        if let Some(map) = self.uniform_map() {
+            return map;
+        }
         let origin = key - I64Vec3::ONE;
         let dims = I64Vec3::splat(3);
         self.prepare(world, origin.xz(), dims.xz());
@@ -164,8 +188,11 @@ impl Solver {
     fn prepare(&mut self, world: &World, origin: I64Vec2, size: I64Vec2) {
         let width = size.x as usize * N;
         let layer = width * size.y as usize * N;
+        if self.options.uniform_sky {
+            return;
+        }
         self.canopy.clear();
-        if self.leaf_transmission {
+        if self.options.leaf_transmission {
             self.canopy.resize(layer, (MIN_Y - 1) as i32);
         }
         self.roof.clear();
@@ -192,7 +219,7 @@ impl Solver {
                                         continue;
                                     }
                                     let height = (key.y * SIDE) as i32 + y as i32;
-                                    if self.leaf_transmission && block.is_foliage() {
+                                    if self.options.leaf_transmission && block.is_foliage() {
                                         let canopy = &mut self.canopy[base + x + width * z];
                                         *canopy = (*canopy).max(height);
                                         continue;
@@ -249,10 +276,12 @@ impl Solver {
                                 if !block.is_solid() {
                                     self.solid[i] = false;
                                     let height = bottom + h as i32;
-                                    if height > self.roof[base + x] {
+                                    if self.options.uniform_sky {
+                                        self.field[i] = Light::SKY;
+                                    } else if height > self.roof[base + x] {
                                         // Filter once per canopy. Level 14 brightens the ground
                                         // without treating the shaft as exposed to direct sun.
-                                        self.field[i] = if self.leaf_transmission
+                                        self.field[i] = if self.options.leaf_transmission
                                             && height < self.canopy[base + x]
                                         {
                                             Light::SKY.dim()
@@ -260,7 +289,7 @@ impl Solver {
                                             Light::SKY
                                         };
                                     }
-                                } else {
+                                } else if !self.options.disable_crystals {
                                     let source = Light::emission(block);
                                     if source != Light::DARK {
                                         self.field[i] = source;
@@ -284,7 +313,7 @@ impl Solver {
                     .map(|j| self.field[j].sky())
                     .max()
                     .unwrap();
-                if sky == 15 || (self.leaf_transmission && sky == 14) {
+                if sky == 15 || (self.options.leaf_transmission && sky == 14) {
                     self.field[i] = Light(u16::from(sky - 1));
                     self.queue.push(i);
                 }
@@ -323,6 +352,7 @@ impl Solver {
             }
         }
         LightMap {
+            crystal_lighting: !self.options.disable_crystals,
             cells: cells.into_boxed_slice(),
         }
     }
@@ -376,11 +406,11 @@ pub struct Lighting {
 }
 
 impl Lighting {
-    pub fn set_leaf_transmission(&mut self, enabled: bool) -> bool {
-        if self.solver.leaf_transmission == enabled {
+    pub fn set_options(&mut self, options: LightingOptions) -> bool {
+        if self.solver.options == options {
             return false;
         }
-        self.solver.leaf_transmission = enabled;
+        self.solver.options = options;
         self.maps.clear();
         true
     }
@@ -436,8 +466,13 @@ impl Lighting {
         }
         let mut regions = HashMap::new();
         for (xz, (bottom, top)) in spans {
-            let low = (sunlight_floor(world, xz, bottom, top, self.solver.leaf_transmission)
-                - REACH)
+            let low = (sunlight_floor(
+                world,
+                xz,
+                bottom,
+                top,
+                self.solver.options.leaf_transmission,
+            ) - REACH)
                 .div_euclid(SIDE);
             let high = (top + REACH).div_euclid(SIDE);
             let start = (xz - REACH).div_euclid(I64Vec2::splat(SIDE));
@@ -518,6 +553,35 @@ mod tests {
     }
 
     #[test]
+    fn skylight_and_crystal_light_can_be_disabled_independently() {
+        let mut world = World::default();
+        for x in -5..=5 {
+            for z in -5..=5 {
+                world.set(i64vec3(x, 6, z), Block::LEAVES);
+            }
+        }
+        world.set(I64Vec3::X, Block::CRYSTAL);
+        let mut lights = Lighting::default();
+        for uniform_sky in [true, false] {
+            for disable_crystals in [false, true] {
+                lights.set_options(LightingOptions {
+                    uniform_sky,
+                    disable_crystals,
+                    ..Default::default()
+                });
+                lights.load(&world, I64Vec2::ZERO);
+                let sample = lights.sample(&world, I64Vec3::ZERO);
+                assert_eq!(sample.sky() == 15, uniform_sky);
+                assert_eq!(sample.rgb() == Vec3::ZERO, disable_crystals);
+                assert_eq!(
+                    lights.solver.single(&world, I64Vec3::ZERO).get(IVec3::ZERO),
+                    sample
+                );
+            }
+        }
+    }
+
+    #[test]
     fn canopy_filters_sky_but_solid_roofs_still_block_it() {
         let mut world = World::default();
         for x in -5..=5 {
@@ -532,17 +596,21 @@ mod tests {
         lights.load(&world, p.xz());
         let shaded = lights.sample(&world, p);
         assert!(shaded.sky() < 14);
-        assert!(lights.set_leaf_transmission(true));
+        let filtered = LightingOptions {
+            leaf_transmission: true,
+            ..Default::default()
+        };
+        assert!(lights.set_options(filtered));
         lights.load(&world, p.xz());
         assert_eq!(lights.sample(&world, p).sky(), 14);
-        assert!(!lights.set_leaf_transmission(true));
+        assert!(!lights.set_options(filtered));
         assert!(affects_light(Block::STONE, Block::AMBER));
         for (block, expected) in [(Block::STONE, 13), (Block::AMBER, 14)] {
             world.set(roof, block);
             lights.relight(&world, &[roof], &mut HashSet::new());
             assert_eq!(lights.sample(&world, p).sky(), expected);
         }
-        assert!(lights.set_leaf_transmission(false));
+        assert!(lights.set_options(LightingOptions::default()));
         lights.load(&world, p.xz());
         assert_eq!(lights.sample(&world, p), shaded);
     }

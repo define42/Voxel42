@@ -62,7 +62,7 @@ pub const fn get(block: Block) -> Material {
 
 /// One pair of vec4 uniforms per texture row. The same row index drives
 /// albedo and reflectance, even for the four growth stages of a plant.
-pub fn table() -> [[[f32; 4]; 2]; texture::ROWS] {
+pub fn table(crystal_lighting: bool) -> [[[f32; 4]; 2]; texture::ROWS] {
     std::array::from_fn(|row| {
         let block = if row == 0 {
             Block::AIR
@@ -74,7 +74,8 @@ pub fn table() -> [[[f32; 4]; 2]; texture::ROWS] {
             Block::PLANTS[(row - Block::MATERIAL_COUNT) % Block::PLANTS.len()]
         };
         let m = get(block);
-        let [r, g, b] = m.emission.map(|n| f32::from(n) / 15.);
+        let emission = if crystal_lighting { m.emission } else { [0; 3] };
+        let [r, g, b] = emission.map(|n| f32::from(n) / 15.);
         [
             [m.roughness, m.metallic, m.f0, m.relief],
             [r, g, b, m.variation],
@@ -89,7 +90,8 @@ mod tests {
 
     #[test]
     fn registry_matches_the_gpu_layout_and_every_texture_row() {
-        let gpu = table();
+        let gpu = table(true);
+        assert_eq!(table(false)[Block::CRYSTAL.id() as usize][1][..3], [0.; 3]);
         let module = naga::front::wgsl::parse_str(crate::WORLD_SHADER).unwrap();
         let binding = module
             .global_variables

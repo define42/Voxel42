@@ -172,6 +172,8 @@ async function boot() {
   const bloom = el("bloom"), shadows = el("shadows"), exposure = el("exposure");
   const reflections = el("reflections"), sunPosition = el("sun-position");
   const ambientOcclusion = el("ambient-occlusion"), leafTransmission = el("leaf-transmission");
+  const terrainShading = el("terrain-shading"), crystalLighting = el("crystal-lighting");
+  const fixedDaylight = el("fixed-daylight"), daylightHour = el("daylight-hour");
   const showClouds = el("show-clouds");
   const showFog = el("show-fog");
   const shortGrass = el("short-grass");
@@ -191,8 +193,7 @@ async function boot() {
       game.preview_weather(preview);
     }
   }
-  // Graphics preferences belong to the device. A fixed sun is a temporary
-  // local preview and never changes the world or other players' settings.
+  // Graphics preferences belong to the device. The world clock keeps running.
   const graphicsKey = "voxel42-lighting";
   try {
     const saved = JSON.parse(localStorage.getItem(graphicsKey));
@@ -202,6 +203,10 @@ async function boot() {
     if (typeof saved?.volumetrics === "boolean") volumetrics.checked = saved.volumetrics;
     if (typeof saved?.ambientOcclusion === "boolean") ambientOcclusion.checked = saved.ambientOcclusion;
     if (typeof saved?.leafTransmission === "boolean") leafTransmission.checked = saved.leafTransmission;
+    if (typeof saved?.terrainShading === "boolean") terrainShading.checked = saved.terrainShading;
+    if (typeof saved?.crystalLighting === "boolean") crystalLighting.checked = saved.crystalLighting;
+    if (typeof saved?.fixedDaylight === "boolean") fixedDaylight.checked = saved.fixedDaylight;
+    if (Number.isFinite(saved?.daylightHour)) daylightHour.value = saved.daylightHour;
     if (typeof saved?.showClouds === "boolean") showClouds.checked = saved.showClouds;
     if (typeof saved?.showFog === "boolean") showFog.checked = saved.showFog;
     if (typeof saved?.shortGrass === "boolean") shortGrass.checked = saved.shortGrass;
@@ -212,15 +217,21 @@ async function boot() {
   function applyLighting() {
     el("exposure-value").value = exposure.valueAsNumber.toFixed(1) + "×";
     game.set_reflections(reflections.checked);
-    volumetrics.disabled = !shadows.checked;
-    el("rays-help").hidden = shadows.checked;
-    game.set_terrain_lighting(ambientOcclusion.checked, leafTransmission.checked);
+    el("time-control").hidden = fixedDaylight.checked;
+    el("daylight-control").hidden = !fixedDaylight.checked;
+    el("daylight-value").value = daylightHour.value.padStart(2, "0") + ":00";
+    game.set_fixed_daylight(fixedDaylight.checked ? daylightHour.valueAsNumber : 0);
+    const shaded = terrainShading.checked;
+    ambientOcclusion.disabled = leafTransmission.disabled = shadows.disabled = !shaded;
+    volumetrics.disabled = !shaded || !shadows.checked;
+    el("rays-help").hidden = !volumetrics.disabled;
+    game.set_terrain_lighting(ambientOcclusion.checked, leafTransmission.checked, shaded, crystalLighting.checked);
     game.set_clouds(showClouds.checked);
     game.set_fog(showFog.checked);
     game.set_short_grass(shortGrass.checked);
     game.set_vegetation_animation(grassAnimation.checked, leafAnimation.checked);
     game.set_volumetrics(volumetrics.checked);
-    game.set_effects(bloom.checked, shadows.checked, exposure.valueAsNumber);
+    game.set_effects(bloom.checked, shaded && shadows.checked, exposure.valueAsNumber);
   }
   applyLighting();
   el("lighting").oninput = event => {
@@ -239,6 +250,8 @@ async function boot() {
         localStorage.setItem(graphicsKey, JSON.stringify({
           bloom: bloom.checked, shadows: shadows.checked, reflections: reflections.checked,
           ambientOcclusion: ambientOcclusion.checked, leafTransmission: leafTransmission.checked,
+          terrainShading: terrainShading.checked, crystalLighting: crystalLighting.checked,
+          fixedDaylight: fixedDaylight.checked, daylightHour: daylightHour.valueAsNumber,
           showClouds: showClouds.checked, showFog: showFog.checked,
           shortGrass: shortGrass.checked,
           grassAnimation: grassAnimation.checked, leafAnimation: leafAnimation.checked,

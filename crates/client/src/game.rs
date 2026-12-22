@@ -211,6 +211,9 @@ impl Game {
     pub fn preview_weather(&mut self, kind: &str) {
         self.cycle.preview_weather(kind);
     }
+    pub fn set_fixed_daylight(&mut self, hour: u8) {
+        self.cycle.set_fixed_daylight(hour);
+    }
     pub fn set_time_of_day(&mut self, phase: f64) {
         if phase.is_finite() {
             self.cycle.preview(Some(sun::Sky::at(phase)));
@@ -225,9 +228,23 @@ impl Game {
     pub fn set_reflections(&mut self, enabled: bool) {
         self.renderer.reflections = enabled;
     }
-    pub fn set_terrain_lighting(&mut self, ambient_occlusion: bool, leaf_transmission: bool) {
-        self.renderer
-            .set_terrain_lighting(&self.world, ambient_occlusion, leaf_transmission);
+    pub fn set_terrain_lighting(
+        &mut self,
+        ambient_occlusion: bool,
+        leaf_transmission: bool,
+        terrain_shading: bool,
+        crystal_lighting: bool,
+    ) {
+        let options = crate::lighting::LightingOptions {
+            leaf_transmission: terrain_shading && leaf_transmission,
+            uniform_sky: !terrain_shading,
+            disable_crystals: !crystal_lighting,
+        };
+        self.renderer.set_terrain_lighting(
+            &self.world,
+            terrain_shading && ambient_occlusion,
+            options,
+        );
     }
     pub fn set_clouds(&mut self, visible: bool) {
         self.renderer.show_clouds = visible;
