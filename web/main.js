@@ -172,6 +172,7 @@ async function boot() {
   const bloom = el("bloom"), shadows = el("shadows"), exposure = el("exposure");
   const reflections = el("reflections"), sunPosition = el("sun-position");
   const ambientOcclusion = el("ambient-occlusion"), leafTransmission = el("leaf-transmission");
+  const fancyTextures = el("fancy-textures");
   const terrainShading = el("terrain-shading"), crystalLighting = el("crystal-lighting");
   const fixedDaylight = el("fixed-daylight"), daylightHour = el("daylight-hour");
   const showClouds = el("show-clouds");
@@ -203,6 +204,7 @@ async function boot() {
     if (typeof saved?.volumetrics === "boolean") volumetrics.checked = saved.volumetrics;
     if (typeof saved?.ambientOcclusion === "boolean") ambientOcclusion.checked = saved.ambientOcclusion;
     if (typeof saved?.leafTransmission === "boolean") leafTransmission.checked = saved.leafTransmission;
+    if (typeof saved?.fancyTextures === "boolean") fancyTextures.checked = saved.fancyTextures;
     if (typeof saved?.terrainShading === "boolean") terrainShading.checked = saved.terrainShading;
     if (typeof saved?.crystalLighting === "boolean") crystalLighting.checked = saved.crystalLighting;
     if (typeof saved?.fixedDaylight === "boolean") fixedDaylight.checked = saved.fixedDaylight;
@@ -225,6 +227,7 @@ async function boot() {
     ambientOcclusion.disabled = leafTransmission.disabled = shadows.disabled = !shaded;
     volumetrics.disabled = !shaded || !shadows.checked;
     el("rays-help").hidden = !volumetrics.disabled;
+    game.set_fancy_textures(fancyTextures.checked);
     game.set_terrain_lighting(ambientOcclusion.checked, leafTransmission.checked, shaded, crystalLighting.checked);
     game.set_clouds(showClouds.checked);
     game.set_fog(showFog.checked);
@@ -250,6 +253,7 @@ async function boot() {
         localStorage.setItem(graphicsKey, JSON.stringify({
           bloom: bloom.checked, shadows: shadows.checked, reflections: reflections.checked,
           ambientOcclusion: ambientOcclusion.checked, leafTransmission: leafTransmission.checked,
+          fancyTextures: fancyTextures.checked,
           terrainShading: terrainShading.checked, crystalLighting: crystalLighting.checked,
           fixedDaylight: fixedDaylight.checked, daylightHour: daylightHour.valueAsNumber,
           showClouds: showClouds.checked, showFog: showFog.checked,

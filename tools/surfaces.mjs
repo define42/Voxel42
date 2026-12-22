@@ -221,11 +221,23 @@ try {
   assert.deepEqual(log, [3, 10n, 7n, 10n, 0n]);
   const trunk = () => capture({ x: 282, y: 296, width: 76, height: 68 });
   const bark = await trunk();
+  const textures = enabled => page.evaluate(on => {
+    game.set_fancy_textures(on);
+    game.frame(0, 0, 0, false, false);
+  }, enabled);
+  await textures(false);
+  const simpleBark = await trunk();
+  assert.ok(await changedPixels(bark, simpleBark) > 1000, "Bark did not switch to pixel art");
+  await textures(true);
+  assert.equal(await trunk(), bark, "Restoring fancy textures changed the original bark");
   await page.evaluate(() => {
     game.apply_batch([10n, 7n, 10n, 3n]);
     game.frame(0, 0, 0, false, false);
   });
   const timber = await trunk();
+  await textures(false);
+  assert.equal(await trunk(), simpleBark, "Bark and timber should share the wood side tile");
+  await textures(true);
   const changed = await changedPixels(bark, timber);
   console.log("Replacing bark with timber changed", changed, "pixels");
   assert.ok(changed > 1000, "An identical saved timber edit did not replace the bark");

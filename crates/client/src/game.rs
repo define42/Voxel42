@@ -228,6 +228,9 @@ impl Game {
     pub fn set_reflections(&mut self, enabled: bool) {
         self.renderer.reflections = enabled;
     }
+    pub fn set_fancy_textures(&mut self, enabled: bool) {
+        self.renderer.fancy_textures = enabled;
+    }
     pub fn set_terrain_lighting(
         &mut self,
         ambient_occlusion: bool,

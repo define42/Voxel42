@@ -220,6 +220,8 @@ The [surface shader](crates/client/src/renderer/surfaces.wgsl) draws these nine 
 
 The [3D strands, spines and blossoms](crates/client/src/mesh/foliage/fringe.rs) fade out between 11 and 18 blocks away. Mining the block removes them too. They have no separate collision or saved state. Sloped cactus pieces keep only the [surface detail](crates/client/src/renderer/finishes.wgsl).
 
+Uncheck **M → Lighting and weather → Fancy block textures** to use the 16×16 pixel art from the block icons in place of procedural patterns and surface relief. Lighting and reflections keep their own settings. The choice is saved on this device.
+
 Lay a path of slate beside grass and cedar. Look along the path toward the low sun, then walk around it. The warm highlight travels across the slate, follows the rings in the wood and spreads into a faint sheen on the grass. Place a sun crystal to see the light catch its polished facets. Press **F3** and aim at a nearby block to inspect its base roughness and metallic value.
 
 ![Sunlight reflected on a slate walkway between cedar beams, flowers and faceted sun crystals](docs/pbr.png)

@@ -15,6 +15,7 @@ struct Camera {
     leaf_motion: f32,
     show_short_grass: f32,
     show_fog: f32,
+    fancy_textures: f32,
     shadow_vp: array<mat4x4f, 3>,
     shadow_ranges: vec4f, // three radial splits, inverse tile size
 }
@@ -153,7 +154,7 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
             let bent = xz + breeze * pos.y * pos.y * (f32(grain.x) * 0.032);
             p = vec3f(bent.x, pos.y, bent.y);
             out.light *= 0.953 + seed * 0.094;
-        } else if mapping > 0 {
+        } else if mapping > 0 && camera.fancy_textures > 0. {
             // Wrap the owning cell before adding the fractional corner. This
             // keeps interpolation local even at a 255 -> 0 world seam.
             let phase = fract((origin + cell + camera.phase.xyz) / 256.) * 256.;
@@ -612,9 +613,19 @@ fn fragment(in: VertexOut) -> OpaquePixel {
             } else if in.tile.z == f32(model) || in.tile.z >= f32(accent) {
                 s = Surface(in.light, vec3f(0.), 0.);
                 light = vec3f(1.);
-            } else if in.tile.z >= 2. && !plant && in.tile.x == 3. {
+            } else if plant || camera.fancy_textures < 0.5 || in.tile.z == 0. {
+                // Natural bark uses face 3 for procedural shading. Its pixel
+                // art shares the regular wood side tile in the three-column atlas.
+                let column = select(in.tile.x, 1., !plant && in.tile.x == 3.);
+                let at = (vec2f(column, in.tile.y) + clamp(in.uv, vec2f(0.002), vec2f(0.998))) * 16.;
+                let texel = textureSampleLevel(atlas, pixels, at / vec2f(textureDimensions(atlas)), 0.);
+                if texel.a < 0.5 { discard; }
+                var albedo = texel.rgb;
+                if in.tile.z == f32(dry_cutout) { albedo.r = max(albedo.r, albedo.g); }
+                s = Surface(albedo, vec3f(0.), 0.);
+            } else if in.tile.z >= 2. && in.tile.x == 3. {
                 s = bark(in.pattern, footprint);
-            } else if in.tile.z >= 2. && !plant {
+            } else if in.tile.z >= 2. {
                 s = cedar(in.pattern, in.tile.x == 1., footprint);
             } else if in.tile.y == 5. {
                 s = sun_crystal(in.pattern, face, ray, footprint);
@@ -624,26 +635,17 @@ fn fragment(in: VertexOut) -> OpaquePixel {
                 s = moss(in.pattern, footprint);
             } else if in.tile.y == 16. {
                 s = cactus(in.pattern, face, footprint);
-            } else if in.tile.z == 1. && foliage_row(in.tile.y) {
+            } else if foliage_row(in.tile.y) {
                 s = canopy(in.pattern, in.tile.y, footprint);
                 glow = leaf_transmission(s.albedo, in.ray, face, in.exposure, 1.12);
-            } else if in.tile.z == 1. {
-                s = ground(in.pattern, in.tile.xy, in.uv, footprint);
-                if in.contact > 0. {
-                    let d = in.uv - 0.5;
-                    let contact = 1. - smoothstep(0.06, min(0.5, in.contact + 0.10), length(d));
-                    let root = 1. - smoothstep(0.01, 0.17, length(d));
-                    light *= vec3f(1.) - contact*vec3f(0.44,0.32,0.18) - root*vec3f(0.23,0.24,0.19);
-                }
             } else {
-                let at = (in.tile.xy + clamp(in.uv, vec2f(0.002), vec2f(0.998))) * 16.;
-                let texel = textureSampleLevel(atlas, pixels, at / vec2f(textureDimensions(atlas)), 0.);
-                if texel.a < 0.5 { discard; }
-                // Lift green foliage to straw or olive with the instance's
-                // model tint. Retain the red berries and brown stems.
-                var albedo = texel.rgb;
-                if in.tile.z == f32(dry_cutout) { albedo.r = max(albedo.r, albedo.g); }
-                s = Surface(albedo, vec3f(0.), 0.);
+                s = ground(in.pattern, in.tile.xy, in.uv, footprint);
+            }
+            if in.tile.z == 1. && in.contact > 0. {
+                let d = in.uv - 0.5;
+                let contact = 1. - smoothstep(0.06, min(0.5, in.contact + 0.10), length(d));
+                let root = 1. - smoothstep(0.01, 0.17, length(d));
+                light *= vec3f(1.) - contact*vec3f(0.44,0.32,0.18) - root*vec3f(0.23,0.24,0.19);
             }
             var gradient = (cross(dy, area) * dot(px, s.gradient)
                           + cross(area, dx) * dot(py, s.gradient)) / area2;

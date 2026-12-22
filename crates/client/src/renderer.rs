@@ -180,6 +180,7 @@ pub struct Renderer {
     terrain_revision: u64,
     air: air::Air,
     pub show_clouds: bool,
+    pub fancy_textures: bool,
     pub show_fog: bool,
     pub show_short_grass: bool,
     pub animate_grass: bool,
@@ -501,6 +502,7 @@ impl Renderer {
             bloom: true,
             air,
             show_clouds: true,
+            fancy_textures: true,
             show_fog: true,
             show_short_grass: true,
             animate_grass: true,
@@ -850,6 +852,7 @@ impl Renderer {
                 f32::from(self.show_short_grass),
                 f32::from(self.show_fog),
             ),
+            glam::vec4(f32::from(self.fancy_textures), 0., 0., 0.),
         ];
         use CurrentSurfaceTexture::*;
         let frame = match self.surface.get_current_texture() {
