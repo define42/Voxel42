@@ -172,6 +172,7 @@ pub struct Renderer {
     pub weather: Weather,
     terrain_revision: u64,
     air: air::Air,
+    pub show_fog: bool,
     pub show_short_grass: bool,
     pub animate_grass: bool,
     pub animate_leaves: bool,
@@ -488,6 +489,7 @@ impl Renderer {
             revision: 0,
             bloom: true,
             air,
+            show_fog: true,
             show_short_grass: true,
             animate_grass: true,
             animate_leaves: true,
@@ -781,12 +783,17 @@ impl Renderer {
             sky.sun.extend(daylight),
             field.extend(f32::from(self.reflections)),
             sky.air(eye).extend(f32::from(rays)),
-            glam::vec4(weather.cloud, weather.rain, weather.snow, weather.fog),
+            glam::vec4(
+                weather.cloud,
+                weather.rain,
+                weather.snow,
+                if self.show_fog { weather.fog } else { 0. },
+            ),
             glam::vec4(
                 f32::from(self.animate_grass),
                 f32::from(self.animate_leaves),
                 f32::from(self.show_short_grass),
-                0.,
+                f32::from(self.show_fog),
             ),
         ];
         use CurrentSurfaceTexture::*;

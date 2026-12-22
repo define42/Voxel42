@@ -154,6 +154,7 @@ fn water_fragment(in: WaterVertex) -> @location(0) vec4f {
     // Apply surface haze to reflected and scattered light only.
     let coverage = 1. - (1.-fresnel)*exp(-0.245*thick);
     color = mix(color,aerial(color,ray,dist),coverage);
+    if camera.show_fog < 0.5 { return encode_scene(color); }
     let far = smoothstep(0.69,0.97,length(in.ray.xz)/camera.selected.w);
     return encode_scene(mix(color,read_scene(pixel),far));
 }

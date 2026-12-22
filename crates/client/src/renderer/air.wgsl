@@ -71,6 +71,7 @@ fn light_shafts(ray: vec3f, dist: f32) -> vec3f {
 
 fn aerial(color: vec3f, ray: vec3f, dist: f32) -> vec3f {
     if camera.right.w > 0.5 { return color; }
+    if camera.show_fog < 0.5 { return color + light_shafts(ray,dist); }
     // Approximate optical depth through the height-varying air column.
     let open = smoothstep(0.,0.9,camera.phase.w);
     let step_y = ray.y * dist * 0.5;

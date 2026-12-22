@@ -155,7 +155,7 @@ fn ground(p: vec3f, tile: vec2f, uv: vec2f, footprint: f32) -> Surface {
             grass = mix(vec3f(0.52, 0.40, 0.15), vec3f(1., 0.90, 0.52), shade);
         }
         grass += vec3f(0.12, 0.076, 0.009) * blade;
-        if tile.x == 0. && camera.vegetation.z > 0. {
+        if tile.x == 0. && camera.show_short_grass > 0. {
             let stems = thatch(p, fine.value, footprint);
             grass += vec3f(0.68, 0.52, 0.19) * stems;
         }

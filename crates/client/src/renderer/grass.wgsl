@@ -25,7 +25,7 @@ fn grass_offset(origin: vec3f, pos: vec3f, grain: vec2i, short: f32) -> vec3f {
                       1. - smoothstep(5., 8., distance), short > 0.);
     // The tips yield to the same gusts as tree leaves. Keep the root fixed
     // and bend the knee less than the tip so blades curve as they move.
-    let wind = plant_wind(anchor + foot, camera.vegetation.x).xz;
+    let wind = plant_wind(anchor + foot, camera.grass_motion).xz;
     let bend = max(pos.y, 0.);
     let xz = offset + wind * (21. * bend * bend);
     let blade = vec3f(xz.x, pos.y, xz.y) * (scale * fade * step(0.015, h));
@@ -51,7 +51,7 @@ fn straw(q: vec2f, wind: f32, pixel: f32) -> f32 {
 fn thatch(p: vec3f, warp: f32, footprint: f32) -> f32 {
     let fade = 1. - smoothstep(0.007, 0.028, footprint);
     if fade <= 0. { return 0.; }
-    let wind = plant_wind(p, camera.vegetation.x);
+    let wind = plant_wind(p, camera.grass_motion);
     let pixel = clamp(9. * footprint, 0.008, 0.20);
     let q = p.xz + warp * vec2f(0.052, -0.035);
     let a = vec2f(17. * q.x + 9. * q.y, 3. * q.x - 6. * q.y);

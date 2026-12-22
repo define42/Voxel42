@@ -46,6 +46,10 @@ try {
       game.preview_weather(preset);
       return draw(elapsed);
     };
+    window.setFog = enabled => {
+      game.set_fog(enabled);
+      return draw();
+    };
     window.shelter = () => {
       resize(96, 64);
       const [x,y,z] = game.block();
@@ -84,7 +88,13 @@ try {
   await page.evaluate(() => site(96n, 96n));
   assert.ok(["Clear", "Cloudy"].includes((await shot("desert")).label));
   await page.evaluate(() => site());
-  assert.equal((await shot("fog", 248)).label, "Fog");
+  const fog = await shot("fog", 248);
+  assert.equal(fog.label, "Fog");
+  const misty = await page.screenshot();
+  assert.deepEqual(await page.evaluate(() => setFog(false)), fog);
+  assert.ok(!misty.equals(await page.screenshot()), "Hiding fog should change the view");
+  assert.deepEqual(await page.evaluate(() => setFog(true)), fog);
+  assert.ok(misty.equals(await page.screenshot()), "Restoring fog should restore the view");
   assert.equal((await shot("night", 352, "snow")).label, "Snow");
   assert.equal((await shot("next-day", 335)).label, "Clear");
   const [covered, open] = await page.evaluate(() => shelter());

@@ -225,6 +225,9 @@ impl Game {
     pub fn set_reflections(&mut self, enabled: bool) {
         self.renderer.reflections = enabled;
     }
+    pub fn set_fog(&mut self, visible: bool) {
+        self.renderer.show_fog = visible;
+    }
     pub fn set_short_grass(&mut self, visible: bool) {
         self.renderer.show_short_grass = visible;
     }
