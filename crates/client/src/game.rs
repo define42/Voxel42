@@ -225,6 +225,10 @@ impl Game {
     pub fn set_reflections(&mut self, enabled: bool) {
         self.renderer.reflections = enabled;
     }
+    pub fn set_vegetation_animation(&mut self, grass: bool, leaves: bool) {
+        self.renderer.animate_grass = grass;
+        self.renderer.animate_leaves = leaves;
+    }
     pub fn set_volumetrics(&mut self, enabled: bool) {
         self.renderer.volumetrics = enabled;
     }

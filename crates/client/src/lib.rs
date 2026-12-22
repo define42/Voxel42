@@ -25,7 +25,7 @@ mod texture;
 
 // Camera in voxel.wgsl, including the atmosphere, cascade transforms and ranges.
 #[cfg(any(test, target_arch = "wasm32"))]
-const CAMERA_ROWS: usize = 15 + cascade::COUNT * 4 + 1;
+const CAMERA_ROWS: usize = 16 + cascade::COUNT * 4 + 1;
 
 #[cfg(any(test, target_arch = "wasm32"))]
 const WORLD_SHADER: &str = concat!(

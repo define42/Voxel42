@@ -11,6 +11,7 @@ struct Camera {
     volume: vec4f, // integer eye offset inside reflection field and enable flag
     air: vec4f, // wind-relative wrapped XZ, eye height, volumetric light enabled
     weather: vec4f, // cloud cover, rain, snow, fog
+    animation: vec4f, // grass and straw, leaves, unused, unused
     shadow_vp: array<mat4x4f, 3>,
     shadow_ranges: vec4f, // three radial splits, inverse tile size
 }
@@ -125,7 +126,7 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
                 let roots = vec3i(grain.y, grain.y >> 4u, grain.y >> 8u) & vec3i(15);
                 p = vec3f(roots) / 16. - 0.5 + pos * fade;
             } else {
-                p = (pos + leaf_wind(anchor) * (f32(grain.x) * 0.001)) * fade;
+                p = (pos + plant_wind(anchor, 1.) * (f32(grain.x) * 0.001)) * fade;
             }
         } else if mapping == sprig {
             // Unlike a garden plant, a sprig is anchored at a fractional
@@ -141,7 +142,11 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
             let turn = vec2f(cos(angle), sin(angle));
             let xz = vec2f(dot(d, vec2f(turn.x,-turn.y)),dot(d,turn.yx)) + 0.5;
             // Keep roots fixed. All faces of a blade bend in unison.
-            let breeze = leaf_wind(phase + vec3f(xz.x, 0., xz.y)).xz;
+            // Each growth stage repeats the five atlas rows starting at flower.
+            let species = (material.w - 19) % 5;
+            let motion = select(1., camera.animation.y, species == 2); // bush
+            let enabled = select(motion, camera.animation.x, species >= 3); // wheat, long grass
+            let breeze = plant_wind(phase + vec3f(xz.x, 0., xz.y), enabled).xz;
             let bent = xz + breeze * pos.y * pos.y * (f32(grain.x) * 0.032);
             p = vec3f(bent.x, pos.y, bent.y);
             out.light *= 0.953 + seed * 0.094;
