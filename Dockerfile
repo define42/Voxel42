@@ -9,7 +9,7 @@ COPY Cargo.toml build.sh ./
 COPY crates/ crates/
 COPY web/ web/
 COPY docker/Dockerfile.offline docker/
-RUN make container-context
+RUN make container-context CLIENT_PROFILE=performance
 
 # Only the standalone server, browser assets and writable data directory ship.
 FROM scratch
