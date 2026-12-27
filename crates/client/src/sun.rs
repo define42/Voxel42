@@ -117,6 +117,7 @@ impl Clock {
         if let Some(sky) = self.preview {
             return Sky {
                 cloud_turn: cloud_turn(self.local),
+                shadow_light: sky.light(),
                 ..sky
             };
         }
@@ -128,6 +129,7 @@ impl Clock {
 pub struct Sky {
     pub phase: f64,
     pub sun: Vec3,
+    pub shadow_light: Vec3,
     pub cloud_turn: f32,
 }
 
@@ -139,16 +141,31 @@ impl Sky {
         air_origin(eye) - vec3(self.cloud_turn * 1024., crosswind, 0.)
     }
 
-    pub fn at(seconds: f64) -> Self {
-        let phase = seconds.rem_euclid(PERIOD);
-        // Keep the shadow atlas reusable between eighth-second ticks.
-        let angle = (phase * 8.).floor() * std::f64::consts::TAU / (PERIOD * 8.);
+    fn direction(tick: f64) -> Vec3 {
+        let angle = tick * std::f64::consts::TAU / (PERIOD * 8.);
         let (height, east) = angle.sin_cos();
         let (up, south) = 63_f32.to_radians().sin_cos();
-        let sun = vec3(east as f32, up * height as f32, south * height as f32);
+        vec3(east as f32, up * height as f32, south * height as f32)
+    }
+
+    pub fn at(seconds: f64) -> Self {
+        let phase = seconds.rem_euclid(PERIOD);
+        let tick = (phase * 8.).floor();
+        let sun = Self::direction(tick);
+        // Share shadow and air maps over two direct-light ticks. Never reuse
+        // the setting sun's projection for the rising moon.
+        let mut shadow = if tick % 2. == 0. {
+            sun
+        } else {
+            Self::direction(tick - 1.)
+        };
+        if (shadow.y < 0.) != (sun.y < 0.) {
+            shadow = sun;
+        }
         Self {
             phase,
             sun,
+            shadow_light: if shadow.y < 0. { -shadow } else { shadow },
             cloud_turn: cloud_turn(phase),
         }
     }
@@ -160,13 +177,15 @@ impl Sky {
         let (y, horizontal) = elevation.clamp(3., 87.).to_radians().sin_cos();
         let morning = (y / 63_f32.to_radians().sin()).min(1.).asin();
         let seconds = f64::from(morning) * PERIOD / std::f64::consts::TAU;
+        let sun = vec3(x * horizontal, y, -z * horizontal);
         Self {
             phase: if x < 0. {
                 PERIOD / 2. - seconds
             } else {
                 seconds
             },
-            sun: vec3(x * horizontal, y, -z * horizontal),
+            sun,
+            shadow_light: sun,
             cloud_turn: 0.,
         }
     }
@@ -260,6 +279,24 @@ mod tests {
             assert_eq!(origin.z, 32767.5);
             assert_eq!(origin.x.fract(), 0.25);
             assert_eq!(origin.y.fract(), 0.75);
+        }
+    }
+
+    #[test]
+    fn shadow_ticks_follow_the_active_light_and_preserve_previews() {
+        let a = Sky::at(35.);
+        let b = Sky::at(35.125);
+        assert_ne!(a.light(), b.light());
+        assert_eq!(a.shadow_light, b.shadow_light);
+        assert_ne!(a.shadow_light, Sky::at(35.25).shadow_light);
+        let fixed = Sky::fixed(47., 19.);
+        assert_eq!(fixed.shadow_light, fixed.light());
+        let mut clock = Clock::default();
+        clock.preview(Some(b));
+        assert_eq!(clock.sky(0.).shadow_light, b.light());
+        for tick in 0..9600 {
+            let sky = Sky::at(f64::from(tick) / 8.);
+            assert!(sky.light().distance(sky.shadow_light) < 0.0007);
         }
     }
 

@@ -12,3 +12,9 @@ glam = "0.30"
 opt-level = "s"
 lto = "thin"
 strip = "debuginfo"
+
+[profile.performance]
+inherits = "release"
+opt-level = 3
+lto = "fat"
+codegen-units = 1

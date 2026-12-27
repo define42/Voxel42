@@ -279,6 +279,10 @@ Run `make test` for the [flow rules](../crates/world/src/water.rs), swimming, ra
 
 ## Rendering benchmark
 
+The running clock updates direct lighting eight times per second. Shadows and volumetric light share a direction for two ticks, so the sun alone usually triggers four updates per second. Camera movement and changes to shadow casters still invalidate the relevant caches. Manual lighting previews use the selected direction exactly.
+
+To compare client build profiles, run `make run` and then `make run CLIENT_PROFILE=performance` in separate runs. Use the same browser, scene and settings for both. Compare compressed download size with `gzip -9nc web/pkg/voxel42_bg.wasm | wc -c` after each build. Both profiles write to the same web directory.
+
 Run `make run`, then use a second terminal.
 
 ```sh

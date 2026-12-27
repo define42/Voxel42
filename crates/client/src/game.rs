@@ -181,12 +181,18 @@ impl Game {
         }
         // Only the immediate neighborhood blocks startup. Fill the horizon
         // over subsequent frames, always completing at least one column.
+        if initial {
+            // Load all nine columns and their borders before sharing a light solve.
+            let columns: Vec<_> = std::iter::from_fn(|| stream.next(&mut self.world))
+                .take(9)
+                .collect();
+            self.renderer.update_columns(&self.world, &columns);
+            return;
+        }
         let deadline = self.clock.now() + 3.;
-        let mut built = 0;
         while let Some(column) = stream.next(&mut self.world) {
             self.renderer.update_column(&self.world, column);
-            built += 1;
-            if (initial && built >= 9) || (!initial && self.clock.now() >= deadline) {
+            if self.clock.now() >= deadline {
                 break;
             }
         }

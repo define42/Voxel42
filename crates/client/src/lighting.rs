@@ -420,11 +420,17 @@ impl Lighting {
     }
 
     pub fn load(&mut self, world: &World, column: I64Vec2) {
-        let keys: Vec<_> = world.column_keys(column).collect();
-        let maps = self.maps.entry(column).or_default();
-        maps.clear();
+        self.load_columns(world, &[column]);
+    }
+
+    pub fn load_columns(&mut self, world: &World, columns: &[I64Vec2]) {
+        let mut keys = Vec::new();
+        for &column in columns {
+            self.maps.entry(column).or_default().clear();
+            keys.extend(world.column_keys(column));
+        }
         self.solver.batch(world, &keys, |key, lights| {
-            maps.insert(key.y, lights);
+            self.maps.get_mut(&key.xz()).unwrap().insert(key.y, lights);
         });
     }
 
@@ -705,6 +711,29 @@ mod tests {
         world.set_edit(second, Block::STONE);
         lights.relight(&world, &[second], &mut dirty);
         assert_eq!(lights.sample(&world, bend), Light::DARK);
+    }
+
+    #[test]
+    fn spawn_tile_matches_individual_columns_after_edits() {
+        let mut world = World::seeded(42);
+        for z in -2..=2 {
+            for x in -2..=2 {
+                world.load_column(i64vec2(x, z));
+            }
+        }
+        let columns: Vec<_> = (-1..=1)
+            .flat_map(|z| (-1..=1).map(move |x| i64vec2(x, z)))
+            .collect();
+        let mut tile = Lighting::default();
+        tile.load_columns(&world, &columns);
+        world.set_edit(i64vec3(-1, 15, 0), Block::CRYSTAL);
+        world.set_edit(i64vec3(16, 200, 16), Block::STONE);
+        tile.load_columns(&world, &columns);
+        let mut separate = Lighting::default();
+        for &column in &columns {
+            separate.load(&world, column);
+        }
+        assert!(tile.maps == separate.maps);
     }
 
     #[test]

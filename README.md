@@ -43,6 +43,7 @@ With Docker installed, you can also build from a clean checkout using `docker bu
 | Command | Result |
 | --- | --- |
 | `make` or `make build` | Build the browser client without starting a server. |
+| `make build CLIENT_PROFILE=performance` | Optimize the browser client for speed. The default release build optimizes for size. |
 | `make server` | Build just the Rust multiplayer server. |
 | `make image` | Build a Linux container using Docker. Use `make image ENGINE=podman` for Podman. |
 | `make setup` | Prepare the WebAssembly target and CLI. |

@@ -68,7 +68,7 @@ help:
 	@echo "make server      Build the multiplayer server binary only"
 	@echo "make image       Build a Linux container (ENGINE=docker or podman)"
 	@echo "make container-context  Prepare an offline Linux container build"
-	@echo "make build       Build the browser client (default)"
+	@echo "make build       Build the browser client (optional CLIENT_PROFILE=performance)"
 	@echo "make setup       Prepare the Rust target and matching wasm-bindgen CLI"
 	@echo "make standalone  Package dist/Voxel42.html for offline play"
 	@echo "make test        Run the Rust tests"

@@ -611,6 +611,15 @@ impl Renderer {
         self.mesh_column(world, column);
     }
 
+    pub fn update_columns(&mut self, world: &World, columns: &[I64Vec2]) {
+        self.terrain_changed();
+        self.lighting.load_columns(world, columns);
+        for &column in columns {
+            self.field.column_changed(column);
+            self.mesh_column(world, column);
+        }
+    }
+
     pub fn set_terrain_lighting(
         &mut self,
         world: &World,
@@ -632,10 +641,11 @@ impl Renderer {
         }
         // Corner lighting is baked into the resident terrain vertices.
         // Geometry is unchanged, so the existing shadow maps remain valid.
-        for column in self.columns.keys().copied().collect::<Vec<_>>() {
-            if relight {
-                self.lighting.load(world, column);
-            }
+        let columns: Vec<_> = self.columns.keys().copied().collect();
+        if relight {
+            self.lighting.load_columns(world, &columns);
+        }
+        for column in columns {
             self.mesh_column(world, column);
         }
     }
@@ -877,7 +887,7 @@ impl Renderer {
                 &mut encoder,
                 shadows::Scene {
                     eye,
-                    sun,
+                    sun: sky.shadow_light,
                     radius: self.radius,
                     revision: self.revision,
                     columns: &self.columns,
@@ -898,7 +908,7 @@ impl Renderer {
                     offset: eye.offset,
                     front,
                     aspect,
-                    sun,
+                    sun: sky.shadow_light,
                     radius: self.radius,
                     revision: self.revision,
                 },
