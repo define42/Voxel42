@@ -176,12 +176,12 @@ try {
 
   // The halo patch lies on the cedar post, below the emitting crystal.
   // Exposure should also affect the slate path away from any bright source.
-  const garden = [[241, 414, 64, 6], [670, 700, 100, 40]];
-  const lit = await sample("dial", garden);
+  const gardenPatches = [[241, 414, 64, 6], [670, 700, 100, 40]];
+  const lit = await sample("dial", gardenPatches);
   await page.evaluate(() => window.effects(false, true, 1));
-  const noBloom = await sample("no-bloom", garden);
+  const noBloom = await sample("no-bloom", gardenPatches);
   await page.evaluate(() => window.effects(false, true, 0.5));
-  const dim = await sample("dim", garden);
+  const dim = await sample("dim", gardenPatches);
   await page.evaluate(() => { window.effects(true, true, 1); window.resize(961, 561); });
   const resized = await sample("resized", [[161, 277, 42, 4], [447, 467, 67, 27]], 961, 561);
 

@@ -29,8 +29,7 @@ pub struct Vertex {
     // UV in twelfths in the low nibbles, sky and direct sun visibility
     // in the high nibbles. Then face + 4 * mapping and atlas row.
     // Face 3 distinguishes natural bark from a sawn side (face 1).
-    // Negative rows are sky (-1) and explorer fabric (-3), water (-4),
-    // and creatures (-5).
+    // Negative rows are explorer fabric (-3), water (-4) and creatures (-5).
     material: [i8; 4],
     // RGB lighting. Last byte holds XYZ high corner bits (0..2), downward
     // face (bit 3), and clipped side edges (bits 4..7).
@@ -83,11 +82,6 @@ impl Vertex {
             night: [0; 4],
         }
     }
-}
-
-pub fn sky() -> [Vertex; 3] {
-    [[-1., -1., 1.], [3., -1., 1.], [-1., 3., 1.]]
-        .map(|p| Vertex::new(Vec3::from_array(p), [0, 0, 0, -1], Vec3::ONE))
 }
 
 const CORNERS: [(i32, i32); 4] = [(-1, -1), (1, -1), (1, 1), (-1, 1)];

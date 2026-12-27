@@ -215,24 +215,40 @@ pub(super) fn detailed_cap(
             | (u8::from(!top) << 3);
         v
     };
-    block.for_each_triangle(steps, |triangle| {
+    let visible = |triangle: [Vec3; 3]| {
         if triangle.iter().all(|p| p.y == 0.) {
-            return;
+            return false;
         }
         if other.is_solid() && (!bent || triangle.iter().all(|p| p.y == 1.)) {
             let center = (triangle[0] + triangle[1] + triangle[2]) / 3.;
             let h = other.thickness(center.x, center.z);
             if h == 1. || (top != other.inverted() && h > 0.) {
-                return;
+                return false;
             }
         }
-        let [a, b, c] = triangle.map(vertex);
-        if top {
-            vertices.extend([a, b, c, c]);
-        } else {
-            vertices.extend([c, b, a, a]);
-        }
+        true
+    };
+    // Each grid square supplies [a,b,c] and [a,c,d], exactly the shared
+    // index buffer's diagonal. Clip each half before sharing its vertices.
+    let mut pending = None;
+    block.for_each_triangle(steps, |triangle| {
+        let Some(first) = pending.take() else {
+            pending = Some(triangle);
+            return;
+        };
+        debug_assert_eq!([first[0], first[2]], [triangle[0], triangle[1]]);
+        let (half, fourth) = match (visible(first), visible(triangle)) {
+            (true, true) => (first, Some(triangle[2])),
+            (true, false) => (first, None),
+            (false, true) => (triangle, None),
+            (false, false) => return,
+        };
+        let [a, b, c] = half.map(vertex);
+        // Reverse the winding for ceilings. Only a lone triangle needs padding.
+        let (a, c) = if top { (a, c) } else { (c, a) };
+        vertices.extend([a, b, c, fourth.map_or(c, vertex)]);
     });
+    debug_assert!(pending.is_none());
 }
 
 pub(super) fn cap_heights(block: Block) -> [f32; 4] {
@@ -247,8 +263,7 @@ pub(super) fn cap_heights(block: Block) -> [f32; 4] {
     }
 }
 
-/// Fold corner pieces along the diagonal with unequal heights. A repeated
-/// vertex makes the second indexed triangle of each folded half degenerate.
+/// Fold corner pieces along the diagonal with unequal heights.
 pub(super) fn cap(
     vertices: &mut Vec<Vertex>,
     block: Block,
@@ -267,9 +282,7 @@ pub(super) fn cap(
         if heights[0] == heights[2] {
             quad.rotate_left(1);
         }
-        let [a, b, c, d] = quad;
-        vertices.extend([a, b, c, c]);
-        vertices.extend([a, c, d, d]);
+        vertices.extend(quad);
     }
 }
 
@@ -302,6 +315,37 @@ mod tests {
             });
             [[a, b, c], [a, c, d]]
         })
+    }
+
+    #[test]
+    fn intact_folded_and_curved_caps_use_both_triangles_of_each_quad() {
+        for shape in [
+            Shape::LowOuter,
+            Shape::HighInner,
+            Shape::Dome,
+            Shape::Saddle,
+        ] {
+            for pose in (0..16).step_by(2) {
+                let block = Block::shaped(Block::STONE.id(), 0, pose, shape).unwrap();
+                let mut world = World::default();
+                world.set(I64Vec3::ZERO, block);
+                let mesh = build(&world, I64Vec3::ZERO);
+                let caps: Vec<_> = mesh
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|quad| quad[0].face() == 0)
+                    .collect();
+                assert_eq!(caps.len(), shape.subdivisions().pow(2));
+                for quad in caps {
+                    let [a, b, c, d] = quad.map(|v| Vec3::from_array(v.position));
+                    for area in [(b - a).cross(c - a).y, (c - a).cross(d - a).y] {
+                        assert_ne!(area, 0.);
+                        assert_eq!(area < 0., block.inverted());
+                    }
+                }
+            }
+        }
     }
 
     #[test]

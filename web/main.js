@@ -169,6 +169,7 @@ async function boot() {
   }
 
   const performancePanel = monitor(game, distance, bar);
+  const antialias = el("antialias");
   const bloom = el("bloom"), shadows = el("shadows"), exposure = el("exposure");
   const reflections = el("reflections"), sunPosition = el("sun-position");
   const ambientOcclusion = el("ambient-occlusion"), leafTransmission = el("leaf-transmission");
@@ -198,6 +199,7 @@ async function boot() {
   const graphicsKey = "voxel42-lighting";
   try {
     const saved = JSON.parse(localStorage.getItem(graphicsKey));
+    if (typeof saved?.antialias === "boolean") antialias.checked = saved.antialias;
     if (typeof saved?.bloom === "boolean") bloom.checked = saved.bloom;
     if (typeof saved?.shadows === "boolean") shadows.checked = saved.shadows;
     if (typeof saved?.reflections === "boolean") reflections.checked = saved.reflections;
@@ -233,6 +235,7 @@ async function boot() {
     game.set_fog(showFog.checked);
     game.set_short_grass(shortGrass.checked);
     game.set_vegetation_animation(grassAnimation.checked, leafAnimation.checked);
+    game.set_antialias(antialias.checked);
     game.set_volumetrics(volumetrics.checked);
     game.set_effects(bloom.checked, shaded && shadows.checked, exposure.valueAsNumber);
   }
@@ -251,7 +254,7 @@ async function boot() {
       applyLighting();
       try {
         localStorage.setItem(graphicsKey, JSON.stringify({
-          bloom: bloom.checked, shadows: shadows.checked, reflections: reflections.checked,
+          antialias: antialias.checked, bloom: bloom.checked, shadows: shadows.checked, reflections: reflections.checked,
           ambientOcclusion: ambientOcclusion.checked, leafTransmission: leafTransmission.checked,
           fancyTextures: fancyTextures.checked,
           terrainShading: terrainShading.checked, crystalLighting: crystalLighting.checked,

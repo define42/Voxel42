@@ -68,7 +68,7 @@ impl Post {
             srgb: config.format.is_srgb(),
             settings: device.create_buffer(&BufferDescriptor {
                 label: Some("exposure and output settings"),
-                size: 16,
+                size: 32,
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -100,6 +100,7 @@ impl Post {
         encoder: &mut CommandEncoder,
         queue: &Queue,
         view: &TextureView,
+        antialias: bool,
         bloom: bool,
         exposure: f32,
     ) {
@@ -108,6 +109,11 @@ impl Post {
             if bloom { 0.16 } else { 0. },
             f32::from(!self.effects.hdr),
             f32::from(self.effects.srgb),
+            f32::from(antialias),
+            // Round the uniform block to a full vec4 for WebGL.
+            0.,
+            0.,
+            0.,
         ];
         queue.write_buffer(&self.effects.settings, 0, bytemuck::cast_slice(&settings));
         if bloom {

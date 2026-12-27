@@ -12,6 +12,24 @@ fn scene_distance(p: vec2i) -> f32 {
     return dot(textureLoad(bed,p,0).rg,vec2f(255.,65280.)) / 128.;
 }
 
+// Check each tap before filtering. A foreground bank must never bleed through
+// the water, and packed RGBM texels need decoding before interpolation.
+fn water_tap(p: vec2i, pixel: vec2i, dist: f32) -> vec3f {
+    return read_scene(select(pixel,p,scene_distance(p) > dist));
+}
+
+fn refract_scene(pixel: vec2i, offset: vec2f, dist: f32, size: vec2i) -> vec3f {
+    if all(offset == vec2f(0.)) { return read_scene(pixel); }
+    // Integer coordinates here refer to pixel centers.
+    let p = clamp(vec2f(pixel) + offset, vec2f(0.), vec2f(size-1));
+    let lo = vec2i(p);
+    let hi = min(lo+1,size-1);
+    let t = fract(p);
+    let a = mix(water_tap(lo,pixel,dist),water_tap(vec2i(hi.x,lo.y),pixel,dist),t.x);
+    let b = mix(water_tap(vec2i(lo.x,hi.y),pixel,dist),water_tap(hi,pixel,dist),t.x);
+    return mix(a,b,t.y);
+}
+
 fn water_body(c: vec3f, distance_in_water: f32, light: vec3f) -> vec3f {
     // Red disappears first. A shallow edge lets the sand show through.
     let transmission = exp(-vec3f(0.61,0.245,0.145)*distance_in_water);
@@ -88,7 +106,12 @@ fn ripples(p: vec2f, time: f32) -> vec2f {
 @fragment
 fn water_fragment(in: WaterVertex) -> @location(0) vec4f {
     let pixel = vec2i(in.clip.xy);
-    let depth = scene_distance(pixel);
+    let air = camera.right.w < 0.5;
+    var far = 0.;
+    if air && camera.show_fog > 0.5 {
+        far = smoothstep(0.69,0.97,length(in.ray.xz)/camera.selected.w);
+        if far >= 1. { return textureLoad(opaque,pixel,0); }
+    }
     let size = vec2i(textureDimensions(opaque));
     let pos = in.ray + camera.eye_time.xyz + camera.phase.xyz;
     let ray = normalize(in.ray);
@@ -98,40 +121,49 @@ fn water_fragment(in: WaterVertex) -> @location(0) vec4f {
     let surface = select(vec2f(pos.x+pos.z,pos.y),pos.xz,top);
     let flow = select(1.,1.45,in.state >= 2.);
     let uv = select(surface + vec2f(0.,time*1.4),surface,top);
-    let ripple = ripples(uv,time*flow) * (1.-smoothstep(12.,56.,dist));
+    var ripple = vec2f(0.);
+    if dist < 56. {
+        ripple = ripples(uv,time*flow) * (1.-smoothstep(12.,56.,dist));
+    }
     let face = select(in.normal,-in.normal,dot(ray,in.normal) > 0.);
     let sideways = vec3f(face.z,0.,-face.x);
     let slope = select(sideways*ripple.x + vec3f(0.,ripple.y,0.),vec3f(ripple.x,0.,ripple.y),top);
     let n = normalize(face + slope);
     let facing = clamp(dot(-ray,n),0.,1.);
-    let air = camera.right.w < 0.5;
-    let thick = max(0.,depth - dist);
-    let distance_in_water = select(dist,thick,air);
-    let offset = ripple * (0.25*f32(size.y)) * min(1.,distance_in_water*0.7);
-    let refracted = clamp(vec2i(in.clip.xy+offset),vec2i(0),size-1);
-    // Never pull a foreground silhouette across the shoreline.
-    let tap = select(pixel,refracted,scene_distance(refracted) > dist);
     let visibility = in.light.w;
     let key = sunlight(in.ray,face,vec2f(visibility,step(0.99,visibility))) * direct_power();
     let light = water_light(visibility,in.light.xyz);
     let water = light * (0.56 + key * 0.46);
-    var transmitted = read_scene(tap);
-    if air { transmitted = water_body(transmitted,thick,water); }
     let reflected = reflect(ray,n);
-    var environment = sky(reflected) * visibility * visibility;
-    if !air { environment = water * vec3f(0.012,0.19,0.27); }
+    var hit = vec4f(0.);
     if camera.volume.w > 0.5 && dist < 12. && dot(reflected,face) > 0. {
         let start = camera.volume.xyz + camera.eye_time.xyz + in.ray + face * 0.008;
-        let hit = trace_blocks(start,reflected,visibility);
-        environment = mix(environment,hit.rgb,hit.a * (1.-smoothstep(9.,12.,dist)));
+        hit = trace_blocks(start,reflected,visibility);
+        hit.a *= 1.-smoothstep(9.,12.,dist);
     }
+    // Only shade the sky where the reflected ray can actually see it.
+    var environment = vec3f(0.);
+    if !air {
+        environment = water * vec3f(0.012,0.19,0.27);
+    } else if visibility > 0. && hit.a < 1. {
+        environment = sky(reflected) * visibility * visibility;
+    }
+    environment = mix(environment,hit.rgb,hit.a);
     let f0 = materials[material_rows - 1].surface.z;
     var fresnel = f0 + (1.-f0)*fifth(1.-facing);
     if !air {
         // Looking up from below, rays past the critical angle stay in water.
         fresnel = mix(1.,fresnel,smoothstep(0.62,0.69,facing));
     }
-    var color = mix(transmitted,environment,fresnel);
+    var thick = dist;
+    if air { thick = max(0.,scene_distance(pixel) - dist); }
+    var color = environment;
+    if fresnel < 1. {
+        let offset = ripple * (0.25*f32(size.y)) * min(1.,thick*0.7);
+        var transmitted = refract_scene(pixel,offset,dist,size);
+        if air { transmitted = water_body(transmitted,thick,water); }
+        color = mix(transmitted,environment,fresnel);
+    }
     let sparkle = pow(max(0.,dot(reflected,camera.sun.xyz)),540.);
     color += mix(vec3f(0.46,0.67,1.),vec3f(1.,0.87,0.6),camera.cycle.w) * (key*3.8*sparkle);
     let edge = vec4f(in.local.x,1.-in.local.x,in.local.z,1.-in.local.z);
@@ -154,7 +186,6 @@ fn water_fragment(in: WaterVertex) -> @location(0) vec4f {
     // Apply surface haze to reflected and scattered light only.
     let coverage = 1. - (1.-fresnel)*exp(-0.245*thick);
     color = mix(color,aerial(color,ray,dist),coverage);
-    if camera.show_fog < 0.5 { return encode_scene(color); }
-    let far = smoothstep(0.69,0.97,length(in.ray.xz)/camera.selected.w);
-    return encode_scene(mix(color,read_scene(pixel),far));
+    if far > 0. { color = mix(color,read_scene(pixel),far); }
+    return encode_scene(color);
 }

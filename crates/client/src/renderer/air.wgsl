@@ -12,7 +12,8 @@ struct AirVertex {
 fn air_vertex(@builtin(vertex_index) i: u32) -> AirVertex {
     let xy = vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2. - 1.;
     let ray = camera.front.xyz + xy.x * camera.right.xyz + xy.y * camera.up.xyz;
-    return AirVertex(vec4f(xy,0.,1.),ray);
+    // The same triangle fills uncovered pixels at the far plane in the sky pass.
+    return AirVertex(vec4f(xy,1.,1.),ray);
 }
 
 // A low mist layer thins with altitude, leaving a little suspended haze.

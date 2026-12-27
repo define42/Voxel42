@@ -182,15 +182,9 @@ fn vertex(@location(0) pos: vec3f, @location(1) material: vec4i, @location(2) li
             }
         }
     }
-    if tile.y == -1.0 {
-        out.clip = vec4f(pos, 1.);
-        out.ray = camera.front.xyz + pos.x*camera.right.xyz + pos.y*camera.up.xyz;
-    } else {
-        // The CPU subtracted the eye's integer block before conversion to f32.
-        // Apply its sub-block fraction last so adjacent faces stay watertight.
-        out.ray = (p + origin) - camera.eye_time.xyz;
-        out.clip = camera.view_proj * vec4f(out.ray, 1.);
-    }
+    // Apply the eye's fractional offset last to keep chunk seams watertight.
+    out.ray = (p + origin) - camera.eye_time.xyz;
+    out.clip = camera.view_proj * vec4f(out.ray, 1.);
     return out;
 }
 
@@ -354,26 +348,45 @@ fn surface_height(q: vec2f, tile_shape: Patch) -> f32 {
     return h.x + (h.y-h.x)*q.x + (h.w-h.x)*q.y + (h.x-h.y+h.z-h.w)*fold;
 }
 
+struct PatchHit {
+    t: f32,
+    slope: vec2f,
+    turf_depth: f32,
+}
+
+const miss = PatchHit(-1., vec2f(0.), 0.);
+
 // Split at the fold, then intersect each linear span exactly. Y is the
 // depth from the attachment face, including on an inverted shape.
-fn patch_hit(tile_shape: Patch, start: vec3f, dir: vec3f, span: f32) -> f32 {
-    if all(tile_shape.h == vec4f(0.)) { return -1.; }
+fn patch_hit(tile_shape: Patch, start: vec3f, dir: vec3f, span: f32) -> PatchHit {
+    let h = tile_shape.h;
+    if all(h == vec4f(0.)) { return miss; }
     let a = start.y - surface_height(start.xz, tile_shape);
-    if a <= 0. { return 0.; }
+    if a <= 0. { return PatchHit(0.,vec2f(0.),-a); }
     let along = select(dir.x+dir.z,dir.x-dir.z,tile_shape.nw_se);
     let gap = select(1.-start.x-start.z,start.z-start.x,tile_shape.nw_se);
     var split = 0.;
     if abs(along) > 0.000001 { split = clamp(gap / along,0.,span); }
     let corner = start + dir*split;
     let b = corner.y - surface_height(corner.xz, tile_shape);
-    if b <= 0. { return split * a / (a-b); }
-    let end = start + dir*span;
-    let c = end.y - surface_height(end.xz, tile_shape);
-    if c <= 0. { return split + (span-split) * b / (b-c); }
-    return -1.;
+    var t = 0.;
+    if b <= 0. {
+        t = split * a / (a-b);
+    } else {
+        let end = start + dir*span;
+        let c = end.y - surface_height(end.xz, tile_shape);
+        if c > 0. { return miss; }
+        t = split + (span-split) * b / (b-c);
+    }
+    // Differentiate the same triangle used by surface_height, reusing its
+    // four heights. The fold is either max(x+z-1,0) or min(x,z).
+    let q = start.xz + dir.xz*t;
+    let fold = select(vec2f(step(1.,q.x+q.y)),
+                      select(vec2f(0.,1.),vec2f(1.,0.),q.x < q.y),tile_shape.nw_se);
+    return PatchHit(t, h.yw - h.x + (h.x-h.y+h.z-h.w)*fold, 0.);
 }
 
-fn slope_hit(voxel: vec4f, p: vec3f, d: vec3f, span: f32) -> f32 {
+fn slope_hit(voxel: vec4f, p: vec3f, d: vec3f, span: f32) -> PatchHit {
     let code = u32(round(voxel.g*255.));
     let n = round(voxel.b*255.);
     let ceiling = voxel.r > 0.5;
@@ -391,8 +404,12 @@ fn slope_hit(voxel: vec4f, p: vec3f, d: vec3f, span: f32) -> f32 {
     for (var i = 0; i < 16; i++) {
         let exit = min(span,min(next.x,next.y));
         let local = start + dir*enter - vec3f(cell.x,0.,cell.y);
-        let hit = patch_hit(profile_patch(code,cell),local,dir,exit-enter);
-        if hit >= 0. { return enter + hit; }
+        var hit = patch_hit(profile_patch(code,cell),local,dir,exit-enter);
+        if hit.t >= 0. {
+            hit.t += enter;
+            hit.slope *= n;
+            return hit;
+        }
         if exit >= span { break; }
         let crossed = next <= vec2f(exit);
         cell += select(vec2f(0.),stride,crossed);
@@ -400,7 +417,7 @@ fn slope_hit(voxel: vec4f, p: vec3f, d: vec3f, span: f32) -> f32 {
         next += select(vec2f(0.),inv,crossed);
         enter = exit;
     }
-    return -1.;
+    return miss;
 }
 
 // One reflected bounce. Trace voxel boundaries, including blocks behind
@@ -411,7 +428,10 @@ fn trace_blocks(origin: vec3f, dir: vec3f, sky: f32) -> vec4f {
     let inv = 1. / max(abs(dir), vec3f(0.000001));
     var next = (0.5 + (cell + 0.5 - origin) * stride) * inv;
     var travel = 0.;
-    var normal = -dir;
+    var axis = -dir;
+    var normal = vec3f(0.);
+    var orientation = 0;
+    var turf_depth = -1.;
     var levels = vec2f(round(sky * 15.),0.);
     var row = 0u;
     for (var step_id = 0; step_id < 20; step_id++) {
@@ -422,32 +442,53 @@ fn trace_blocks(origin: vec3f, dir: vec3f, sky: f32) -> vec4f {
         if voxel.r == 0. {
             levels = voxel.ba * 255.;
         } else {
-            var hit = 0.;
+            var hit = PatchHit(0.,vec2f(0.),-1.);
             if voxel.g > 0. {
                 hit = slope_hit(voxel,
                                 origin + dir*travel - cell, dir, exit-travel);
             }
-            if hit >= 0. {
+            if hit.t >= 0. {
                 row = u32(round(voxel.r*255.)) & 127u;
-                if hit > 0. { normal = vec3f(0.,select(1.,-1.,voxel.r > 0.5),0.); }
-                travel += hit;
+                orientation = i32(round(voxel.a*255.));
+                turf_depth = hit.turf_depth;
+                if hit.t > 0. {
+                    // Cap UVs stay on the horizontal grid even on a steep face.
+                    axis = vec3f(0.,select(1.,-1.,voxel.r > 0.5),0.);
+                    normal = normalize(vec3f(-hit.slope.x,axis.y,-hit.slope.y));
+                } else {
+                    // A ray entering exactly at an edge crosses both cells
+                    // but needs one unit face for lighting and texture axes.
+                    let a = abs(axis);
+                    let side = select(vec3f(0.,0.,1.),vec3f(1.,0.,0.),a.x >= a.z);
+                    axis = sign(axis) * select(side,vec3f(0.,1.,0.),a.y >= max(a.x,a.z));
+                    normal = axis;
+                }
+                travel += hit.t;
                 break;
             }
         }
         let crossed = next <= vec3f(exit);
         let advance = select(vec3f(0.),stride,crossed);
         cell += advance;
-        normal = -advance;
+        axis = -advance;
         next += select(vec3f(0.),inv,crossed);
         travel = exit;
     }
     if row == 0u { return vec4f(0.); }
 
     let contact = origin + dir * travel;
-    let at = contact - cell;
-    let uv = select(at.xy,at.zy,abs(normal.x) > 0.5);
-    let face = select(1.,1.-normal.y,abs(normal.y) > 0.5);
-    let tile = vec2f(face,f32(row)) + clamp(select(uv,at.xz,face != 1.), vec2f(0.01),vec2f(0.99));
+    // Match mesh.rs: side textures run downward; cap textures run toward +Z.
+    var at = contact - cell - 0.5;
+    if orientation != 0 {
+        at = to_local(at,orientation);
+        axis = to_local(axis,orientation);
+    }
+    let v = select(vec3f(0.,1.,0.),vec3f(0.,0.,-1.),axis.y != 0.);
+    var uv = vec2f(dot(at,cross(v,axis)),-dot(at,v)) + 0.5;
+    if axis.y == 0. && turf_depth >= 0. && (row == 1u || row == 12u) {
+        uv.y = turf_depth;
+    }
+    let tile = vec2f(1.-axis.y,f32(row)) + clamp(uv, vec2f(0.01),vec2f(0.99));
     let pigment = textureSampleLevel(atlas,pixels,tile*16./vec2f(textureDimensions(atlas)),0.).rgb;
     let base = pow(pigment,vec3f(2.2));
     let packed = vec2u(round(levels));
@@ -558,122 +599,152 @@ struct OpaquePixel {
 }
 
 @fragment
+fn sky_fragment(in: AirVertex) -> OpaquePixel {
+    let ray = normalize(in.ray);
+    return OpaquePixel(encode_scene(sky(ray) + light_shafts(ray,32.)), vec2f(1.));
+}
+
+fn opaque_pixel(color: vec3f, ray: vec3f, dist: f32) -> OpaquePixel {
+    let distance = min(65535.,round(dist*128.));
+    let high = floor(distance/256.);
+    let bytes = vec2f(distance-high*256.,high)/255.;
+    return OpaquePixel(encode_scene(aerial(color,ray,dist)), bytes);
+}
+
+fn tile_pixel(tile: vec2f, uv: vec2f) -> vec4f {
+    let at = (tile + clamp(uv, vec2f(0.002), vec2f(0.998))) * 16.;
+    return textureSampleLevel(atlas, pixels, at / vec2f(textureDimensions(atlas)), 0.);
+}
+
+// Only plant cutouts can discard. Keep that operation out of the solid
+// and sky pipelines, and reject transparent texels before shadow sampling.
+@fragment
+fn plant_fragment(in: VertexOut) -> OpaquePixel {
+    let dx = dpdx(in.ray);
+    let dy = dpdy(in.ray);
+    let footprint = max(length(dpdx(in.uv)), length(dpdy(in.uv)));
+    let area = cross(dx,dy);
+    let unit = area * inverseSqrt(max(dot(area,area),1e-20));
+    var face = select(unit,-unit,dot(unit,in.ray) > 0.);
+    var light = in.light;
+    var glow = vec3f(0.);
+    var s: Surface;
+    if in.tile.z == f32(sprig) {
+        s = sprig_surface(in.tile.xy, in.uv, footprint);
+        if in.tile.x == 0. {
+            glow = leaf_transmission(s.albedo, in.ray, face, in.exposure, 0.);
+        }
+    } else if in.tile.z == f32(model) || in.tile.z >= f32(accent) {
+        if in.tile.z == f32(turf) {
+            // Thin blades scatter skylight through both sides of the leaf.
+            face = normalize(vec3f(face.x, 0.72 + 0.35 * face.y, face.z));
+        }
+        s = Surface(in.light, vec3f(0.), 0.);
+        light = vec3f(1.);
+    } else {
+        let texel = tile_pixel(in.tile.xy, in.uv);
+        if texel.a < 0.5 { discard; }
+        var albedo = texel.rgb;
+        if in.tile.z == f32(dry_cutout) { albedo.r = max(albedo.r, albedo.g); }
+        s = Surface(albedo, vec3f(0.), 0.);
+    }
+    let direct = sunlight(in.ray, face, in.exposure) * direct_power();
+    let m = materials[u32(in.tile.y)];
+    let detail = 1. - smoothstep(0.03, 0.12, max(length(dx), length(dy)));
+    var color = shade(m, s, light, in.exposure, in.ray, face, face, detail, direct) + glow;
+    if in.edge.x > -0.5 { color = mix(color, vec3f(1.,0.91,0.46), 0.145); }
+    return opaque_pixel(color,normalize(in.ray),length(in.ray));
+}
+
+@fragment
 fn fragment(in: VertexOut) -> OpaquePixel {
     let ray = normalize(in.ray);
     let dist = length(in.ray);
-    // Take derivatives before any divergent control flow or cutout discard.
+    // Take derivatives before any divergent control flow.
     let dx = dpdx(in.ray);
     let dy = dpdy(in.ray);
     let px = dpdx(in.pattern);
     let py = dpdy(in.pattern);
     let footprint = max(length(px), length(py));
     var color: vec3f;
-    if in.tile.y == -1. {
-        color = sky(ray) + light_shafts(ray,32.);
+    // Reconstruct each triangle's true plane, including folded caps. Project the pattern gradient onto that plane.
+    let area = cross(dx, dy);
+    let area2 = max(dot(area, area), 1e-20);
+    let unit = area * inverseSqrt(area2);
+    let face = select(unit, -unit, dot(unit, ray) > 0.);
+    let direct = sunlight(in.ray, face, in.exposure) * direct_power();
+    if in.tile.y == -3. {
+        // Use the stone grain for subtle shading on explorers' dyed fabric.
+        let texel = vec2f(0.,32.) + clamp(in.uv*16.,vec2f(0.01),vec2f(15.99));
+        let grain = textureSampleLevel(atlas,pixels,texel/vec2f(textureDimensions(atlas)),0.).r;
+        color = pow(in.light * (0.73 + grain*0.50), vec3f(2.2))
+              * irradiance(face, face, in.exposure.x, direct);
+    } else if in.tile.y == -5. && in.tile.x == 0. {
+        color = pow(in.light, vec3f(2.2)) * irradiance(face,face,in.exposure.x,direct) + in.pattern;
     } else {
-        // Reconstruct each triangle's true plane, including folded caps and
-        // two-sided blades. Project the pattern gradient onto that plane.
-        let area = cross(dx, dy);
-        let area2 = max(dot(area, area), 1e-20);
-        let unit = area * inverseSqrt(area2);
-        var face = select(unit, -unit, dot(unit, ray) > 0.);
-        if in.tile.z == f32(turf) {
-            // Thin blades scatter skylight through both sides of the leaf.
-            face = normalize(vec3f(face.x, 0.72 + 0.35 * face.y, face.z));
-        }
-        let direct = sunlight(in.ray, face, in.exposure) * direct_power();
-        if in.tile.y == -3. {
-            // Use the stone grain for subtle shading on explorers' dyed fabric.
-            let texel = vec2f(0.,32.) + clamp(in.uv*16.,vec2f(0.01),vec2f(15.99));
-            let grain = textureSampleLevel(atlas,pixels,texel/vec2f(textureDimensions(atlas)),0.).r;
-            color = pow(in.light * (0.73 + grain*0.50), vec3f(2.2))
-                  * irradiance(face, face, in.exposure.x, direct);
-        } else if in.tile.y == -5. && in.tile.x == 0. {
-            color = pow(in.light, vec3f(2.2)) * irradiance(face,face,in.exposure.x,direct) + in.pattern;
+        let creature = in.tile.y == -5.;
+        var m = materials[u32(max(0., in.tile.y))];
+        var s: Surface;
+        var light = in.light;
+        var glow = vec3f(0.);
+        if creature {
+            let skin = creature_surface(in.tile.x,in.uv,max(length(px.xy),length(py.xy)),in.edge,in.pattern.z);
+            m = Material(vec4f(skin.roughness,0.,0.038,0.12),vec4f(0.));
+            s = Surface(skin.pigment.rgb,vec3f(skin.slope,0.),0.);
+            let pulse = 1.65 + 0.28 * sin(camera.eye_time.w * 3.8);
+            if in.contact >= 0. {
+                glow = skin.pigment.rgb * skin.pigment.rgb * (pulse * skin.pigment.a);
+            }
+        } else if camera.fancy_textures < 0.5 || in.tile.z == 0. {
+            // Natural bark shares the pixel-art wood side tile.
+            let column = select(in.tile.x, 1., in.tile.x == 3.);
+            s = Surface(tile_pixel(vec2f(column, in.tile.y), in.uv).rgb, vec3f(0.), 0.);
+        } else if in.tile.z >= 2. && in.tile.x == 3. {
+            s = bark(in.pattern, footprint);
+        } else if in.tile.z >= 2. {
+            s = cedar(in.pattern, in.tile.x == 1., footprint);
+        } else if in.tile.y == 5. {
+            s = sun_crystal(in.pattern, face, ray, footprint);
+        } else if in.tile.y == 6. {
+            s = brickwork(in.pattern, in.tile.x == 1., footprint);
+        } else if in.tile.y == 9. {
+            s = moss(in.pattern, footprint);
+        } else if in.tile.y == 16. {
+            s = cactus(in.pattern, face, footprint);
+        } else if foliage_row(in.tile.y) {
+            s = canopy(in.pattern, in.tile.y, footprint);
+            glow = leaf_transmission(s.albedo, in.ray, face, in.exposure, 1.12);
         } else {
-            let plant = in.tile.z >= f32(cutout);
-            let creature = in.tile.y == -5.;
-            var m = materials[u32(max(0., in.tile.y))];
-            var s: Surface;
-            var light = in.light;
-            var glow = vec3f(0.);
-            if creature {
-                let skin = creature_surface(in.tile.x,in.uv,max(length(px.xy),length(py.xy)),in.edge,in.pattern.z);
-                m = Material(vec4f(skin.roughness,0.,0.038,0.12),vec4f(0.));
-                s = Surface(skin.pigment.rgb,vec3f(skin.slope,0.),0.);
-                let pulse = 1.65 + 0.28 * sin(camera.eye_time.w * 3.8);
-                if in.contact >= 0. {
-                    glow = skin.pigment.rgb * skin.pigment.rgb * (pulse * skin.pigment.a);
-                }
-            } else if in.tile.z == f32(sprig) {
-                s = sprig_surface(in.tile.xy, in.uv, footprint);
-                if in.tile.x == 0. {
-                    glow = leaf_transmission(s.albedo, in.ray, face, in.exposure, 0.);
-                }
-            } else if in.tile.z == f32(model) || in.tile.z >= f32(accent) {
-                s = Surface(in.light, vec3f(0.), 0.);
-                light = vec3f(1.);
-            } else if plant || camera.fancy_textures < 0.5 || in.tile.z == 0. {
-                // Natural bark uses face 3 for procedural shading. Its pixel
-                // art shares the regular wood side tile in the three-column atlas.
-                let column = select(in.tile.x, 1., !plant && in.tile.x == 3.);
-                let at = (vec2f(column, in.tile.y) + clamp(in.uv, vec2f(0.002), vec2f(0.998))) * 16.;
-                let texel = textureSampleLevel(atlas, pixels, at / vec2f(textureDimensions(atlas)), 0.);
-                if texel.a < 0.5 { discard; }
-                var albedo = texel.rgb;
-                if in.tile.z == f32(dry_cutout) { albedo.r = max(albedo.r, albedo.g); }
-                s = Surface(albedo, vec3f(0.), 0.);
-            } else if in.tile.z >= 2. && in.tile.x == 3. {
-                s = bark(in.pattern, footprint);
-            } else if in.tile.z >= 2. {
-                s = cedar(in.pattern, in.tile.x == 1., footprint);
-            } else if in.tile.y == 5. {
-                s = sun_crystal(in.pattern, face, ray, footprint);
-            } else if in.tile.y == 6. {
-                s = brickwork(in.pattern, in.tile.x == 1., footprint);
-            } else if in.tile.y == 9. {
-                s = moss(in.pattern, footprint);
-            } else if in.tile.y == 16. {
-                s = cactus(in.pattern, face, footprint);
-            } else if foliage_row(in.tile.y) {
-                s = canopy(in.pattern, in.tile.y, footprint);
-                glow = leaf_transmission(s.albedo, in.ray, face, in.exposure, 1.12);
-            } else {
-                s = ground(in.pattern, in.tile.xy, in.uv, footprint);
-            }
-            if in.tile.z == 1. && in.contact > 0. {
-                let d = in.uv - 0.5;
-                let contact = 1. - smoothstep(0.06, min(0.5, in.contact + 0.10), length(d));
-                let root = 1. - smoothstep(0.01, 0.17, length(d));
-                light *= vec3f(1.) - contact*vec3f(0.44,0.32,0.18) - root*vec3f(0.23,0.24,0.19);
-            }
-            var gradient = (cross(dy, area) * dot(px, s.gradient)
-                          + cross(area, dx) * dot(py, s.gradient)) / area2;
-            // Teeth and tapered limbs map a whole page to a tiny surface.
-            if creature { gradient /= max(1., length(gradient) * 0.33); }
-            let detail = 1. - smoothstep(0.03, 0.12, max(length(dx), length(dy)));
-            let n = normalize(face - gradient * (m.surface.w * detail));
-            color = shade(m, s, light, in.exposure, in.ray, face, n, detail, direct) + glow;
-            if !creature && in.edge.x > -0.5 {
-                // A selected plant glows only on the visible silhouette.
-                let outline = any(abs(in.edge - 0.5) > vec3f(0.478));
-                let glow = select(select(0.08, 0.87, outline), 0.145, plant);
-                color = mix(color, vec3f(1.,0.91,0.46), glow);
-            }
+            s = ground(in.pattern, in.tile.xy, in.uv, footprint);
         }
-        if in.tile.y == -5. {
-            if in.contact < 0. {
-                let grey = dot(color,vec3f(0.21,0.72,0.07));
-                color = mix(color, vec3f(grey), 0.3) * 0.62;
-            } else {
-                color = mix(color, vec3f(2.4,0.12,0.05), in.contact);
-            }
+        if in.tile.z == 1. && in.contact > 0. {
+            let d = in.uv - 0.5;
+            let contact = 1. - smoothstep(0.06, min(0.5, in.contact + 0.10), length(d));
+            let root = 1. - smoothstep(0.01, 0.17, length(d));
+            light *= vec3f(1.) - contact*vec3f(0.44,0.32,0.18) - root*vec3f(0.23,0.24,0.19);
         }
-        color = aerial(color,ray,dist);
+        var gradient = (cross(dy, area) * dot(px, s.gradient)
+                      + cross(area, dx) * dot(py, s.gradient)) / area2;
+        // Teeth and tapered limbs map a whole page to a tiny surface.
+        if creature { gradient /= max(1., length(gradient) * 0.33); }
+        let detail = 1. - smoothstep(0.03, 0.12, max(length(dx), length(dy)));
+        let n = normalize(face - gradient * (m.surface.w * detail));
+        color = shade(m, s, light, in.exposure, in.ray, face, n, detail, direct) + glow;
+        if !creature && in.edge.x > -0.5 {
+            let outline = any(abs(in.edge - 0.5) > vec3f(0.478));
+            let glow = select(0.08, 0.87, outline);
+            color = mix(color, vec3f(1.,0.91,0.46), glow);
+        }
     }
-    let distance = select(min(65535.,round(dist*128.)),65535.,in.tile.y == -1.);
-    let high = floor(distance/256.);
-    return OpaquePixel(encode_scene(color),vec2f(distance-high*256.,high)/255.);
+    if in.tile.y == -5. {
+        if in.contact < 0. {
+            let grey = dot(color,vec3f(0.21,0.72,0.07));
+            color = mix(color, vec3f(grey), 0.3) * 0.62;
+        } else {
+            color = mix(color, vec3f(2.4,0.12,0.05), in.contact);
+        }
+    }
+    return opaque_pixel(color,ray,dist);
 }
 
 fn encode_scene(color: vec3f) -> vec4f {

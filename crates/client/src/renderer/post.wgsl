@@ -4,6 +4,7 @@ struct Settings {
     bloom: f32,
     packed: f32,
     srgb: f32,
+    antialias: f32,
 }
 
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -105,13 +106,45 @@ fn tone_map(c: vec3f) -> vec3f {
     return mix(vec3f(mapped), c * (mapped / peak), saturation);
 }
 
+// Detect a stair step from a cross of five samples. An actual corner
+// has contrast on both axes with the two neighbors on the same side of
+// the center luminance. Opposite samples cancel on a one-pixel line.
+fn edge_luma(c: vec3f) -> f32 {
+    return sqrt(dot(c, vec3f(0.2126,0.7152,0.0722)));
+}
+
+fn smooth_edge(p: vec2i, center: vec3f, halo: vec3f) -> vec3f {
+    let last = vec2i(textureDimensions(source)) - 1;
+    let x = vec2i(1,0);
+    let y = vec2i(0,1);
+    // Decode each RGBM texel separately. Limit bright glints with the same
+    // shoulder as the center before estimating coverage in linear color.
+    let l = tone_map((scene_pixel(max(p-x,vec2i(0))) + halo) * settings.exposure);
+    let r = tone_map((scene_pixel(min(p+x,last)) + halo) * settings.exposure);
+    let u = tone_map((scene_pixel(max(p-y,vec2i(0))) + halo) * settings.exposure);
+    let d = tone_map((scene_pixel(min(p+y,last)) + halo) * settings.exposure);
+    let a = vec2f(edge_luma(l),edge_luma(u)) - edge_luma(center);
+    let b = vec2f(edge_luma(r),edge_luma(d)) - edge_luma(center);
+    let delta = select(a,b,abs(b) > abs(a));
+    let contrast = abs(a-b);
+    if delta.x * delta.y <= 0. { return center; }
+    let peak = max(abs(delta.x),abs(delta.y));
+    let strength = smoothstep(max(0.035,0.35*peak),max(0.095,0.85*peak),min(contrast.x,contrast.y));
+    let across = select(l,r,abs(b.x) > abs(a.x)) + select(u,d,abs(b.y) > abs(a.y));
+    return mix(center,0.5*across,0.22*strength);
+}
+
 @fragment
 fn present(in: Screen) -> @location(0) vec4f {
-    var c = scene_pixel(vec2i(in.clip.xy));
+    let pixel = vec2i(in.clip.xy);
+    var halo = vec3f(0.);
     if settings.bloom > 0. {
-        c += settings.bloom * glow(textureSampleLevel(detail, linear_filter, in.uv, 0.).rgb);
+        halo = settings.bloom * glow(textureSampleLevel(detail, linear_filter, in.uv, 0.).rgb);
     }
-    c = tone_map(c * settings.exposure);
+    var c = tone_map((scene_pixel(pixel) + halo) * settings.exposure);
+    if settings.antialias > 0.5 {
+        c = smooth_edge(pixel,c,halo);
+    }
     if settings.srgb < 0.5 {
         c = select(12.92*c, 1.055 * pow(c, vec3f(1./2.4)) - 0.055, c > vec3f(0.0031308));
     }

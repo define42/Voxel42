@@ -277,6 +277,19 @@ For a shoreline check, visit [seed 42 at X = 2, Z = −447](http://localhost:808
 
 Run `make test` for the [flow rules](../crates/world/src/water.rs), swimming, ramp exits, mesh seams, server validation and transaction rollback. The [browser bridge test](#browser-bridge-test) covers multiplayer persistence and drainage.
 
+## Edge smoothing
+
+With the client running, use these commands to check the final image on WebGL 2 and WebGPU.
+
+```sh
+node tools/antialias.mjs http://localhost:8080
+node tools/antialias.mjs http://localhost:8080 --webgpu
+```
+
+The [test](../tools/antialias.mjs) renders a row of ramps at 240×160 with anti-aliasing off and on. It averages each 4×4 group of pixels in a 960×640 reference frame in linear color. The filtered frame must reduce total squared error by at least 5% and change fewer than 15% of the RGB channel values in this scene. The screenshots are in `dist/antialias/`.
+
+The [final shader](../crates/client/src/renderer/post.wgsl) compares the center pixel with four neighbors after decoding HDR and tone mapping. A stair step must have contrast on both axes. It blends at most 22% of the neighboring color into the center before sRGB conversion. This adds four scene reads per pixel when enabled. It requires no additional render target or history, so it cannot recover geometry missed entirely between pixels.
+
 ## Rendering benchmark
 
 The running clock updates direct lighting eight times per second. Shadows and volumetric light share a direction for two ticks, so the sun alone usually triggers four updates per second. Camera movement and changes to shadow casters still invalidate the relevant caches. Manual lighting previews use the selected direction exactly.
@@ -287,6 +300,7 @@ Run `make run`, then use a second terminal.
 
 ```sh
 node tools/benchmark.mjs http://localhost:8080
+node tools/benchmark.mjs http://localhost:8080 --distance=4 --no-antialias
 node tools/benchmark.mjs http://localhost:8080 --distance=4 --no-volumetrics
 node tools/benchmark.mjs http://localhost:8080 --distance=4 --no-bloom --no-shadows --no-reflections
 ```

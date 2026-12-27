@@ -238,10 +238,11 @@ Open **M → Lighting and weather** in single-player. Place a pillar beside a pa
 ![The sun framed by a ring of slate, brick and sun crystals above a garden path](docs/sun-garden.png)
 
 - **Exposure** adjusts brightness from 0.5× to 2×. High dynamic range (HDR) rendering keeps the sun and crystal highlights bright until tone mapping fits them to the screen.
+- **Anti-aliasing** smooths stair steps on diagonal edges. Turn it off for crisp pixel-art edges or to reduce work at high resolutions.
 - **Bloom** adds a soft glow around the brightest highlights. Try toggling it beside a crystal in a dark shelter.
 - **Cascaded shadows** give nearby terrain finer shadow detail than distant terrain. Blocks and other players cast shadows. Small plants receive shadows and keep their soft contact shading at the roots.
 
-The browser remembers exposure, bloom, shadows, block reflections and volumetric light when local storage is available. Press **F3** to see the HDR format, shadow, reflection and light ray settings, current time, and sun or moon elevation. On slower devices, try disabling volumetric light, reflections or bloom and lowering view distance.
+The browser remembers exposure, anti-aliasing, bloom, shadows, block reflections and volumetric light when local storage is available. Press **F3** to see the HDR format, shadow, reflection and light ray settings, current time, and sun or moon elevation. On slower devices, try disabling volumetric light, reflections or bloom and lowering view distance.
 
 ### Day and night
 

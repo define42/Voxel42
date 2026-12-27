@@ -50,6 +50,15 @@ try {
       game.set_reflections(enabled);
       draw();
     };
+    window.turf = pose => {
+      // Flat slate gives an undistorted mirror. Rotate only the grass block
+      // to swap the green fringe with the soil on the same reflected wall.
+      game.set_fancy_textures(false);
+      game.set_time_of_day(300);
+      game.preview_weather("clear");
+      game.apply_batch([0,18,2,1 + pose * 2**21].map(BigInt));
+      draw();
+    };
     window.travel = () => {
       if (!game.visit(256n, 8n)) throw Error("Failed to leave the terrace");
       draw();
@@ -60,14 +69,24 @@ try {
   }, webgpu);
   assert.equal(backend, webgpu ? "WebGPU" : "WebGL 2");
   const suffix = webgpu ? "-webgpu" : "";
-  async function sample(name) {
+  async function sample(name, turf = false) {
     const image = await page.screenshot({path: "dist/reflections/" + name + suffix + ".png"});
-    return page.evaluate(async src => {
+    return page.evaluate(async ({src, turf}) => {
       const img = new Image();
       img.src = src;
       await img.decode();
       const ctx = new OffscreenCanvas(img.width, img.height).getContext("2d", {willReadFrequently:true});
       ctx.drawImage(img, 0, 0);
+      if (turf) {
+        // The near wall is 5.5 blocks ahead. Its top projects below the
+        // bottom in the mirror at rows 237 and 178 respectively.
+        return [230,185].map(y => {
+          const { data } = ctx.getImageData(460, y - 2, 40, 4);
+          let sum = 0;
+          for (let i=0; i<data.length; i+=4) sum += data[i+1] - data[i];
+          return sum / (40*4);
+        });
+      }
       // A horizontal mirror creates a virtual source 4.12 blocks below the eye
       // and six blocks ahead. The projected patch is centered at Y=188.
       return [345,615].map(x => {
@@ -76,7 +95,7 @@ try {
         for (let i=0; i<data.length; i+=4) sum += data[i+1] + data[i+2];
         return Math.round(sum / (30*30*2));
       });
-    }, "data:image/png;base64," + image.toString("base64"));
+    }, {src: "data:image/png;base64," + image.toString("base64"), turf});
   }
   async function compare(name,x) {
     await page.evaluate(x => window.show(x,false), x);
@@ -91,7 +110,13 @@ try {
   await page.evaluate(() => window.travel());
   const back = await sample("revisited");
   const gone = await compare("removed",0);
+  await page.evaluate(() => window.turf(0));
+  const upright = await sample("turf",true);
+  await page.evaluate(() => window.turf(2));
+  const flipped = await sample("turf-flipped",true);
+  console.log(backend, "reflected grass green minus red", {upright, flipped});
   assert.deepEqual(errors, []);
+  assert.ok(upright[0] > flipped[0] + 1 && flipped[1] > upright[1] + 1, "Reflected grass UVs do not follow the block");
   assert.ok(left.delta[0] > 12 && right.delta[1] > 12, "Missing offscreen crystal reflection");
   assert.ok(Math.abs(left.delta[1]) < 2 && Math.abs(right.delta[0]) < 2, "Reflection at the wrong position");
   assert.ok(back.every((n,i) => Math.abs(n-right.on[i]) <= 1), "Stale reflection after streaming");

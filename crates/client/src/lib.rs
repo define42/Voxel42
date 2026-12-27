@@ -87,6 +87,28 @@ mod tests {
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
         }
-        assert_eq!(super::mesh::sky().len(), 3);
+    }
+
+    #[test]
+    fn only_plant_cutouts_can_discard_in_the_opaque_pass() {
+        use naga::valid::{Capabilities, ValidationFlags, Validator};
+        let module = naga::front::wgsl::parse_str(super::WORLD_SHADER).unwrap();
+        let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
+            .validate(&module)
+            .unwrap();
+        // Check the entire call graph. A discard in a shared helper can
+        // inhibit early depth rejection for every pixel of terrain and sky.
+        for name in ["fragment", "sky_fragment", "plant_fragment"] {
+            let index = module
+                .entry_points
+                .iter()
+                .position(|entry| entry.name == name)
+                .unwrap();
+            assert_eq!(
+                info.get_entry_point(index).may_kill,
+                name == "plant_fragment",
+                "{name}"
+            );
+        }
     }
 }

@@ -189,6 +189,7 @@ pub struct Renderer {
     shadows: shadows::Shadows,
     revision: u64,
     hdr: bool,
+    pub antialias: bool,
     pub bloom: bool,
     pub exposure: f32,
     pub cast_shadows: bool,
@@ -196,7 +197,7 @@ pub struct Renderer {
     field: reflections::Field,
     field_texture: Texture,
     materials: Buffer,
-    sky: Buffer,
+    sky: DrawPipeline,
     indices: Buffer,
     offsets: Buffer,
     columns: HashMap<I64Vec2, Vec<Chunk>>,
@@ -309,7 +310,7 @@ impl Renderer {
         });
         let colors = [Some(post::scene_format(hdr).into()), Some(DISTANCE.into())];
         let mut descriptor = RenderPipelineDescriptor {
-            label: Some("plants and sky"),
+            label: Some("two-sided plants"),
             layout: None,
             vertex: VertexState {
                 module: &shader,
@@ -339,7 +340,7 @@ impl Renderer {
             multisample: MultisampleState::default(),
             fragment: Some(FragmentState {
                 module: &shader,
-                entry_point: Some("fragment"),
+                entry_point: Some("plant_fragment"),
                 compilation_options: Default::default(),
                 targets: &colors,
             }),
@@ -350,6 +351,7 @@ impl Renderer {
         // Reject hidden backs of closed solids before evaluating the BRDF.
         // Blades and crossed plant cutouts still need both sides of each face.
         descriptor.label = Some("terrain and explorers");
+        descriptor.fragment.as_mut().unwrap().entry_point = Some("fragment");
         descriptor.primitive.cull_mode = Some(Face::Back);
         let solid = device.create_render_pipeline(&descriptor);
         descriptor.label = Some("water surface");
@@ -358,6 +360,19 @@ impl Renderer {
         descriptor.fragment.as_mut().unwrap().entry_point = Some("water_fragment");
         descriptor.fragment.as_mut().unwrap().targets = &colors[..1];
         let liquid = device.create_render_pipeline(&descriptor);
+        // Draw the sky last with a small shader that only needs the camera
+        // and light shafts. Hardware depth rejects covered pixels.
+        descriptor.label = Some("sky");
+        descriptor.vertex.entry_point = Some("air_vertex");
+        descriptor.vertex.buffers = &[];
+        descriptor.fragment.as_mut().unwrap().entry_point = Some("sky_fragment");
+        descriptor.fragment.as_mut().unwrap().targets = &colors;
+        descriptor
+            .depth_stencil
+            .as_mut()
+            .unwrap()
+            .depth_write_enabled = Some(false);
+        let sky = device.create_render_pipeline(&descriptor);
         let camera = device.create_buffer(&BufferDescriptor {
             label: Some("camera"),
             size: (CAMERA_ROWS * 16) as u64,
@@ -410,7 +425,7 @@ impl Renderer {
         ));
         let field_view = field_texture.create_view(&Default::default());
         let pixels = device.create_sampler(&Default::default());
-        let bind = |pipeline: RenderPipeline, water: bool| {
+        let bind = |pipeline: RenderPipeline, bindings: &[u32]| {
             let mut entries = vec![
                 BindGroupEntry {
                     binding: 0,
@@ -453,10 +468,7 @@ impl Renderer {
                     resource: BindingResource::Sampler(&air.filter),
                 },
             ];
-            if water {
-                // Water normals are procedural and don't use the relief atlas.
-                entries.remove(4);
-            }
+            entries.retain(|entry| bindings.contains(&entry.binding));
             let group = device.create_bind_group(&BindGroupDescriptor {
                 label: Some("camera, materials and texture atlases"),
                 layout: &pipeline.get_bind_group_layout(0),
@@ -464,22 +476,20 @@ impl Renderer {
             });
             DrawPipeline { pipeline, group }
         };
-        let solid = bind(solid, false);
-        let two_sided = bind(two_sided, false);
+        let solid = bind(solid, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        // Neither plants nor water use the terrain relief atlas (binding 4).
+        let surface_bindings = &[0, 1, 2, 3, 5, 6, 7, 8, 9];
+        let two_sided = bind(two_sided, surface_bindings);
+        let sky = bind(sky, &[0, 8, 9]);
         let water = water::Water::new(
             &device,
             &shader,
             &camera,
-            bind(liquid, true),
+            bind(liquid, surface_bindings),
             post::scene_format(hdr),
         );
         let depth = depth_view(&device, &config);
         let distance = distance_view(&device, &config);
-        let sky = device.create_buffer_init(&BufferInitDescriptor {
-            label: Some("sky"),
-            contents: bytemuck::cast_slice(&mesh::sky()),
-            usage: BufferUsages::VERTEX,
-        });
         let indices = device.create_buffer_init(&BufferInitDescriptor {
             label: Some("shared quad indices"),
             contents: bytemuck::cast_slice(&mesh::quad_indices()),
@@ -499,6 +509,7 @@ impl Renderer {
             shadows,
             hdr,
             revision: 0,
+            antialias: true,
             bloom: true,
             air,
             show_clouds: true,
@@ -1064,9 +1075,7 @@ impl Renderer {
                     start += u64::from(instances);
                 }
             }
-            // The sky branch ignores the origin, but the pipeline requires a binding.
-            pass.set_vertex_buffer(1, self.offsets.slice(..));
-            pass.set_vertex_buffer(0, self.sky.slice(..));
+            self.sky.bind(&mut pass);
             pass.draw(0..3, 0..1);
             drop(pass);
             if wet {
@@ -1085,8 +1094,14 @@ impl Renderer {
             }
             self.stats = [total, count, triangles];
         }
-        self.post
-            .draw(&mut encoder, &self.queue, &view, self.bloom, self.exposure);
+        self.post.draw(
+            &mut encoder,
+            &self.queue,
+            &view,
+            self.antialias,
+            self.bloom,
+            self.exposure,
+        );
         if falling {
             self.stats[2] += self.precipitation.draw(
                 &mut encoder,

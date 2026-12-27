@@ -268,6 +268,9 @@ impl Game {
         self.renderer.animate_grass = grass;
         self.renderer.animate_leaves = leaves;
     }
+    pub fn set_antialias(&mut self, enabled: bool) {
+        self.renderer.antialias = enabled;
+    }
     pub fn set_volumetrics(&mut self, enabled: bool) {
         self.renderer.volumetrics = enabled;
     }

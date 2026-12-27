@@ -10,6 +10,7 @@ if (!distances.every(n => Number.isInteger(n) && n >= 2 && n <= 8)) {
   throw Error("Use a whole number from 2 to 8 for --distance");
 }
 const settings = {
+  antialias: !args.includes("--no-antialias"),
   bloom: !args.includes("--no-bloom"),
   shadows: !args.includes("--no-shadows"),
   reflections: !args.includes("--no-reflections"),

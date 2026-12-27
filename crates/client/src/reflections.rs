@@ -75,7 +75,8 @@ fn pack(block: Block, light: Light) -> [u8; 4] {
         texture::atlas_row(block) as u8 | (u8::from(block.inverted()) << 7),
         profile(block),
         block.shape().subdivisions() as u8,
-        0,
+        // The height profile only encodes yaw. Atlas UVs need all 24 poses.
+        block.orientation(),
     ]
 }
 
@@ -185,6 +186,17 @@ mod tests {
     }
 
     #[test]
+    fn reflected_cubes_keep_all_texture_orientations_without_a_height_profile() {
+        for pose in 0..24 {
+            let block = Block::GRASS.with_orientation(pose).unwrap();
+            let [row, code, _, orientation] = pack(block, Light::SKY);
+            assert_eq!(row, texture::atlas_row(Block::GRASS) as u8);
+            assert_eq!(code, 0);
+            assert_eq!(orientation, pose);
+        }
+    }
+
+    #[test]
     fn plants_are_transparent_and_every_slope_preserves_its_material_and_boundary() {
         assert_eq!(pack(Block::FLOWER, Light::SKY), [0, 0, 15, 0]);
         for material in Block::SOLIDS {
@@ -193,7 +205,8 @@ mod tests {
                     let Some(block) = Block::shaped(material.id(), 0, pose, shape) else {
                         continue;
                     };
-                    let [row, code, steps, _] = pack(block, Light::DARK);
+                    let [row, code, steps, orientation] = pack(block, Light::DARK);
+                    assert_eq!(orientation, pose);
                     assert_eq!(row & 127, texture::atlas_row(material) as u8);
                     assert_eq!(row >= 128, block.inverted());
                     assert_eq!(code >> 2, shape as u8);
