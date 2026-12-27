@@ -16,6 +16,8 @@ struct Camera {
     show_short_grass: f32,
     show_fog: f32,
     fancy_textures: f32,
+    horizon: f32, // distant radius in blocks, zero for nearby terrain only
+    horizon_origin: vec2f, // ring center relative to the integer eye in XZ
     shadow_vp: array<mat4x4f, 3>,
     shadow_ranges: vec4f, // three radial splits, inverse tile size
 }

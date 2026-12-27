@@ -11,7 +11,7 @@ pub mod weather;
 
 use glam::{I64Vec2, I64Vec3, Vec3Swizzles};
 use std::collections::{HashMap, HashSet};
-pub use terrain::{Biome, Climate, WATER_LEVEL, climate, spawn};
+pub use terrain::{Biome, Climate, WATER_LEVEL, climate, distant_tree, spawn, terrain_point};
 
 pub use block::{Block, Shape};
 pub use material::Mapping;

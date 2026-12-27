@@ -52,6 +52,14 @@ pub fn climate(seed: u32, p: I64Vec2) -> Climate {
     Terrain(seed).climate(p.clamp(-edge, edge))
 }
 
+/// One terrain lattice sample for distant scenery. Unlike `climate`, this
+/// skips neighboring samples, slope fitting and small surface features.
+pub fn terrain_point(seed: u32, p: I64Vec2) -> Climate {
+    let edge = I64Vec2::splat(HORIZONTAL_LIMIT);
+    let point = Terrain(seed).point(p.clamp(-edge, edge));
+    point.at(point.elevation)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Point {
     pub elevation: i64,

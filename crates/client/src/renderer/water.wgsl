@@ -108,7 +108,7 @@ fn water_fragment(in: WaterVertex) -> @location(0) vec4f {
     let pixel = vec2i(in.clip.xy);
     let air = camera.right.w < 0.5;
     var far = 0.;
-    if air && camera.show_fog > 0.5 {
+    if air && camera.show_fog > 0.5 && camera.horizon == 0. {
         far = smoothstep(0.69,0.97,length(in.ray.xz)/camera.selected.w);
         if far >= 1. { return textureLoad(opaque,pixel,0); }
     }

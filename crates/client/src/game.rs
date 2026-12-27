@@ -271,6 +271,15 @@ impl Game {
     pub fn set_antialias(&mut self, enabled: bool) {
         self.renderer.antialias = enabled;
     }
+    pub fn set_horizon(&mut self, blocks: i32) {
+        self.renderer.horizon = match blocks {
+            0 | 256 | 512 | 1024 => blocks,
+            _ => 512,
+        };
+    }
+    pub fn set_occlusion(&mut self, enabled: bool) {
+        self.renderer.occlusion = enabled;
+    }
     pub fn set_volumetrics(&mut self, enabled: bool) {
         self.renderer.volumetrics = enabled;
     }
@@ -302,7 +311,7 @@ impl Game {
     }
 
     pub fn stats(&self) -> Vec<u32> {
-        let [chunks, visible, triangles] = self.renderer.stats();
+        let [chunks, visible, triangles, horizon, hidden] = self.renderer.stats();
         let [sky, red, green, blue] = self.renderer.eye_light.levels().map(u32::from);
         vec![
             chunks,
@@ -313,6 +322,8 @@ impl Game {
             red,
             green,
             blue,
+            horizon,
+            hidden,
         ]
     }
 

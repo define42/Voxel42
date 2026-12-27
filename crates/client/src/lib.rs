@@ -5,9 +5,13 @@ mod cascade;
 #[cfg(target_arch = "wasm32")]
 mod game;
 #[cfg(any(test, target_arch = "wasm32"))]
+mod horizon;
+#[cfg(any(test, target_arch = "wasm32"))]
 mod lighting;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod mesh;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod occlusion;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod pbr;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -44,6 +48,8 @@ const WORLD_SHADER: &str = concat!(
     include_str!("renderer/sky.wgsl"),
     "\n",
     include_str!("renderer/air.wgsl"),
+    "\n",
+    include_str!("renderer/distant.wgsl"),
     "\n",
     include_str!("renderer/water.wgsl"),
     "\n",

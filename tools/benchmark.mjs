@@ -9,7 +9,11 @@ const distances = radius === undefined ? [2, 4, 8] : [Number(radius)];
 if (!distances.every(n => Number.isInteger(n) && n >= 2 && n <= 8)) {
   throw Error("Use a whole number from 2 to 8 for --distance");
 }
+const horizon = Number(args.find(arg => arg.startsWith("--horizon="))?.split("=")[1] ?? 512);
+if (![0, 256, 512, 1024].includes(horizon)) throw Error("Use 0, 256, 512 or 1024 for --horizon");
 const settings = {
+  horizon,
+  occlusion: !args.includes("--no-occlusion"),
   antialias: !args.includes("--no-antialias"),
   bloom: !args.includes("--no-bloom"),
   shadows: !args.includes("--no-shadows"),

@@ -290,6 +290,23 @@ The [test](../tools/antialias.mjs) renders a row of ramps at 240×160 with anti-
 
 The [final shader](../crates/client/src/renderer/post.wgsl) compares the center pixel with four neighbors after decoding HDR and tone mapping. A stair step must have contrast on both axes. It blends at most 22% of the neighboring color into the center before sRGB conversion. This adds four scene reads per pixel when enabled. It requires no additional render target or history, so it cannot recover geometry missed entirely between pixels.
 
+## Distant terrain and occlusion
+
+With the client running, use these commands to capture the same camera with each setting off and on. Add `--webgpu` to run either test on WebGPU.
+
+```sh
+node tools/horizon.mjs http://localhost:8080
+node tools/occlusion.mjs http://localhost:8080
+```
+
+The [lookout test](../tools/horizon.mjs) compares the sky, distant ridges and foreground from a platform above the crossing. It checks all three distances, crosses X = 0, changes the detailed radius and checks a valley with fog disabled. Ember Isles must submit zero horizon triangles. See `dist/horizon/` for the frames.
+
+The [landscape mesh](../crates/client/src/horizon.rs) doubles the sample spacing at each ring. Adjacent rings share edge vertices. The inner edge dips under the detailed ground. Heights, biome colors and simplified trees use the original seed, so distant scenery can change as full chunks and player edits arrive. The renderer reuses the mesh while the eye stays in one column and the settings stay constant. It tests eight sectors against the sides of the camera view and draws adjacent visible sectors together. F3 includes submitted distant triangles in the total.
+
+The [wall test](../tools/occlusion.mjs) checks that disabling and enabling occlusion produces identical frames for a brick wall, a one-block window and the repaired wall. The closed wall must reduce the triangle count. Opening the window must restore hidden geometry. See `dist/occlusion/` for the frames.
+
+The [visibility test](../crates/client/src/occlusion.rs) uses exposed rectangles of solid cube faces from nearby meshes. A single rectangle must cover the entire padded box, with the wall between the near clipping plane and the candidate. A smaller opening can therefore retain a whole batch. Shadow maps and reflections keep their own geometry. F3 counts rejected solid and water batches separately from the visible chunk count.
+
 ## Rendering benchmark
 
 The running clock updates direct lighting eight times per second. Shadows and volumetric light share a direction for two ticks, so the sun alone usually triggers four updates per second. Camera movement and changes to shadow casters still invalidate the relevant caches. Manual lighting previews use the selected direction exactly.
@@ -300,6 +317,8 @@ Run `make run`, then use a second terminal.
 
 ```sh
 node tools/benchmark.mjs http://localhost:8080
+node tools/benchmark.mjs http://localhost:8080 --distance=4 --horizon=0
+node tools/benchmark.mjs http://localhost:8080 --distance=4 --horizon=512 --no-occlusion
 node tools/benchmark.mjs http://localhost:8080 --distance=4 --no-antialias
 node tools/benchmark.mjs http://localhost:8080 --distance=4 --no-volumetrics
 node tools/benchmark.mjs http://localhost:8080 --distance=4 --no-bloom --no-shadows --no-reflections

@@ -10,7 +10,34 @@ const UP: I64Vec3 = I64Vec3::Y;
 const EAST: I64Vec3 = I64Vec3::X;
 const SOUTH: I64Vec3 = I64Vec3::Z;
 
+/// A low-detail tree preview for each eight-block feature cell. Use the
+/// same candidate and species rules as decoration, without fitting slopes,
+/// growing the tree or checking for edits.
+pub fn distant_tree(seed: u32, grid: I64Vec2) -> Option<(I64Vec3, i64, Block)> {
+    let edge = crate::HORIZONTAL_LIMIT / CELL;
+    if grid.min_element() <= -edge || grid.max_element() >= edge {
+        return None;
+    }
+    let (p, n) = Terrain(seed).candidate(grid)?;
+    let site = super::terrain_point(seed, p);
+    if site.elevation <= WATER_LEVEL {
+        return None;
+    }
+    let root = i64vec3(p.x, site.elevation + 1, p.y);
+    let (h, leaf) = tree_spec(site.biome, root.y, n)?;
+    Some((root, h, leaf))
+}
+
 impl Terrain {
+    fn candidate(&self, grid: I64Vec2) -> Option<(I64Vec2, u32)> {
+        let n = self.hash(grid, 91);
+        let p = grid * CELL + i64vec2(1 + i64::from(n % 6), 1 + i64::from(n / 6 % 6));
+        // Keep a meadow on both banks and an open view of the sun.
+        let meadow = p.x.abs() < 13 && (p.y - 4).abs() < 23;
+        let clearing = (p.y - 4).abs() < 65 && (p.x + p.y / 12).abs() < 10;
+        (!meadow && !clearing).then_some((p, n))
+    }
+
     pub(super) fn decorate(&self, origin: I64Vec2, mut put: impl FnMut(I64Vec3, Block, I64Vec3)) {
         let near =
             |p: I64Vec2| p.cmpge(origin - REACH).all() && p.cmplt(origin + SIDE + REACH).all();
@@ -53,13 +80,10 @@ impl Terrain {
         let hi = (origin + SIDE + REACH - 1).div_euclid(I64Vec2::splat(CELL));
         for gx in lo.x..=hi.x {
             for gz in lo.y..=hi.y {
-                let grid = i64vec2(gx, gz);
-                let n = self.hash(grid, 91);
-                let p = grid * CELL + i64vec2(1 + i64::from(n % 6), 1 + i64::from(n / 6 % 6));
-                // Keep a meadow on both banks and an open view of the sun.
-                let meadow = p.x.abs() < 13 && (p.y - 4).abs() < 23;
-                let clearing = (p.y - 4).abs() < 65 && (p.x + p.y / 12).abs() < 10;
-                if !near(p) || meadow || clearing {
+                let Some((p, n)) = self.candidate(i64vec2(gx, gz)) else {
+                    continue;
+                };
+                if !near(p) {
                     continue;
                 }
                 let (site, top) = self.surface_at(p);
@@ -137,25 +161,62 @@ impl Terrain {
     }
 }
 
-fn feature(root: I64Vec3, biome: Biome, n: u32, put: &mut impl FnMut(I64Vec3, Block)) {
+fn tree_spec(biome: Biome, y: i64, n: u32) -> Option<(i64, Block)> {
     use Biome::*;
     let roll = (n >> 8) % 100;
     let height = i64::from((n >> 16) % 4);
-    let dir = [EAST, SOUTH, -EAST, -SOUTH][(n >> 24) as usize & 3];
-    match biome {
-        AutumnForest if roll < 86 => tree(
-            root,
+    Some(match biome {
+        AutumnForest if roll < 86 => (
             4 + height,
             if n & 128 == 0 {
                 Block::AMBER
             } else {
                 Block::RED
             },
-            put,
         ),
-        PineForest if roll < 79 => pine(root, 7 + height, false, put),
-        Snowlands if roll < 43 => pine(root, 7 + height, true, put),
-        Mountains if roll < 12 && root.y < 24 => pine(root, 5 + height, false, put),
+        PineForest if roll < 79 => (7 + height, Block::NEEDLES),
+        Snowlands if roll < 43 => (7 + height, Block::SNOW),
+        Mountains if roll < 12 && y < 24 => (5 + height, Block::NEEDLES),
+        Savanna if roll < 35 => (4 + height / 2, Block::ACACIA),
+        TropicalForest if roll < 92 => (7 + height, Block::LEAVES),
+        Coast if roll < 26 => (5 + height / 2, Block::LEAVES),
+        Wetlands if roll < 42 => (5 + height / 2, Block::LEAVES),
+        Meadows if roll < 13 => (4 + height / 2, Block::AMBER),
+        _ => return None,
+    })
+}
+
+fn feature(root: I64Vec3, biome: Biome, n: u32, put: &mut impl FnMut(I64Vec3, Block)) {
+    use Biome::*;
+    let dir = [EAST, SOUTH, -EAST, -SOUTH][(n >> 24) as usize & 3];
+    if let Some((h, leaf)) = tree_spec(biome, root.y, n) {
+        match biome {
+            PineForest | Snowlands | Mountains => pine(root, h, leaf == Block::SNOW, put),
+            Savanna => acacia(root, h, dir, put),
+            Coast => palm(root, h, dir, put),
+            Wetlands => willow(root, h, put),
+            TropicalForest => {
+                tree(root, h, Block::LEAVES, put);
+                let limb = root + UP * (h - 3);
+                for j in 1..=2 {
+                    put(limb + dir * j, Block::WOOD);
+                }
+                crown::foliage(limb + dir * 2, Block::LEAVES, true, put);
+                // Vines hang from the lower bough, inside the root's halo.
+                for d in [EAST, -EAST, SOUTH, -SOUTH] {
+                    let start = limb + dir * 2 + d * 2;
+                    for y in 1..=(h - 4) {
+                        put(start - UP * y, Block::MOSS);
+                    }
+                }
+            }
+            _ => tree(root, h, leaf, put),
+        }
+        return;
+    }
+    let roll = (n >> 8) % 100;
+    let height = i64::from((n >> 16) % 4);
+    match biome {
         Desert if roll < 29 => cactus(root, 3 + height, dir, put),
         Desert if roll < 36 => {
             for i in [-1, 0, 1] {
@@ -164,26 +225,6 @@ fn feature(root: I64Vec3, biome: Biome, n: u32, put: &mut impl FnMut(I64Vec3, Bl
                 }
             }
         }
-        Savanna if roll < 35 => acacia(root, 4 + height / 2, dir, put),
-        TropicalForest if roll < 92 => {
-            let h = 7 + height;
-            tree(root, h, Block::LEAVES, put);
-            let limb = root + UP * (h - 3);
-            for j in 1..=2 {
-                put(limb + dir * j, Block::WOOD);
-            }
-            crown::foliage(limb + dir * 2, Block::LEAVES, true, put);
-            // Vines hang from the lower bough, inside the root's halo.
-            for d in [EAST, -EAST, SOUTH, -SOUTH] {
-                let start = limb + dir * 2 + d * 2;
-                for y in 1..=(h - 4) {
-                    put(start - UP * y, Block::MOSS);
-                }
-            }
-        }
-        Coast if roll < 26 => palm(root, 5 + height / 2, dir, put),
-        Wetlands if roll < 42 => willow(root, 5 + height / 2, put),
-        Meadows if roll < 13 => tree(root, 4 + height / 2, Block::AMBER, put),
         _ if roll >= 96 && matches!(biome, Mountains | Meadows | PineForest) => outcrop(root, put),
         _ => (),
     }

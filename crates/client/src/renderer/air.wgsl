@@ -82,12 +82,19 @@ fn aerial(color: vec3f, ray: vec3f, dist: f32) -> vec3f {
     // Exclude the first few blocks and sheltered spaces from weather haze.
     let w = camera.weather;
     let extinction = (0.016*w.y + 0.027*w.z) * mix(0.62,1.,density) + 0.068*w.w*density;
-    let depth = max(dist-3.,0.) * (mix(0.009,0.023,smoothstep(5.,54.,dist)) * density
-                                    + extinction * open);
+    let local = select(dist,min(dist,20.),camera.horizon > 0.);
+    var optical = max(local-3.,0.) * mix(0.009,0.023,smoothstep(5.,54.,local));
+    // Keep local contrast. Over long sightlines use a thin background haze
+    // plus a denser foreground layer, without weakening rain or mist.
+    if camera.horizon > 0. && dist > 20. {
+        let tail = dist - local;
+        optical += 0.55*(1.-exp(-0.020*tail)) + 0.0024*tail;
+    }
+    let depth = optical * density + max(dist-3.,0.) * extinction * open;
     let haze = mix(vec3f(0.0003,0.0006,0.0024),air_horizon(ray),open);
     var result = mix(haze,color,exp(-depth));
     // Match the exact background before the final visible columns end.
-    let edge = smoothstep(0.70,0.98,length(ray.xz)*dist / camera.selected.w);
+    let edge = smoothstep(0.70,0.98,length(ray.xz)*dist / max(camera.selected.w,camera.horizon));
     if edge > 0. { result = mix(result,mix(haze,sky(ray),open),edge); }
     return result + light_shafts(ray,dist);
 }

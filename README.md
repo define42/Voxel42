@@ -129,7 +129,9 @@ Your health and kills reset when you reload or reconnect. Your builds stay in th
 
 - Choose **M → Worlds** to open a single-player seed from 0 to 4,294,967,295. The default is [seed 42](http://localhost:8080/?seed=42). Each seed has its own IndexedDB save for the current browser and origin.
 - Select **Ember Isles** to reopen the [original floating islands](docs/ember-isles.jpg) with a separate local save.
-- Use **M → View distance** to choose 2–8 chunks. Press **F3** to see frame time, visible and resident chunk meshes, queued columns, triangle count, and position. Lower the distance on slower devices.
+- **M → View distance** sets the full-detail radius to 2–8 chunks (32–128 blocks). Lower this first if generating and drawing nearby terrain is slow.
+- On seeded worlds, **M → Lighting and weather → Distant terrain** adds a landscape out to 256, 512 (default) or 1,024 blocks. Select **Off** to draw only nearby chunks. Distant hills, water and tree silhouettes come from the seed. Buildings, edits and moving objects appear as their detailed chunks load. This setting leaves the multiplayer subscription and simulation range unchanged.
+- **Occlusion culling** skips batches hidden behind solid walls. It is enabled by default. Press **F3** to see frame time, visible and resident meshes, queued columns, total and distant triangles, occluded batches and position. See the [rendering checks](docs/testing.md#distant-terrain-and-occlusion) for a comparison.
 - Build and mine across **65,536 levels**, from Y = −32,768 to Y = 32,767 inclusive. Seeded worlds continue underground with stone below Y = −16. Untouched deep rock uses one shared chunk of memory. Ember Isles keeps its open sky beneath the islands.
 - Block and chunk addresses use signed 64-bit integers. You can travel to ±9,223,372,036,854,774,783 on X and Z. The engine reserves a small margin at the integer limits for nearby terrain. Player motion and rendering use local offsets to preserve precision.
 - Add `x` and `z` to a seeded world URL to start on its surface. Try [a location beyond 2⁵³](http://localhost:8080/?seed=42&x=9007199254740993&z=-9007199254740995&stats) or use `/?multiplayer&x=9007199254740993&z=-9007199254740995` on your server. **R** returns to the original spawn.
@@ -177,7 +179,7 @@ Rain at the crossing can turn to snow as you travel into colder country. Clouds 
 
 Uncheck **M → Lighting and weather → Show clouds** to hide clouds in the sky and reflections and remove their dimming effect. This preference is saved on your device. Rain, snow and fog still follow the forecast.
 
-Uncheck **M → Lighting and weather → Show fog** to remove distance haze and weather fog on this device. This also makes the edge of the loaded terrain visible. Rain, snow, clouds and light shafts keep their own settings. The shared forecast stays the same.
+Uncheck **M → Lighting and weather → Show fog** to remove distance haze and weather fog on this device. This makes the outer edge of the landscape and changes in terrain detail easier to see. Rain, snow, clouds and light shafts keep their own settings. The shared forecast stays the same.
 
 **Try it in single-player.** Open **M → Lighting and weather → Weather** or use the local preview links for [clear skies](http://localhost:8080/?weather=clear), [clouds](http://localhost:8080/?weather=cloudy), [rain](http://localhost:8080/?weather=rain), [snow](http://localhost:8080/?weather=snow) and [fog](http://localhost:8080/?weather=fog). Select **Regional** to return to the current forecast. Time and weather previews work independently. Neither changes your save. Multiplayer always follows the shared forecast.
 

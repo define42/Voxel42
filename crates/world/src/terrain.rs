@@ -6,7 +6,8 @@ mod flora;
 pub(crate) mod habitat;
 mod relief;
 
-pub use climate::{Biome, Climate, climate};
+pub use climate::{Biome, Climate, climate, terrain_point};
+pub use flora::distant_tree;
 
 use super::{Block, FLOOR, SIDE, Shape, World, noise};
 use glam::{I64Vec2, I64Vec3, Vec3, i64vec2, i64vec3, vec3};

@@ -1,4 +1,5 @@
 mod air;
+mod distant;
 mod monsters;
 mod post;
 mod precipitation;
@@ -12,6 +13,7 @@ use crate::{
         self, Vertex, foliage,
         view::{Bounds, View},
     },
+    occlusion::{Occlusion, Walls},
     pbr, reflections, sun, texture,
 };
 use glam::{I64Vec2, I64Vec3, Mat4, Vec3, i64vec3};
@@ -106,6 +108,7 @@ impl Batch {
 struct Chunk {
     y: i64,
     terrain: Option<Batch>,
+    walls: Walls,
     liquid: Option<Batch>,
     plants: Vec<foliage::Plant>,
 }
@@ -126,6 +129,11 @@ impl Chunk {
         let terrain = (!vertices.is_empty()).then(|| Batch::upload(device, &vertices));
         Some(Self {
             y: key.y,
+            walls: if terrain.is_some() {
+                Walls::build(world, key)
+            } else {
+                Walls::default()
+            },
             terrain,
             liquid: (!water.is_empty()).then(|| Batch::upload(device, &water)),
             plants,
@@ -190,6 +198,7 @@ pub struct Renderer {
     revision: u64,
     hdr: bool,
     pub antialias: bool,
+    pub occlusion: bool,
     pub bloom: bool,
     pub exposure: f32,
     pub cast_shadows: bool,
@@ -197,6 +206,8 @@ pub struct Renderer {
     field: reflections::Field,
     field_texture: Texture,
     materials: Buffer,
+    pub horizon: i32,
+    distant: distant::Distant,
     sky: DrawPipeline,
     indices: Buffer,
     offsets: Buffer,
@@ -208,7 +219,7 @@ pub struct Renderer {
     players: HashMap<u32, Explorer>,
     monsters: monsters::Monsters,
     radius: f32,
-    stats: [u32; 3],
+    stats: [u32; 5],
     pub backend: &'static str,
 }
 
@@ -360,6 +371,18 @@ impl Renderer {
         descriptor.fragment.as_mut().unwrap().entry_point = Some("water_fragment");
         descriptor.fragment.as_mut().unwrap().targets = &colors[..1];
         let liquid = device.create_render_pipeline(&descriptor);
+        descriptor.label = Some("distant landscape");
+        descriptor.vertex.entry_point = Some("horizon_vertex");
+        let horizon_layout = [VertexBufferLayout {
+            array_stride: size_of::<crate::horizon::Vertex>() as u64,
+            step_mode: VertexStepMode::Vertex,
+            attributes: &vertex_attr_array![0=>Float32x3,1=>Unorm8x4,2=>Sint8x4],
+        }];
+        descriptor.vertex.buffers = &horizon_layout;
+        descriptor.fragment.as_mut().unwrap().entry_point = Some("horizon_fragment");
+        descriptor.fragment.as_mut().unwrap().targets = &colors;
+        // Distant tree trunks are crossed, two-sided triangles.
+        let distant = device.create_render_pipeline(&descriptor);
         // Draw the sky last with a small shader that only needs the camera
         // and light shafts. Hardware depth rejects covered pixels.
         descriptor.label = Some("sky");
@@ -481,6 +504,7 @@ impl Renderer {
         let surface_bindings = &[0, 1, 2, 3, 5, 6, 7, 8, 9];
         let two_sided = bind(two_sided, surface_bindings);
         let sky = bind(sky, &[0, 8, 9]);
+        let distant = distant::Distant::new(bind(distant, &[0, 4, 8, 9]));
         let water = water::Water::new(
             &device,
             &shader,
@@ -510,6 +534,7 @@ impl Renderer {
             hdr,
             revision: 0,
             antialias: true,
+            occlusion: true,
             bloom: true,
             air,
             show_clouds: true,
@@ -539,6 +564,8 @@ impl Renderer {
             camera,
             depth,
             distance,
+            horizon: 512,
+            distant,
             sky,
             indices,
             columns: HashMap::new(),
@@ -548,7 +575,7 @@ impl Renderer {
             players: HashMap::new(),
             monsters: monsters::Monsters::default(),
             radius: (SIDE * 5) as f32,
-            stats: [0; 3],
+            stats: [0; 5],
             backend,
         })
     }
@@ -596,8 +623,8 @@ impl Renderer {
         self.radius = (i64::from(radius.clamp(2, 8)) * SIDE) as f32;
     }
 
-    /// [resident nonempty meshes, visible terrain meshes, submitted world triangles]
-    pub fn stats(&self) -> [u32; 3] {
+    /// Resident and visible chunks, total triangles, horizon triangles, hidden batches.
+    pub fn stats(&self) -> [u32; 5] {
         self.stats
     }
 
@@ -834,6 +861,22 @@ impl Renderer {
             }
         }
         let submerged = in_water(world, eye);
+        // The hand-built islands have no generated landscape beyond them.
+        let horizon = if let Some(seed) = world.seed()
+            && self.horizon > 0
+        {
+            let xz = I64Vec2::new(eye.block.x, eye.block.z);
+            self.distant.prepare(
+                &self.device,
+                &self.queue,
+                seed,
+                xz,
+                self.radius as i32,
+                self.horizon,
+            )
+        } else {
+            glam::Vec3::ZERO
+        };
         let weather = self.weather;
         let falling = !submerged && weather.rain + weather.snow > 0.001;
         let rays = self.volumetrics
@@ -873,7 +916,12 @@ impl Renderer {
                 f32::from(self.show_short_grass),
                 f32::from(self.show_fog),
             ),
-            glam::vec4(f32::from(self.fancy_textures), 0., 0., 0.),
+            glam::vec4(
+                f32::from(self.fancy_textures),
+                horizon.x,
+                horizon.y,
+                horizon.z,
+            ),
         ];
         use CurrentSurfaceTexture::*;
         let frame = match self.surface.get_current_texture() {
@@ -933,6 +981,27 @@ impl Renderer {
             }
             let mut total = 0;
             let mut count = 0;
+            let mut hidden = 0;
+            let mut cull = Occlusion::new(front);
+            // Only faces of meshes the camera pass can draw qualify. Shadow
+            // casters and reflection volumes keep the full resident geometry.
+            if self.occlusion {
+                for (column, meshes) in &self.columns {
+                    for chunk in meshes {
+                        let Some(batch) = &chunk.terrain else {
+                            continue;
+                        };
+                        let block = i64vec3(column.x, chunk.y, column.y) * SIDE;
+                        let offset = block.saturating_sub(eye.block).as_vec3();
+                        if frustum
+                            .visible_at(batch.bounds, offset)
+                            .is_some_and(|d| d <= 48. * 48.)
+                        {
+                            cull.add(&chunk.walls, offset - eye.offset);
+                        }
+                    }
+                }
+            }
             // Include the half-cell margin occupied by sprigs on boundary faces.
             let plant_bounds = Bounds::cube(SIDE as f32 + 1.);
             for (column, meshes) in &self.columns {
@@ -946,20 +1015,37 @@ impl Renderer {
                     if let Some(batch) = &chunk.terrain
                         && let Some((distance, offset)) = frustum.visible(batch.bounds, origin)
                     {
-                        visible.push((distance, batch, Origin::new(offset, Light::SKY, daylight)));
-                        drawn = true;
+                        let (min, max) = batch.bounds.translated(offset - eye.offset);
+                        if cull.hidden(min, max) {
+                            hidden += 1;
+                        } else {
+                            visible.push((
+                                distance,
+                                batch,
+                                Origin::new(offset, Light::SKY, daylight),
+                            ));
+                            drawn = true;
+                        }
                     }
                     if let Some(batch) = &chunk.liquid
                         && let Some((_, offset)) = frustum.visible(batch.bounds, origin)
                     {
-                        liquids.push((batch, Origin::new(offset, Light::SKY, daylight)));
-                        drawn = true;
+                        let (min, max) = batch.bounds.translated(offset - eye.offset);
+                        if cull.hidden(min, max) {
+                            hidden += 1;
+                        } else {
+                            liquids.push((batch, Origin::new(offset, Light::SKY, daylight)));
+                            drawn = true;
+                        }
                     }
                     // A clump can be above the highest solid cell, including
                     // in the next vertical chunk. Cull it independently.
                     let base = origin.relative_to(eye.block);
                     if !chunk.plants.is_empty()
                         && frustum.visible_at(plant_bounds, base - 0.5).is_some()
+                        // Test the whole cluster with spare room for wind and
+                        // overhanging leaves before walking individual plants.
+                        && !cull.hidden(base - eye.offset - 2., base - eye.offset + SIDE as f32 + 2.)
                     {
                         let lights = self.lighting.map(world, chunk_of(origin.block));
                         for plant in &chunk.plants {
@@ -1075,6 +1161,12 @@ impl Renderer {
                     start += u64::from(instances);
                 }
             }
+            let horizon_triangles = if horizon.x > 0. {
+                self.distant.draw(&mut pass, &frustum)
+            } else {
+                0
+            };
+            triangles += horizon_triangles;
             self.sky.bind(&mut pass);
             pass.draw(0..3, 0..1);
             drop(pass);
@@ -1092,7 +1184,7 @@ impl Renderer {
                     },
                 );
             }
-            self.stats = [total, count, triangles];
+            self.stats = [total, count, triangles, horizon_triangles, hidden];
         }
         self.post.draw(
             &mut encoder,

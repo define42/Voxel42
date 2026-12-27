@@ -169,6 +169,8 @@ async function boot() {
   }
 
   const performancePanel = monitor(game, distance, bar);
+  const horizon = el("horizon"), occlusion = el("occlusion");
+  el("horizon-control").hidden = seed === undefined;
   const antialias = el("antialias");
   const bloom = el("bloom"), shadows = el("shadows"), exposure = el("exposure");
   const reflections = el("reflections"), sunPosition = el("sun-position");
@@ -199,6 +201,8 @@ async function boot() {
   const graphicsKey = "voxel42-lighting";
   try {
     const saved = JSON.parse(localStorage.getItem(graphicsKey));
+    if ([0, 256, 512, 1024].includes(saved?.horizon)) horizon.value = saved.horizon;
+    if (typeof saved?.occlusion === "boolean") occlusion.checked = saved.occlusion;
     if (typeof saved?.antialias === "boolean") antialias.checked = saved.antialias;
     if (typeof saved?.bloom === "boolean") bloom.checked = saved.bloom;
     if (typeof saved?.shadows === "boolean") shadows.checked = saved.shadows;
@@ -219,6 +223,8 @@ async function boot() {
     if (Number.isFinite(saved?.exposure)) exposure.value = saved.exposure;
   } catch { /* Storage is optional, including in the offline edition. */ }
   function applyLighting() {
+    game.set_horizon(Number(horizon.value));
+    game.set_occlusion(occlusion.checked);
     el("exposure-value").value = exposure.valueAsNumber.toFixed(1) + "×";
     game.set_reflections(reflections.checked);
     el("time-control").hidden = fixedDaylight.checked;
@@ -254,6 +260,7 @@ async function boot() {
       applyLighting();
       try {
         localStorage.setItem(graphicsKey, JSON.stringify({
+          horizon: Number(horizon.value), occlusion: occlusion.checked,
           antialias: antialias.checked, bloom: bloom.checked, shadows: shadows.checked, reflections: reflections.checked,
           ambientOcclusion: ambientOcclusion.checked, leafTransmission: leafTransmission.checked,
           fancyTextures: fancyTextures.checked,

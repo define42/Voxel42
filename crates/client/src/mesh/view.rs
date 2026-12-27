@@ -12,6 +12,12 @@ pub struct Bounds {
 }
 
 impl Bounds {
+    #[cfg(target_arch = "wasm32")]
+    pub fn translated(self, offset: Vec3) -> (Vec3, Vec3) {
+        let center = self.center + offset;
+        (center - self.extent, center + self.extent)
+    }
+
     pub fn cube(size: f32) -> Self {
         Self {
             center: Vec3::splat(size * 0.5),
@@ -60,6 +66,17 @@ impl View {
     pub fn visible(&self, bounds: Bounds, origin: Position) -> Option<(f32, Vec3)> {
         let offset = origin.relative_to(self.eye.block);
         self.visible_at(bounds, offset).map(|d| (d, offset))
+    }
+
+    // The distant pass shares the four side planes with the main view.
+    // Its separate depth mapping extends beyond the regular far plane.
+    pub fn distant(&self, origin: glam::I64Vec3, min: Vec3, max: Vec3) -> bool {
+        let offset = origin.saturating_sub(self.eye.block).as_vec3() - self.eye.offset;
+        self.planes[..4].iter().all(|plane| {
+            let n = plane.truncate();
+            let corner = Vec3::select(n.cmpge(Vec3::ZERO), max, min);
+            n.dot(corner + offset) + plane.w >= 0.
+        })
     }
 
     /// Camera-relative offsets let plant instances share their chunk's

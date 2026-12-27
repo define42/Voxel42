@@ -123,6 +123,15 @@
       <label>View distance <output id="radius" for="distance">4</output><input type="range" min="2" max="8" value="4" id="distance"></label>
       <details id="lighting">
         <summary>Lighting and weather</summary>
+        <label id="horizon-control">Distant terrain
+          <select id="horizon">
+            <option value="0">Off</option>
+            <option value="256">256 blocks</option>
+            <option value="512" selected>512 blocks</option>
+            <option value="1024">1,024 blocks</option>
+          </select>
+        </label>
+        <label>Occlusion culling<input id="occlusion" type="checkbox" checked></label>
         <label>Fixed daylight<input id="fixed-daylight" type="checkbox"></label>
         <label id="daylight-control" hidden>Daylight <output id="daylight-value" for="daylight-hour">12:00</output><input id="daylight-hour" type="range" min="7" max="17" step="1" value="12"></label>
         <label id="time-control">Time of day
